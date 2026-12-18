@@ -1,0 +1,174 @@
+{
+  "version": "1",
+  "app": "@examples/http-api",
+  "description": "Multi-tenant integrations HTTP API (connections, sync jobs, webhooks, and ops).",
+  "actions": [
+    {
+      "name": "connections:read",
+      "resource": "Connection",
+      "allow": "connection.tenantId is caller.tenantId and (caller.isSuperAdmin or caller.role is one of \"viewer\", \"operator\", \"tenant_admin\")",
+      "forbid": null
+    },
+    {
+      "name": "connections:create",
+      "resource": "Connection",
+      "allow": "connection.tenantId is caller.tenantId and (caller.isSuperAdmin or caller.role is \"tenant_admin\")",
+      "forbid": null
+    },
+    {
+      "name": "connections:update",
+      "resource": "Connection",
+      "allow": "connection.tenantId is caller.tenantId and (caller.isSuperAdmin or caller.role is one of \"viewer\", \"operator\", \"tenant_admin\") and (caller.isSuperAdmin or caller.role is \"tenant_admin\")",
+      "forbid": null
+    },
+    {
+      "name": "sync-jobs:read",
+      "resource": "SyncJob",
+      "allow": "syncJob.tenantId is caller.tenantId and (caller.isSuperAdmin or caller.role is one of \"viewer\", \"operator\", \"tenant_admin\")",
+      "forbid": null
+    },
+    {
+      "name": "sync-jobs:trigger",
+      "resource": "SyncJob",
+      "allow": "syncJob.tenantId is caller.tenantId and (caller.isSuperAdmin or caller.role is \"tenant_admin\" or (caller.role is \"operator\" and syncJob.mode is \"incremental\"))",
+      "forbid": null
+    },
+    {
+      "name": "webhooks:read",
+      "resource": "WebhookEvent",
+      "allow": "webhookEvent.tenantId is caller.tenantId and (caller.isSuperAdmin or caller.role is one of \"operator\", \"tenant_admin\")",
+      "forbid": null
+    },
+    {
+      "name": "webhooks:ingest",
+      "resource": "WebhookEvent",
+      "allow": "webhookEvent.tenantId is caller.tenantId and subject.kind is \"service\" and caller.role is \"webhook_ingestor\" and webhookEvent.provider is in caller.allowedProviders",
+      "forbid": null
+    },
+    {
+      "name": "ops:admin",
+      "resource": null,
+      "allow": "caller.isSuperAdmin",
+      "forbid": null
+    }
+  ],
+  "aliases": {
+    "api:readonly": [
+      "connections:read",
+      "sync-jobs:read"
+    ],
+    "webhooks:sender": [
+      "webhooks:ingest"
+    ]
+  },
+  "endpoints": [
+    {
+      "api": "IntegrationsApi",
+      "group": "Health",
+      "endpoint": "check",
+      "method": "GET",
+      "path": "/health",
+      "required": "Public",
+      "guarded": true
+    },
+    {
+      "api": "IntegrationsApi",
+      "group": "Connections",
+      "endpoint": "list",
+      "method": "GET",
+      "path": "/api/v1/connections",
+      "required": "connections:read",
+      "guarded": true
+    },
+    {
+      "api": "IntegrationsApi",
+      "group": "Connections",
+      "endpoint": "get",
+      "method": "GET",
+      "path": "/api/v1/connections/:connectionId",
+      "required": "connections:read",
+      "guarded": true
+    },
+    {
+      "api": "IntegrationsApi",
+      "group": "Connections",
+      "endpoint": "create",
+      "method": "POST",
+      "path": "/api/v1/connections",
+      "required": "connections:create",
+      "guarded": true
+    },
+    {
+      "api": "IntegrationsApi",
+      "group": "Connections",
+      "endpoint": "update",
+      "method": "PATCH",
+      "path": "/api/v1/connections/:connectionId",
+      "required": "connections:update",
+      "guarded": true
+    },
+    {
+      "api": "IntegrationsApi",
+      "group": "SyncJobs",
+      "endpoint": "list",
+      "method": "GET",
+      "path": "/api/v1/sync-jobs",
+      "required": "sync-jobs:read",
+      "guarded": true
+    },
+    {
+      "api": "IntegrationsApi",
+      "group": "SyncJobs",
+      "endpoint": "get",
+      "method": "GET",
+      "path": "/api/v1/sync-jobs/:syncJobId",
+      "required": "sync-jobs:read",
+      "guarded": true
+    },
+    {
+      "api": "IntegrationsApi",
+      "group": "SyncJobs",
+      "endpoint": "trigger",
+      "method": "POST",
+      "path": "/api/v1/sync-jobs",
+      "required": "sync-jobs:trigger",
+      "guarded": true
+    },
+    {
+      "api": "IntegrationsApi",
+      "group": "Webhooks",
+      "endpoint": "ingest",
+      "method": "POST",
+      "path": "/api/v1/webhooks/:provider",
+      "required": "webhooks:ingest",
+      "guarded": true
+    },
+    {
+      "api": "IntegrationsApi",
+      "group": "Webhooks",
+      "endpoint": "listDeliveries",
+      "method": "GET",
+      "path": "/api/v1/webhooks/deliveries",
+      "required": "webhooks:read",
+      "guarded": true
+    },
+    {
+      "api": "IntegrationsApi",
+      "group": "Ops",
+      "endpoint": "bustCache",
+      "method": "POST",
+      "path": "/api/v1/ops/cache/bust",
+      "required": "ops:admin",
+      "guarded": true
+    },
+    {
+      "api": "IntegrationsApi",
+      "group": "Ops",
+      "endpoint": "diagnostics",
+      "method": "GET",
+      "path": "/api/v1/ops/diagnostics",
+      "required": "ops:admin",
+      "guarded": true
+    }
+  ]
+}

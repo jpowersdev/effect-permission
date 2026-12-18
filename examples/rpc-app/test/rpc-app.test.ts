@@ -1,5 +1,5 @@
-import { assert, describe, it } from "@effect/vitest"
-import { PermissionMiddleware } from "@jpowersdev/effect-permission"
+import { assert, describe, expect, it } from "@effect/vitest"
+import { Permission, PermissionMiddleware } from "@jpowersdev/effect-permission"
 import { Effect } from "effect"
 import { RpcTest } from "effect/rpc"
 import { AppLayer } from "../src/App.ts"
@@ -130,4 +130,13 @@ describe("@examples/rpc-app", () => {
         assert.strictEqual(denied.reason, "Limit")
       }
     }).pipe(Effect.provide(AppLayer), Effect.scoped))
+
+  it("matches the checked-in permissions.json snapshot", async () => {
+    const map = PermissionMiddleware.describeRpc(AppRpcs, Permissions, {
+      app: "@examples/rpc-app",
+      description: "Project and release management RPC server.",
+      middleware: AuthorizeRpcMiddleware
+    })
+    await expect(`${Permission.format(map, { format: "json" })}\n`).toMatchFileSnapshot("../permissions.json")
+  })
 })

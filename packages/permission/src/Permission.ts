@@ -59,7 +59,7 @@ import { dual, pipe } from "effect/Function"
 import type * as Layer from "effect/Layer"
 import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
-import type * as Schema from "effect/Schema"
+import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import type * as Types from "effect/Types"
 import * as Authorizer from "./Authorizer.ts"
@@ -882,67 +882,112 @@ export const make = <
 // -----------------------------------------------------------------------------
 
 /**
+ * Schema for one declared action in a {@link PermissionMap}.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.1.0
+ */
+export const ActionDescription = Schema.Struct({
+  name: Schema.String,
+  resource: Schema.NullOr(Schema.String),
+  allow: Schema.String,
+  forbid: Schema.NullOr(Schema.String),
+  relations: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+  customChecks: Schema.String.pipe(Schema.Array, Schema.optionalKey)
+}).annotate({ identifier: "ActionDescription" })
+
+/**
  * A JSON-serializable summary of one declared action in a {@link PermissionMap}.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export interface ActionDescription {
-  readonly name: string
-  readonly resource: string | null
-  readonly check: string
-  readonly forbid: string | null
-}
+export type ActionDescription = typeof ActionDescription.Type
 
 /**
- * A JSON-serializable summary of one `HttpApi` endpoint's permission
- * requirement in a {@link PermissionMap}. `required` is an action name,
- * `"Public"`, or `null` when unannotated.
- *
- * @stability experimental
- * @category models
- * @since 0.1.0
- */
-export interface EndpointDescription {
-  readonly api: string
-  readonly group: string
-  readonly endpoint: string
-  readonly method: string
-  readonly path: string
-  readonly required: string | null
-  readonly guarded?: boolean | undefined
-}
-
-/**
- * A JSON-serializable summary of one RPC's permission requirement in a
+ * Schema for one `HttpApi` endpoint's permission requirement in a
  * {@link PermissionMap}. `required` is an action name, `"Public"`, or `null`
  * when unannotated.
  *
  * @stability experimental
- * @category models
+ * @category schemas
  * @since 0.1.0
  */
-export interface RpcDescription {
-  readonly rpc: string
-  readonly required: string | null
-  readonly guarded?: boolean | undefined
-}
+export const EndpointDescription = Schema.Struct({
+  api: Schema.String,
+  group: Schema.String,
+  endpoint: Schema.String,
+  method: Schema.String,
+  path: Schema.String,
+  required: Schema.NullOr(Schema.String),
+  guarded: Schema.optionalKey(Schema.Boolean)
+}).annotate({ identifier: "EndpointDescription" })
 
 /**
- * A JSON-serializable map of the actions, aliases, and optional HTTP endpoints
- * or RPCs enforced by an application.
+ * A JSON-serializable summary of one `HttpApi` endpoint's permission
+ * requirement in a {@link PermissionMap}.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export interface PermissionMap {
-  readonly actions: ReadonlyArray<ActionDescription>
-  readonly aliases: Readonly<Record<string, ReadonlyArray<string>>>
-  readonly endpoints?: ReadonlyArray<EndpointDescription> | undefined
-  readonly rpcs?: ReadonlyArray<RpcDescription> | undefined
-}
+export type EndpointDescription = typeof EndpointDescription.Type
+
+/**
+ * Schema for one RPC's permission requirement in a {@link PermissionMap}.
+ * `required` is an action name, `"Public"`, or `null` when unannotated.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.1.0
+ */
+export const RpcDescription = Schema.Struct({
+  rpc: Schema.String,
+  required: Schema.NullOr(Schema.String),
+  guarded: Schema.optionalKey(Schema.Boolean)
+}).annotate({ identifier: "RpcDescription" })
+
+/**
+ * A JSON-serializable summary of one RPC's permission requirement in a
+ * {@link PermissionMap}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export type RpcDescription = typeof RpcDescription.Type
+
+/**
+ * Schema for a versioned, JSON-serializable map of the actions, aliases, and
+ * optional HTTP endpoints or RPCs enforced by an application (for checked-in
+ * `permissions.json` files, agent inspection, and JSON Schema generation via
+ * `Schema.toJsonSchemaDocument`).
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.1.0
+ */
+export const PermissionMap = Schema.Struct({
+  version: Schema.Literal("1"),
+  app: Schema.optionalKey(Schema.String),
+  description: Schema.optionalKey(Schema.String),
+  actions: Schema.Array(ActionDescription),
+  aliases: Schema.Record(Schema.String, Schema.Array(Schema.String)),
+  endpoints: EndpointDescription.pipe(Schema.Array, Schema.optionalKey),
+  rpcs: RpcDescription.pipe(Schema.Array, Schema.optionalKey)
+}).annotate({ identifier: "PermissionMap" })
+
+/**
+ * A versioned, JSON-serializable map of the actions, aliases, and optional
+ * HTTP endpoints or RPCs enforced by an application.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export type PermissionMap = typeof PermissionMap.Type
 
 const RawActionsSymbol = Symbol.for("@jpowersdev/effect-permission/Permission/RawActions")
 
@@ -962,17 +1007,44 @@ const schemaVarName = (name: string | null): string => {
   return `${Str.toLowerCase(leaf[0])}${Str.slice(1)(leaf)}`
 }
 
+const collectRefs = (
+  condition: Condition.Condition<any> | undefined,
+  relations: Array<string>,
+  customChecks: Array<string>
+): void => {
+  if (condition === undefined) return
+  switch (condition._tag) {
+    case "Related":
+      relations.push(condition.relation.name)
+      return
+    case "Custom":
+      customChecks.push(condition.name)
+      return
+    case "And":
+    case "Or":
+      for (const child of condition.conditions) collectRefs(child, relations, customChecks)
+      return
+    case "Not":
+      collectRefs(condition.condition, relations, customChecks)
+      return
+    default:
+      return
+  }
+}
+
 const isPermissions = (u: unknown): u is Permissions<any, any, any, any, any> =>
   Predicate.hasProperty(u, PermissionsTypeId)
 
 /**
- * Builds a JSON-serializable {@link PermissionMap} describing every action and
- * alias in `permissions`, optionally combined with endpoint or RPC descriptions.
+ * Builds a versioned, JSON-serializable {@link PermissionMap} describing every
+ * action and alias in `permissions`, optionally combined with app metadata and
+ * endpoint or RPC descriptions.
  *
  * **When to use**
  *
- * Use to export an application's permission rules as data for admin UIs, audit
- * tooling, or snapshot tests, or pass the result to {@link format}.
+ * Use to export an application's permission rules into a checked-in
+ * `permissions.json` file, feed admin or audit tooling, or pass the result to
+ * {@link format}.
  *
  * @stability experimental
  * @category inspection
@@ -981,6 +1053,8 @@ const isPermissions = (u: unknown): u is Permissions<any, any, any, any, any> =>
 export const describe = <I, A, Id extends string, U extends Any, Aliases extends string>(
   permissions: Permissions<I, A, Id, U, Aliases>,
   options?: {
+    readonly app?: string | undefined
+    readonly description?: string | undefined
     readonly endpoints?: ReadonlyArray<EndpointDescription> | undefined
     readonly rpcs?: ReadonlyArray<RpcDescription> | undefined
   }
@@ -989,11 +1063,19 @@ export const describe = <I, A, Id extends string, U extends Any, Aliases extends
   for (const action of permissions.actions.values()) {
     const resourceLabel = schemaName(action.resource)
     const resourceVar = schemaVarName(resourceLabel)
+    const rawRelations: Array<string> = []
+    const rawCustomChecks: Array<string> = []
+    collectRefs(action.check, rawRelations, rawCustomChecks)
+    collectRefs(action.forbid, rawRelations, rawCustomChecks)
+    const relations = Arr.dedupe(rawRelations)
+    const customChecks = Arr.dedupe(rawCustomChecks)
     actionList.push({
       name: action.name,
       resource: resourceLabel,
-      check: Condition.format(action.check, { resource: resourceVar }),
-      forbid: action.forbid === undefined ? null : Condition.format(action.forbid, { resource: resourceVar })
+      allow: Condition.format(action.check, { resource: resourceVar }),
+      forbid: action.forbid === undefined ? null : Condition.format(action.forbid, { resource: resourceVar }),
+      ...(relations.length > 0 ? { relations } : {}),
+      ...(customChecks.length > 0 ? { customChecks } : {})
     })
   }
   const aliasRecord: Record<string, ReadonlyArray<string>> = {}
@@ -1001,6 +1083,9 @@ export const describe = <I, A, Id extends string, U extends Any, Aliases extends
     aliasRecord[alias] = [...members]
   }
   const map: PermissionMap = {
+    version: "1",
+    ...(options?.app !== undefined ? { app: options.app } : {}),
+    ...(options?.description !== undefined ? { description: options.description } : {}),
     actions: actionList,
     aliases: aliasRecord,
     ...(options?.endpoints !== undefined ? { endpoints: options.endpoints } : {}),
@@ -1054,7 +1139,7 @@ const formatActionTree = (
   const pad = Str.repeat(baseIndent)("  ")
   const resourceVar = schemaVarName(action.resource)
   const header = action.resource === null ? `${pad}${action.name}` : `${pad}${action.name} (${action.resource})`
-  const allowBlock = formatClause("allow", raw?.check, action.check, resourceVar, baseIndent + 1)
+  const allowBlock = formatClause("allow", raw?.check, action.allow, resourceVar, baseIndent + 1)
   if (action.forbid === null) {
     return `${header}\n${allowBlock}`
   }
@@ -1065,6 +1150,12 @@ const formatActionTree = (
 const formatText = (map: PermissionMap): string => {
   const sections: Array<string> = []
   const rawActions = rawActionsOf(map)
+
+  if (map.app !== undefined) {
+    sections.push(map.description === undefined ? map.app : `${map.app}\n${map.description}`)
+  } else if (map.description !== undefined) {
+    sections.push(map.description)
+  }
 
   if (map.endpoints !== undefined && map.endpoints.length > 0) {
     const methodWidth = maxLen(map.endpoints, (e) => e.method.length)
@@ -1110,6 +1201,12 @@ const formatText = (map: PermissionMap): string => {
 const formatMarkdown = (map: PermissionMap): string => {
   const sections: Array<string> = []
   const rawActions = rawActionsOf(map)
+
+  if (map.app !== undefined) {
+    sections.push(map.description === undefined ? `# ${map.app}` : `# ${map.app}\n\n${map.description}`)
+  } else if (map.description !== undefined) {
+    sections.push(map.description)
+  }
 
   if (map.endpoints !== undefined && map.endpoints.length > 0) {
     const showGuarded = Arr.some(map.endpoints, (e) => e.guarded !== undefined)

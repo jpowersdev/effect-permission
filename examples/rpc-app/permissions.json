@@ -1,0 +1,111 @@
+{
+  "version": "1",
+  "app": "@examples/rpc-app",
+  "description": "Project and release management RPC server.",
+  "actions": [
+    {
+      "name": "projects:read",
+      "resource": "Project",
+      "allow": "project.orgId is caller.activeOrgId and (caller.isOrgAdmin or subject.id has \"workspace:member\" on project.workspaceId)",
+      "forbid": null,
+      "relations": [
+        "workspace:member"
+      ]
+    },
+    {
+      "name": "projects:create",
+      "resource": "Project",
+      "allow": "project.orgId is caller.activeOrgId and (caller.isOrgAdmin or project.workspaceId is in caller.managedWorkspaceIds)",
+      "forbid": null
+    },
+    {
+      "name": "projects:update",
+      "resource": "Project",
+      "allow": "project.orgId is caller.activeOrgId and (caller.isOrgAdmin or subject.id has \"workspace:member\" on project.workspaceId) and project.archived is false and (caller.isOrgAdmin or project.workspaceId is in caller.managedWorkspaceIds)",
+      "forbid": "caller.actor is set",
+      "relations": [
+        "workspace:member"
+      ]
+    },
+    {
+      "name": "releases:read",
+      "resource": "ReleaseRequest",
+      "allow": "releaseRequest.orgId is caller.activeOrgId and (caller.isOrgAdmin or subject.id has \"workspace:member\" on releaseRequest.workspaceId or releaseRequest.authorId is subject.id)",
+      "forbid": null,
+      "relations": [
+        "workspace:member"
+      ]
+    },
+    {
+      "name": "releases:create",
+      "resource": "ReleaseRequest",
+      "allow": "releaseRequest.orgId is caller.activeOrgId and (caller.isOrgAdmin or subject.id has \"workspace:member\" on releaseRequest.workspaceId)",
+      "forbid": null,
+      "relations": [
+        "workspace:member"
+      ]
+    },
+    {
+      "name": "releases:approve",
+      "resource": "ReleaseRequest",
+      "allow": "releaseRequest.orgId is caller.activeOrgId and (caller.isOrgAdmin or subject.id has \"workspace:member\" on releaseRequest.workspaceId or releaseRequest.authorId is subject.id) and releaseRequest.status is \"pending_review\" and releaseRequest.authorId is not subject.id and caller.canApproveReleases and (caller.isOrgAdmin or releaseRequest.workspaceId is in caller.managedWorkspaceIds)",
+      "forbid": "caller.actor is set",
+      "relations": [
+        "workspace:member"
+      ]
+    }
+  ],
+  "aliases": {
+    "releases:readonly": [
+      "projects:read",
+      "releases:read"
+    ],
+    "releases:ci": [
+      "projects:read",
+      "releases:read",
+      "releases:create"
+    ]
+  },
+  "rpcs": [
+    {
+      "rpc": "Ping",
+      "required": "Public",
+      "guarded": true
+    },
+    {
+      "rpc": "ListProjects",
+      "required": "projects:read",
+      "guarded": true
+    },
+    {
+      "rpc": "GetProject",
+      "required": "projects:read",
+      "guarded": true
+    },
+    {
+      "rpc": "CreateProject",
+      "required": "projects:create",
+      "guarded": true
+    },
+    {
+      "rpc": "RenameProject",
+      "required": "projects:update",
+      "guarded": true
+    },
+    {
+      "rpc": "ListReleases",
+      "required": "releases:read",
+      "guarded": true
+    },
+    {
+      "rpc": "CreateRelease",
+      "required": "releases:create",
+      "guarded": true
+    },
+    {
+      "rpc": "ApproveRelease",
+      "required": "releases:approve",
+      "guarded": true
+    }
+  ]
+}

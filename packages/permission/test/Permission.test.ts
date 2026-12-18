@@ -449,8 +449,13 @@ describe("Permission", () => {
   })
 
   describe("introspection", () => {
-    it("describes actions and aliases as a JSON-serializable PermissionMap", () => {
-      const map = Permission.describe(Permissions)
+    it("describes actions, relations, custom checks, and aliases as a Schema-validated PermissionMap", () => {
+      const map = Permission.describe(Permissions, {
+        app: "hospital-api",
+        description: "Shift swap and unit authorization rules."
+      })
+      assert.strictEqual(map.version, "1")
+      assert.strictEqual(map.app, "hospital-api")
       assert.deepStrictEqual(map.actions.map((a) => a.name), [
         "units:read",
         "units:update",
@@ -459,11 +464,26 @@ describe("Permission", () => {
         "swaps:approve"
       ])
       assert.strictEqual(map.actions[0].resource, "Unit")
+      assert.deepStrictEqual(map.actions[0].relations, ["unit:member"])
+      assert.isUndefined(map.actions[3].relations)
       assert.strictEqual(map.actions[4].forbid, "caller.actor is set")
       assert.deepStrictEqual(map.aliases, { "swaps:respond": ["swaps:read", "swaps:accept"] })
 
-      const json = Permission.format(Permissions, { format: "json" })
-      assert.deepStrictEqual(Schema.decodeSync(Schema.fromJsonString(Schema.Unknown))(json), map)
+      const json = Permission.format(map, { format: "json" })
+      const decoded = Schema.decodeSync(Schema.fromJsonString(Permission.PermissionMap))(json)
+      assert.deepStrictEqual(decoded, map)
+
+      const jsonSchema = Schema.toJsonSchemaDocument(Permission.PermissionMap)
+      assert.strictEqual(jsonSchema.dialect, "draft-2020-12")
+    })
+
+    it("extracts customChecks from custom conditions in Permission.describe", () => {
+      const CustomRules = Permission.resource(CurrentPrincipal, "units", Unit, () => ({
+        audit: Condition.custom("audit-window", () => Effect.succeed(true))
+      }))
+      const CustomPermissions = Permission.make(CurrentPrincipal, { rules: [CustomRules] })
+      const map = Permission.describe(CustomPermissions)
+      assert.deepStrictEqual(map.actions[0].customChecks, ["audit-window"])
     })
 
     it("formats permission maps as indented trees in text and Markdown", () => {

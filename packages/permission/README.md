@@ -590,35 +590,38 @@ const ConnectionViewer = Condition.relation<UserId, ConnectionId>("connection:vi
 
 ---
 
-## Printing an app's permission map
+## Printing an app's permission map (`permissions.json`)
 
-Because rules are inspectable data and endpoints/RPCs carry `Permissions.Required` annotations, you can export or print everything an app enforces as readable **text**, **Markdown** tables (great for docs and PR snapshot tests), or structured **JSON**:
+Because rules are inspectable data and endpoints/RPCs carry `Permissions.Required` annotations, you can export or print everything an app enforces as natural-language **text**, **Markdown**, or a versioned, `Schema`-validated **JSON** (`permissions.json`) that gives agents and reviewers a single source of truth:
 
 ```ts
 import { Permission, PermissionMiddleware } from "@jpowersdev/effect-permission"
+import { Schema } from "effect"
 
-// 1. Print rules and aliases only
+// 1. Print rules and aliases as natural-language trees, Markdown, or JSON
 console.log(Permission.format(Permissions))
 console.log(Permission.format(Permissions, { format: "markdown" }))
 console.log(Permission.format(Permissions, { format: "json" }))
 
-// 2. Include HttpApi endpoints (with optional middleware coverage column)
+// 2. Include HttpApi endpoints (with optional app metadata & middleware coverage)
 const httpMap = PermissionMiddleware.describeHttpApi(Api, Permissions, {
+  app: "my-api",
+  description: "Multi-tenant HTTP API.",
   middleware: AuthorizeMiddleware
 })
 console.log(Permission.format(httpMap, { format: "markdown" }))
 
 // 3. Include RPC groups
 const rpcMap = PermissionMiddleware.describeRpc([DocumentRpcs, OpsRpcs], Permissions, {
+  app: "my-rpc",
   middleware: AuthorizeRpcMiddleware
 })
-console.log(Permission.format(rpcMap, { format: "markdown" }))
 
-// 4. Combine both HttpApi and RPC into a single JSON-serializable map
-const fullMap = Permission.describe(Permissions, {
-  endpoints: httpMap.endpoints,
-  rpcs: rpcMap.rpcs
-})
+// 4. Keep a checked-in `permissions.json` zero-drift in Vitest / CI
+await expect(`${Permission.format(httpMap, { format: "json" })}\n`).toMatchFileSnapshot("../permissions.json")
+
+// 5. Generate a JSON Schema for `permissions.json`
+const jsonSchema = Schema.toJsonSchemaDocument(Permission.PermissionMap)
 ```
 
 ---

@@ -232,6 +232,8 @@ export const describeHttpApi = <
   api: HttpApi.HttpApi<ApiId, Groups> | ReadonlyArray<HttpApi.HttpApi<any, any>>,
   permissions: Permission.Permissions<I, A, Id, U, Aliases>,
   options?: {
+    readonly app?: string | undefined
+    readonly description?: string | undefined
     readonly middleware?: Context.Key<any, any> | undefined
   }
 ): Permission.PermissionMap => {
@@ -256,7 +258,11 @@ export const describeHttpApi = <
       }
     })
   }
-  return Permission.describe(permissions, { endpoints })
+  return Permission.describe(permissions, {
+    app: options?.app,
+    description: options?.description,
+    endpoints
+  })
 }
 
 /**
@@ -377,6 +383,8 @@ export const describeRpc = <
   group: RpcGroup.RpcGroup<Rpcs> | ReadonlyArray<RpcGroup.RpcGroup<any>>,
   permissions: Permission.Permissions<I, A, Id, U, Aliases>,
   options?: {
+    readonly app?: string | undefined
+    readonly description?: string | undefined
     readonly middleware?: Context.Key<any, any> | undefined
   }
 ): Permission.PermissionMap => {
@@ -395,7 +403,11 @@ export const describeRpc = <
         }
       })
   )
-  return Permission.describe(permissions, { rpcs })
+  return Permission.describe(permissions, {
+    app: options?.app,
+    description: options?.description,
+    rpcs
+  })
 }
 
 /**

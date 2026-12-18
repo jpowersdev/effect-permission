@@ -1,5 +1,5 @@
-import { assert, describe, it } from "@effect/vitest"
-import { PermissionMiddleware } from "@jpowersdev/effect-permission"
+import { assert, describe, expect, it } from "@effect/vitest"
+import { Permission, PermissionMiddleware } from "@jpowersdev/effect-permission"
 import { Effect } from "effect"
 import { OpenApi } from "effect/http-api"
 import { makeWebHandler } from "../src/App.ts"
@@ -208,4 +208,13 @@ describe("@examples/http-api", () => {
         assert.strictEqual(superDiag.status, 200)
       })
     ))
+
+  it("matches the checked-in permissions.json snapshot", async () => {
+    const map = PermissionMiddleware.describeHttpApi(IntegrationsApi, Permissions, {
+      app: "@examples/http-api",
+      description: "Multi-tenant integrations HTTP API (connections, sync jobs, webhooks, and ops).",
+      middleware: AuthorizeHttpMiddleware
+    })
+    await expect(`${Permission.format(map, { format: "json" })}\n`).toMatchFileSnapshot("../permissions.json")
+  })
 })
