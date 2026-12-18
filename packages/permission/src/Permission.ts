@@ -52,12 +52,15 @@
  * @stability experimental
  * @since 0.1.0
  */
+import * as Arr from "effect/Array"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
-import { dual } from "effect/Function"
+import { dual, pipe } from "effect/Function"
 import type * as Layer from "effect/Layer"
+import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
 import type * as Schema from "effect/Schema"
+import * as Str from "effect/String"
 import type * as Types from "effect/Types"
 import * as Authorizer from "./Authorizer.ts"
 import * as Condition from "./Condition.ts"
@@ -872,4 +875,332 @@ export const make = <
     )
   }
   return self
+}
+
+// -----------------------------------------------------------------------------
+// Introspection & formatting
+// -----------------------------------------------------------------------------
+
+/**
+ * A JSON-serializable summary of one declared action in a {@link PermissionMap}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface ActionDescription {
+  readonly name: string
+  readonly resource: string | null
+  readonly check: string
+  readonly forbid: string | null
+}
+
+/**
+ * A JSON-serializable summary of one `HttpApi` endpoint's permission
+ * requirement in a {@link PermissionMap}. `required` is an action name,
+ * `"Public"`, or `null` when unannotated.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface EndpointDescription {
+  readonly api: string
+  readonly group: string
+  readonly endpoint: string
+  readonly method: string
+  readonly path: string
+  readonly required: string | null
+  readonly guarded?: boolean | undefined
+}
+
+/**
+ * A JSON-serializable summary of one RPC's permission requirement in a
+ * {@link PermissionMap}. `required` is an action name, `"Public"`, or `null`
+ * when unannotated.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface RpcDescription {
+  readonly rpc: string
+  readonly required: string | null
+  readonly guarded?: boolean | undefined
+}
+
+/**
+ * A JSON-serializable map of the actions, aliases, and optional HTTP endpoints
+ * or RPCs enforced by an application.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface PermissionMap {
+  readonly actions: ReadonlyArray<ActionDescription>
+  readonly aliases: Readonly<Record<string, ReadonlyArray<string>>>
+  readonly endpoints?: ReadonlyArray<EndpointDescription> | undefined
+  readonly rpcs?: ReadonlyArray<RpcDescription> | undefined
+}
+
+const schemaName = (schema: Schema.Top | undefined): string | null => {
+  if (schema === undefined) return null
+  const annotations = schema.ast.annotations
+  if (typeof annotations?.identifier === "string") return annotations.identifier
+  if (typeof annotations?.title === "string") return annotations.title
+  return "Resource"
+}
+
+const isPermissions = (u: unknown): u is Permissions<any, any, any, any, any> =>
+  Predicate.hasProperty(u, PermissionsTypeId)
+
+/**
+ * Builds a JSON-serializable {@link PermissionMap} describing every action and
+ * alias in `permissions`, optionally combined with endpoint or RPC descriptions.
+ *
+ * **When to use**
+ *
+ * Use to export an application's permission rules as data for admin UIs, audit
+ * tooling, or snapshot tests, or pass the result to {@link format}.
+ *
+ * @stability experimental
+ * @category inspection
+ * @since 0.1.0
+ */
+export const describe = <I, A, Id extends string, U extends Any, Aliases extends string>(
+  permissions: Permissions<I, A, Id, U, Aliases>,
+  options?: {
+    readonly endpoints?: ReadonlyArray<EndpointDescription> | undefined
+    readonly rpcs?: ReadonlyArray<RpcDescription> | undefined
+  }
+): PermissionMap => {
+  const actionList: Array<ActionDescription> = []
+  for (const action of permissions.actions.values()) {
+    actionList.push({
+      name: action.name,
+      resource: schemaName(action.resource),
+      check: Condition.format(action.check),
+      forbid: action.forbid === undefined ? null : Condition.format(action.forbid)
+    })
+  }
+  const aliasRecord: Record<string, ReadonlyArray<string>> = {}
+  for (const [alias, members] of permissions.aliases) {
+    aliasRecord[alias] = [...members]
+  }
+  return {
+    actions: actionList,
+    aliases: aliasRecord,
+    ...(options?.endpoints !== undefined ? { endpoints: options.endpoints } : {}),
+    ...(options?.rpcs !== undefined ? { rpcs: options.rpcs } : {})
+  }
+}
+
+const escapeMarkdownCell = (value: string): string => pipe(value, Str.replace(/\|/g, "\\|"), Str.replace(/\n/g, " "))
+
+const markdownCode = (value: string): string => `\`${escapeMarkdownCell(value)}\``
+
+const formatRequiredText = (required: string | null): string => required === null ? "(missing)" : required
+
+const formatRequiredMarkdown = (required: string | null): string =>
+  required === null ? "*(missing)*" : required === "Public" ? "Public" : markdownCode(required)
+
+const maxLen = <A>(items: ReadonlyArray<A>, lengthOf: (item: A) => number): number =>
+  Arr.reduce(items, 0, (max, item) => {
+    const len = lengthOf(item)
+    return len > max ? len : max
+  })
+
+const formatText = (map: PermissionMap): string => {
+  const sections: Array<string> = []
+
+  if (map.endpoints !== undefined && map.endpoints.length > 0) {
+    const methodWidth = maxLen(map.endpoints, (e) => e.method.length)
+    const pathWidth = maxLen(map.endpoints, (e) => e.path.length)
+    const labelWidth = maxLen(map.endpoints, (e) => `${e.group}.${e.endpoint}`.length + 2)
+    const lines = Arr.map(map.endpoints, (e) => {
+      const label = `(${e.group}.${e.endpoint})`
+      const guardSuffix = e.guarded === false ? " [unguarded]" : ""
+      return `  ${Str.padEnd(methodWidth)(e.method)}  ${Str.padEnd(pathWidth)(e.path)}  ${
+        Str.padEnd(labelWidth)(label)
+      }  -> ${formatRequiredText(e.required)}${guardSuffix}`
+    })
+    sections.push(`Endpoints:\n${Arr.join(lines, "\n")}`)
+  }
+
+  if (map.rpcs !== undefined && map.rpcs.length > 0) {
+    const nameWidth = maxLen(map.rpcs, (r) => r.rpc.length)
+    const lines = Arr.map(map.rpcs, (r) => {
+      const guardSuffix = r.guarded === false ? " [unguarded]" : ""
+      return `  ${Str.padEnd(nameWidth)(r.rpc)}  -> ${formatRequiredText(r.required)}${guardSuffix}`
+    })
+    sections.push(`RPCs:\n${Arr.join(lines, "\n")}`)
+  }
+
+  const actionLines = map.actions.length === 0
+    ? ["  (none)"]
+    : Arr.map(map.actions, (action) => {
+      const header = action.resource === null ? `  ${action.name}` : `  ${action.name} (${action.resource})`
+      const checkLine = `    check:  ${action.check}`
+      return action.forbid === null
+        ? `${header}\n${checkLine}`
+        : `${header}\n${checkLine}\n    forbid: ${action.forbid}`
+    })
+  sections.push(`Actions:\n${Arr.join(actionLines, "\n")}`)
+
+  const aliasEntries = Record.toEntries(map.aliases)
+  if (aliasEntries.length > 0) {
+    const aliasWidth = maxLen(aliasEntries, ([alias]) => alias.length)
+    const lines = Arr.map(
+      aliasEntries,
+      ([alias, members]) => `  ${Str.padEnd(aliasWidth)(alias)}  -> ${Arr.join(members, ", ")}`
+    )
+    sections.push(`Aliases:\n${Arr.join(lines, "\n")}`)
+  }
+
+  return Arr.join(sections, "\n\n")
+}
+
+const formatMarkdown = (map: PermissionMap): string => {
+  const sections: Array<string> = []
+
+  if (map.endpoints !== undefined && map.endpoints.length > 0) {
+    const showGuarded = Arr.some(map.endpoints, (e) => e.guarded !== undefined)
+    const header = showGuarded
+      ? "| API | Group | Endpoint | Method | Path | Required | Guarded |\n| --- | --- | --- | --- | --- | --- | --- |"
+      : "| API | Group | Endpoint | Method | Path | Required |\n| --- | --- | --- | --- | --- | --- |"
+    const rows = Arr.map(map.endpoints, (e) => {
+      const base = `| ${escapeMarkdownCell(e.api)} | ${escapeMarkdownCell(e.group)} | ${
+        escapeMarkdownCell(e.endpoint)
+      } | ${escapeMarkdownCell(e.method)} | ${markdownCode(e.path)} | ${formatRequiredMarkdown(e.required)} |`
+      return showGuarded ? `${base} ${e.guarded === true ? "yes" : "no"} |` : base
+    })
+    sections.push(`## Endpoints\n\n${header}\n${Arr.join(rows, "\n")}`)
+  }
+
+  if (map.rpcs !== undefined && map.rpcs.length > 0) {
+    const showGuarded = Arr.some(map.rpcs, (r) => r.guarded !== undefined)
+    const header = showGuarded
+      ? "| RPC | Required | Guarded |\n| --- | --- | --- |"
+      : "| RPC | Required |\n| --- | --- |"
+    const rows = Arr.map(map.rpcs, (r) => {
+      const base = `| ${markdownCode(r.rpc)} | ${formatRequiredMarkdown(r.required)} |`
+      return showGuarded ? `${base} ${r.guarded === true ? "yes" : "no"} |` : base
+    })
+    sections.push(`## RPCs\n\n${header}\n${Arr.join(rows, "\n")}`)
+  }
+
+  const actionHeader = "| Action | Resource | Check | Forbid |\n| --- | --- | --- | --- |"
+  const actionRows = Arr.map(
+    map.actions,
+    (a) =>
+      `| ${markdownCode(a.name)} | ${a.resource === null ? "—" : markdownCode(a.resource)} | ${
+        markdownCode(a.check)
+      } | ${a.forbid === null ? "—" : markdownCode(a.forbid)} |`
+  )
+  sections.push(
+    actionRows.length === 0
+      ? "## Actions\n\n*(none)*"
+      : `## Actions\n\n${actionHeader}\n${Arr.join(actionRows, "\n")}`
+  )
+
+  const aliasEntries = Record.toEntries(map.aliases)
+  if (aliasEntries.length > 0) {
+    const aliasHeader = "| Alias | Actions |\n| --- | --- |"
+    const aliasRows = Arr.map(
+      aliasEntries,
+      ([alias, members]) => `| ${markdownCode(alias)} | ${Arr.join(Arr.map(members, markdownCode), ", ")} |`
+    )
+    sections.push(`## Aliases\n\n${aliasHeader}\n${Arr.join(aliasRows, "\n")}`)
+  }
+
+  return Arr.join(sections, "\n\n")
+}
+
+const quoteJson = (value: string): string =>
+  `"${
+    pipe(
+      value,
+      Str.replace(/\\/g, "\\\\"),
+      Str.replace(/"/g, "\\\""),
+      Str.replace(/\n/g, "\\n"),
+      Str.replace(/\r/g, "\\r"),
+      Str.replace(/\t/g, "\\t")
+    )
+  }"`
+
+const formatJsonValue = (value: unknown, indent: number): string => {
+  if (value === null) return "null"
+  if (typeof value === "boolean" || typeof value === "number") return String(value)
+  if (typeof value === "string") return quoteJson(value)
+  const pad = Str.repeat(indent)("  ")
+  const childPad = Str.repeat(indent + 1)("  ")
+  if (Arr.isArray(value)) {
+    if (value.length === 0) return "[]"
+    const items = Arr.map(value, (item) => `${childPad}${formatJsonValue(item, indent + 1)}`)
+    return `[\n${Arr.join(items, ",\n")}\n${pad}]`
+  }
+  const entries = Arr.filter(
+    Record.toEntries(value as Record<string, unknown>),
+    ([, v]) => v !== undefined
+  )
+  if (entries.length === 0) return "{}"
+  const props = Arr.map(entries, ([k, v]) => `${childPad}${quoteJson(k)}: ${formatJsonValue(v, indent + 1)}`)
+  return `{\n${Arr.join(props, ",\n")}\n${pad}}`
+}
+
+const encodePrettyJson = (map: PermissionMap): string => formatJsonValue(map, 0)
+
+/**
+ * Formats a `Permissions` object or {@link PermissionMap} as readable text,
+ * Markdown tables, or pretty-printed JSON.
+ *
+ * **When to use**
+ *
+ * Use to print an application's enforced permissions in a CLI, generate
+ * documentation, or snapshot-test permission changes in pull requests.
+ *
+ * **Example** (Printing a permission map as Markdown)
+ *
+ * ```ts
+ * import { Context, Schema } from "effect"
+ * import { Condition, Permission, type Principal } from "@jpowersdev/effect-permission"
+ *
+ * class Document extends Schema.Class<Document, { readonly brand: unique symbol }>("Document")({
+ *   id: Schema.String,
+ *   ownerId: Schema.String
+ * }) {}
+ *
+ * class CurrentPrincipal extends Context.Service<
+ *   CurrentPrincipal,
+ *   Principal.Principal<{ readonly isAdmin: boolean }>
+ * >()("app/CurrentPrincipal") {}
+ *
+ * const DocumentRules = Permission.resource(CurrentPrincipal, "documents", Document, ({ principal, resource }) => ({
+ *   read: Condition.or(principal.attributes.isAdmin, Condition.eq(resource.ownerId, principal.subject.id))
+ * }))
+ *
+ * const Permissions = Permission.make(CurrentPrincipal, { rules: [DocumentRules] })
+ * const markdown = Permission.format(Permissions, { format: "markdown" })
+ * ```
+ *
+ * @stability experimental
+ * @category formatting
+ * @since 0.1.0
+ */
+export const format = (
+  target: Permissions<any, any, any, any, any> | PermissionMap,
+  options?: {
+    readonly format?: "text" | "markdown" | "json" | undefined
+  }
+): string => {
+  const map = isPermissions(target) ? describe(target) : target
+  switch (options?.format ?? "text") {
+    case "markdown":
+      return formatMarkdown(map)
+    case "json":
+      return encodePrettyJson(map)
+    case "text":
+      return formatText(map)
+  }
 }

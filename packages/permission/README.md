@@ -204,7 +204,7 @@ const allowed = yield * sameOrg.pipe(
 const residual = yield * sameOrg.pipe(Condition.simplify({ orgId: "org_1" }))
 ```
 
-External query compilers can traverse a simplified `Condition` AST using `Condition.isRef`, `Condition.refPath`, `Condition.isAlways`, `Condition.isNever`, and `Condition.hasCustom`.
+External query compilers can traverse a simplified `Condition` AST using `Condition.isRef`, `Condition.refPath`, `Condition.isAlways`, `Condition.isNever`, and `Condition.hasCustom`, and `Condition.format` prints any condition as a readable boolean expression.
 
 ---
 
@@ -586,6 +586,39 @@ const ConnectionViewer = Condition.relation<UserId, ConnectionId>("connection:vi
 
 // Inside `Permission.resource`:
 // update: Condition.related(ConnectionAdmin, principal.subject.id, conn.id)
+```
+
+---
+
+## Printing an app's permission map
+
+Because rules are inspectable data and endpoints/RPCs carry `Permissions.Required` annotations, you can export or print everything an app enforces as readable **text**, **Markdown** tables (great for docs and PR snapshot tests), or structured **JSON**:
+
+```ts
+import { Permission, PermissionMiddleware } from "@jpowersdev/effect-permission"
+
+// 1. Print rules and aliases only
+console.log(Permission.format(Permissions))
+console.log(Permission.format(Permissions, { format: "markdown" }))
+console.log(Permission.format(Permissions, { format: "json" }))
+
+// 2. Include HttpApi endpoints (with optional middleware coverage column)
+const httpMap = PermissionMiddleware.describeHttpApi(Api, Permissions, {
+  middleware: AuthorizeMiddleware
+})
+console.log(Permission.format(httpMap, { format: "markdown" }))
+
+// 3. Include RPC groups
+const rpcMap = PermissionMiddleware.describeRpc([DocumentRpcs, OpsRpcs], Permissions, {
+  middleware: AuthorizeRpcMiddleware
+})
+console.log(Permission.format(rpcMap, { format: "markdown" }))
+
+// 4. Combine both HttpApi and RPC into a single JSON-serializable map
+const fullMap = Permission.describe(Permissions, {
+  endpoints: httpMap.endpoints,
+  rpcs: rpcMap.rpcs
+})
 ```
 
 ---

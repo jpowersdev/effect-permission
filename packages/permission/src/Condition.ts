@@ -34,9 +34,11 @@
 import * as Arr from "effect/Array"
 import type * as Brand from "effect/Brand"
 import * as Effect from "effect/Effect"
-import { dual } from "effect/Function"
+import { dual, pipe } from "effect/Function"
+import * as Inspectable from "effect/Inspectable"
 import * as Predicate from "effect/Predicate"
 import * as Schema from "effect/Schema"
+import * as Str from "effect/String"
 import type * as Types from "effect/Types"
 import type * as PermissionError from "./PermissionError.ts"
 import * as Principal from "./Principal.ts"
@@ -720,6 +722,122 @@ export const hasCustom = (self: Condition<any>): boolean => {
       return hasCustom(self.condition)
     default:
       return false
+  }
+}
+
+const operatorSymbol: Record<Operator, string> = {
+  eq: "==",
+  neq: "!=",
+  lt: "<",
+  lte: "<=",
+  gt: ">",
+  gte: ">="
+}
+
+const quoteString = (value: string): string => {
+  const escaped = pipe(
+    value,
+    Str.replace(/\\/g, "\\\\"),
+    Str.replace(/"/g, "\\\""),
+    Str.replace(/\n/g, "\\n"),
+    Str.replace(/\r/g, "\\r"),
+    Str.replace(/\t/g, "\\t")
+  )
+  return `"${escaped}"`
+}
+
+const formatOperand = (operand: Operand<unknown>): string => {
+  if (isRef(operand)) {
+    const { path, source } = refPath(operand)
+    return path.length === 0 ? source : `${source}.${Arr.join(path, ".")}`
+  }
+  if (operand === null) return "null"
+  if (operand === undefined) return "undefined"
+  if (typeof operand === "string") return quoteString(operand)
+  if (typeof operand === "number" || typeof operand === "boolean") return String(operand)
+  if (typeof operand === "bigint") return `${operand}n`
+  if (operand instanceof Date) return quoteString(operand.toISOString())
+  if (Arr.isArray(operand)) return `[${Arr.join(Arr.map(operand, formatOperand), ", ")}]`
+  if (operand instanceof Set) return `[${Arr.join(Arr.map(Array.from(operand), formatOperand), ", ")}]`
+  return Inspectable.toStringUnknown(operand)
+}
+
+const flatten = (tag: "And" | "Or", conditions: ReadonlyArray<Condition<any>>): ReadonlyArray<Condition<any>> =>
+  Arr.flatMap(conditions, (child) => child._tag === tag ? flatten(tag, child.conditions) : [child])
+
+/**
+ * Formats a condition as a human-readable boolean expression, for printing
+ * permission maps, audit logs, and snapshot tests.
+ *
+ * **Example** (Formatting a condition)
+ *
+ * ```ts
+ * import { Condition } from "@jpowersdev/effect-permission"
+ *
+ * const { principal, resource } = Condition.refs<
+ *   { readonly isAdmin: boolean; readonly orgId: string },
+ *   { readonly orgId: string }
+ * >()
+ *
+ * const text = Condition.format(
+ *   Condition.or(principal.isAdmin, Condition.eq(resource.orgId, principal.orgId))
+ * )
+ * // "principal.isAdmin || resource.orgId == principal.orgId"
+ * ```
+ *
+ * @stability experimental
+ * @category formatting
+ * @since 0.1.0
+ */
+export const format = (self: Condition<any>): string => {
+  switch (self._tag) {
+    case "Literal":
+      return self.value === true ? "true" : self.value === false ? "false" : "unknown"
+    case "Truthy":
+      return formatOperand(self.value)
+    case "Compare":
+      return `${formatOperand(self.left)} ${operatorSymbol[self.operator]} ${formatOperand(self.right)}`
+    case "OneOf": {
+      const list = isRef(self.list)
+        ? formatOperand(self.list)
+        : `[${Arr.join(Arr.map(self.list, formatOperand), ", ")}]`
+      return `${formatOperand(self.value)} in ${list}`
+    }
+    case "IsNull":
+      return `${formatOperand(self.value)} == null`
+    case "Not": {
+      if (self.condition._tag === "IsNull") {
+        return `${formatOperand(self.condition.value)} != null`
+      }
+      if (self.condition._tag === "Truthy") {
+        return `!${formatOperand(self.condition.value)}`
+      }
+      return `!(${format(self.condition)})`
+    }
+    case "And": {
+      const items = flatten("And", self.conditions)
+      if (items.length === 0) return "true"
+      if (items.length === 1) return format(items[0])
+      return Arr.join(
+        Arr.map(items, (item) => item._tag === "Or" ? `(${format(item)})` : format(item)),
+        " && "
+      )
+    }
+    case "Or": {
+      const items = flatten("Or", self.conditions)
+      if (items.length === 0) return "false"
+      if (items.length === 1) return format(items[0])
+      return Arr.join(
+        Arr.map(items, (item) => item._tag === "And" ? `(${format(item)})` : format(item)),
+        " || "
+      )
+    }
+    case "Related":
+      return `related(${quoteString(self.relation.name)}, ${formatOperand(self.subject)}, ${
+        formatOperand(self.object)
+      })`
+    case "Custom":
+      return `custom(${quoteString(self.name)})`
   }
 }
 

@@ -284,4 +284,34 @@ describe("Condition", () => {
         assert.isTrue(allowed)
       }))
   })
+
+  describe("format", () => {
+    it("formats conditions into readable expressions with minimal parentheses", () => {
+      const Member = Condition.relation<string, string>("org:member")
+      assert.strictEqual(Condition.format(Condition.always), "true")
+      assert.strictEqual(Condition.format(Condition.never), "false")
+      assert.strictEqual(Condition.format(Condition.isNull(resource.hospitalId)), "resource.hospitalId == null")
+      assert.strictEqual(Condition.format(Condition.isNotNull(resource.hospitalId)), "resource.hospitalId != null")
+      assert.strictEqual(Condition.format(Condition.not(principal.admin)), "!principal.admin")
+      assert.strictEqual(
+        Condition.format(
+          Condition.and(
+            Condition.eq(resource.ownerId, principal.id),
+            Condition.and(
+              Condition.oneOf(resource.hospitalId, ["h1", "h2"]),
+              Condition.or(
+                principal.admin,
+                Condition.related(Member, principal.id, resource.id)
+              )
+            )
+          )
+        ),
+        `resource.ownerId == principal.id && resource.hospitalId in ["h1", "h2"] && (principal.admin || related("org:member", principal.id, resource.id))`
+      )
+      assert.strictEqual(
+        Condition.format(Condition.custom("beta-flag", () => Effect.succeed(true))),
+        `custom("beta-flag")`
+      )
+    })
+  })
 })

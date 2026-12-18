@@ -349,4 +349,68 @@ describe("PermissionMiddleware", () => {
         assert.isTrue(Exit.hasDies(exit))
       }))
   })
+
+  describe("describeHttpApi and describeRpc", () => {
+    it("describes HttpApi endpoints and formats them alongside actions and aliases", () => {
+      const map = PermissionMiddleware.describeHttpApi(Api, Permissions, { middleware: Authorize })
+      assert.deepStrictEqual(map.endpoints, [
+        {
+          api: "api",
+          group: "units",
+          endpoint: "list",
+          method: "GET",
+          path: "/units",
+          required: "units:read",
+          guarded: true
+        },
+        {
+          api: "api",
+          group: "units",
+          endpoint: "rename",
+          method: "PATCH",
+          path: "/units/:id",
+          required: "units:update",
+          guarded: true
+        },
+        {
+          api: "api",
+          group: "units",
+          endpoint: "health",
+          method: "GET",
+          path: "/health",
+          required: "Public",
+          guarded: true
+        }
+      ])
+
+      const markdown = Permission.format(map, { format: "markdown" })
+      assert.include(markdown, "## Endpoints")
+      assert.include(markdown, "| api | units | health | GET | `/health` | Public | yes |")
+      assert.include(markdown, "| api | units | rename | PATCH | `/units/:id` | `units:update` | yes |")
+
+      const text = Permission.format(map)
+      assert.include(text, "Endpoints:")
+      assert.include(text, "/health")
+      assert.include(text, "-> Public")
+      assert.include(text, "-> units:update")
+    })
+
+    it("describes RPC groups including missing annotations", () => {
+      const Unannotated = RpcGroup.make(Rpc.make("Status", { success: Schema.String }))
+      const map = PermissionMiddleware.describeRpc([SwapRpcs, Unannotated], Permissions, { middleware: RpcAuthorize })
+      assert.deepStrictEqual(map.rpcs, [
+        { rpc: "AcceptSwap", required: "swaps:accept", guarded: true },
+        { rpc: "ApproveSwap", required: "swaps:approve", guarded: true },
+        { rpc: "Status", required: null, guarded: false }
+      ])
+
+      const text = Permission.format(map)
+      assert.include(text, "RPCs:")
+      assert.include(text, "Status       -> (missing) [unguarded]")
+
+      const markdown = Permission.format(map, { format: "markdown" })
+      assert.include(markdown, "## RPCs")
+      assert.include(markdown, "| `Status` | *(missing)* | no |")
+    })
+  })
 })

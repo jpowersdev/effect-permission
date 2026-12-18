@@ -447,4 +447,39 @@ describe("Permission", () => {
         assert.strictEqual(loads, 0)
       }))
   })
+
+  describe("introspection", () => {
+    it("describes actions and aliases as a JSON-serializable PermissionMap", () => {
+      const map = Permission.describe(Permissions)
+      assert.deepStrictEqual(map.actions.map((a) => a.name), [
+        "units:read",
+        "units:update",
+        "swaps:read",
+        "swaps:accept",
+        "swaps:approve"
+      ])
+      assert.strictEqual(map.actions[0].resource, "Unit")
+      assert.strictEqual(map.actions[4].forbid, "principal.actor != null")
+      assert.deepStrictEqual(map.aliases, { "swaps:respond": ["swaps:read", "swaps:accept"] })
+
+      const json = Permission.format(Permissions, { format: "json" })
+      assert.deepStrictEqual(Schema.decodeSync(Schema.fromJsonString(Schema.Unknown))(json), map)
+    })
+
+    it("formats permission maps as text and Markdown tables with escaped pipes", () => {
+      const text = Permission.format(Permissions)
+      assert.include(text, "Actions:")
+      assert.include(text, "units:read (Unit)")
+      assert.include(text, "forbid: principal.actor != null")
+      assert.include(text, "Aliases:")
+      assert.include(text, "swaps:respond  -> swaps:read, swaps:accept")
+
+      const markdown = Permission.format(Permissions, { format: "markdown" })
+      assert.include(markdown, "## Actions")
+      assert.include(markdown, "| `units:read` | `Unit` |")
+      assert.include(markdown, "\\|\\|")
+      assert.include(markdown, "## Aliases")
+      assert.include(markdown, "| `swaps:respond` | `swaps:read`, `swaps:accept` |")
+    })
+  })
 })

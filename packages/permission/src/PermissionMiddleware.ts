@@ -202,6 +202,63 @@ export const validateHttpApi = <
   return problems
 }
 
+const toRequiredValue = (required: Required): string | null =>
+  required === undefined ? null : required === Permission.Public ? "Public" : required
+
+/**
+ * Builds a {@link Permission.PermissionMap} for one or more `HttpApi`s,
+ * combining every endpoint's method, path, and required action with the
+ * application's declared actions and aliases.
+ *
+ * **When to use**
+ *
+ * Use to print or export everything an HTTP API enforces, passing the returned
+ * map to `Permission.format(map, { format: "markdown" })` (or `"text"` /
+ * `"json"`).
+ *
+ * @stability experimental
+ * @category inspection
+ * @since 0.1.0
+ */
+export const describeHttpApi = <
+  I,
+  A,
+  Id extends string,
+  U extends Permission.Any,
+  Aliases extends string,
+  ApiId extends string,
+  Groups extends HttpApiGroup.Constraint
+>(
+  api: HttpApi.HttpApi<ApiId, Groups> | ReadonlyArray<HttpApi.HttpApi<any, any>>,
+  permissions: Permission.Permissions<I, A, Id, U, Aliases>,
+  options?: {
+    readonly middleware?: Context.Key<any, any> | undefined
+  }
+): Permission.PermissionMap => {
+  const apis = Arr.ensure(api)
+  const endpoints: Array<Permission.EndpointDescription> = []
+  for (const current of apis) {
+    HttpApi.reflect(current, {
+      onGroup() {},
+      onEndpoint({ endpoint, group, middleware: guards }) {
+        const required = requiredFor(permissions, endpoint.annotations, group.annotations)
+        endpoints.push({
+          api: current.identifier,
+          group: group.identifier,
+          endpoint: endpoint.identifier,
+          method: endpoint.method,
+          path: endpoint.path,
+          required: toRequiredValue(required),
+          ...(options?.middleware === undefined
+            ? {}
+            : { guarded: guards.has(options.middleware as HttpApiMiddleware.AnyService) })
+        })
+      }
+    })
+  }
+  return Permission.describe(permissions, { endpoints })
+}
+
 /**
  * Implements an authorization middleware for HttpApi endpoints.
  *
@@ -292,6 +349,53 @@ export const validateRpc = <
           rpc.middlewares.has(middleware as RpcMiddleware.AnyServiceWithProps)
         ))
   )
+}
+
+/**
+ * Builds a {@link Permission.PermissionMap} for one or more `RpcGroup`s,
+ * combining every RPC's required action with the application's declared
+ * actions and aliases.
+ *
+ * **When to use**
+ *
+ * Use to print or export everything an RPC server enforces, passing the
+ * returned map to `Permission.format(map, { format: "markdown" })` (or
+ * `"text"` / `"json"`).
+ *
+ * @stability experimental
+ * @category inspection
+ * @since 0.1.0
+ */
+export const describeRpc = <
+  I,
+  A,
+  Id extends string,
+  U extends Permission.Any,
+  Aliases extends string,
+  Rpcs extends Rpc.Any
+>(
+  group: RpcGroup.RpcGroup<Rpcs> | ReadonlyArray<RpcGroup.RpcGroup<any>>,
+  permissions: Permission.Permissions<I, A, Id, U, Aliases>,
+  options?: {
+    readonly middleware?: Context.Key<any, any> | undefined
+  }
+): Permission.PermissionMap => {
+  const groups = Arr.ensure(group)
+  const rpcs: Array<Permission.RpcDescription> = Arr.flatMap(
+    groups,
+    (current) =>
+      Arr.map(Array.from(current.requests.values() as Iterable<Rpc.AnyWithProps>), (rpc) => {
+        const required = Context.getOrUndefined(rpc.annotations, permissions.Required)
+        return {
+          rpc: rpc._tag,
+          required: toRequiredValue(required),
+          ...(options?.middleware === undefined
+            ? {}
+            : { guarded: rpc.middlewares.has(options.middleware as RpcMiddleware.AnyServiceWithProps) })
+        }
+      })
+  )
+  return Permission.describe(permissions, { rpcs })
 }
 
 /**
