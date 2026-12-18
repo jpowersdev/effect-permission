@@ -725,13 +725,13 @@ export const hasCustom = (self: Condition<any>): boolean => {
   }
 }
 
-const operatorSymbol: Record<Operator, string> = {
-  eq: "==",
-  neq: "!=",
-  lt: "<",
-  lte: "<=",
-  gt: ">",
-  gte: ">="
+const operatorPhrase: Record<Operator, string> = {
+  eq: "is",
+  neq: "is not",
+  lt: "is less than",
+  lte: "is at most",
+  gt: "is greater than",
+  gte: "is at least"
 }
 
 const quoteString = (value: string): string => {
@@ -762,7 +762,7 @@ const formatRef = (source: Source, path: ReadonlyArray<string>, ctx: FormatConte
     return `subject.${Arr.join(path.slice(1), ".")}`
   }
   if (path[0] === "actor") {
-    return path.length === 1 ? "actor" : `actor.${Arr.join(path.slice(1), ".")}`
+    return path.length === 1 ? `${ctx.principal}.actor` : `${ctx.principal}.actor.${Arr.join(path.slice(1), ".")}`
   }
   return path.length === 0 ? ctx.principal : `${ctx.principal}.${Arr.join(path, ".")}`
 }
@@ -791,52 +791,57 @@ const flatten = (tag: "And" | "Or", conditions: ReadonlyArray<Condition<any>>): 
 const formatInline = (self: Condition<any>, ctx: FormatContext): string => {
   switch (self._tag) {
     case "Literal":
-      return self.value === true ? "true" : self.value === false ? "false" : "unknown"
+      return self.value === true ? "always" : self.value === false ? "never" : "unknown"
     case "Truthy":
       return formatOperand(self.value, ctx)
     case "Compare":
-      return `${formatOperand(self.left, ctx)} ${operatorSymbol[self.operator]} ${formatOperand(self.right, ctx)}`
+      return `${formatOperand(self.left, ctx)} ${operatorPhrase[self.operator]} ${formatOperand(self.right, ctx)}`
     case "OneOf": {
-      const list = isRef(self.list)
-        ? formatOperand(self.list, ctx)
-        : `[${Arr.join(Arr.map(self.list, (item) => formatOperand(item, ctx)), ", ")}]`
-      return `${formatOperand(self.value, ctx)} in ${list}`
+      if (isRef(self.list)) {
+        return `${formatOperand(self.value, ctx)} is in ${formatOperand(self.list, ctx)}`
+      }
+      if (self.list.length === 0) {
+        return `${formatOperand(self.value, ctx)} is one of []`
+      }
+      return `${formatOperand(self.value, ctx)} is one of ${
+        Arr.join(Arr.map(self.list, (item) => formatOperand(item, ctx)), ", ")
+      }`
     }
     case "IsNull":
-      return `${formatOperand(self.value, ctx)} == null`
+      return `${formatOperand(self.value, ctx)} is missing`
     case "Not": {
       if (self.condition._tag === "IsNull") {
-        return `${formatOperand(self.condition.value, ctx)} != null`
+        return `${formatOperand(self.condition.value, ctx)} is set`
       }
       if (self.condition._tag === "Truthy") {
-        return `!${formatOperand(self.condition.value, ctx)}`
+        return `not ${formatOperand(self.condition.value, ctx)}`
       }
-      return `!(${formatInline(self.condition, ctx)})`
+      return `not (${formatInline(self.condition, ctx)})`
     }
     case "And": {
       const items = flatten("And", self.conditions)
-      if (items.length === 0) return "true"
+      if (items.length === 0) return "always"
       if (items.length === 1) return formatInline(items[0], ctx)
       const rendered = Arr.dedupe(
         Arr.map(items, (item) => item._tag === "Or" ? `(${formatInline(item, ctx)})` : formatInline(item, ctx))
       )
-      return Arr.join(rendered, " && ")
+      return Arr.join(rendered, " and ")
     }
     case "Or": {
       const items = flatten("Or", self.conditions)
-      if (items.length === 0) return "false"
+      if (items.length === 0) return "never"
       if (items.length === 1) return formatInline(items[0], ctx)
       const rendered = Arr.dedupe(
         Arr.map(items, (item) => item._tag === "And" ? `(${formatInline(item, ctx)})` : formatInline(item, ctx))
       )
-      return Arr.join(rendered, " || ")
+      return Arr.join(rendered, " or ")
     }
     case "Related":
-      return `related(${quoteString(self.relation.name)}, ${formatOperand(self.subject, ctx)}, ${
+      return `${formatOperand(self.subject, ctx)} has ${quoteString(self.relation.name)} on ${
         formatOperand(self.object, ctx)
-      })`
+      }`
     case "Custom":
-      return `custom(${quoteString(self.name)})`
+      return `custom check ${quoteString(self.name)}`
   }
 }
 
@@ -846,15 +851,15 @@ const formatTree = (self: Condition<any>, ctx: FormatContext, depth: number): st
     case "And":
     case "Or": {
       const items = flatten(self._tag, self.conditions)
-      if (items.length === 0) return `${pad}${self._tag === "And" ? "true" : "false"}`
+      if (items.length === 0) return `${pad}${self._tag === "And" ? "always" : "never"}`
       if (items.length === 1) return formatTree(items[0], ctx, depth)
-      const label = self._tag === "And" ? "all" : "any"
+      const label = self._tag === "And" ? "all of:" : "any of:"
       const children = Arr.dedupe(Arr.map(items, (item) => formatTree(item, ctx, depth + 1)))
       return `${pad}${label}\n${Arr.join(children, "\n")}`
     }
     case "Not": {
       if (self.condition._tag === "And" || self.condition._tag === "Or") {
-        return `${pad}not\n${formatTree(self.condition, ctx, depth + 1)}`
+        return `${pad}not:\n${formatTree(self.condition, ctx, depth + 1)}`
       }
       return `${pad}${formatInline(self, ctx)}`
     }
@@ -864,14 +869,14 @@ const formatTree = (self: Condition<any>, ctx: FormatContext, depth: number): st
 }
 
 /**
- * Formats a condition as a human-readable expression (`"inline"`) or an
- * indented tree (`"tree"`), for printing permission maps, audit logs, and
- * snapshot tests.
+ * Formats a condition as natural-language prose (`"inline"`) or an indented
+ * tree (`"tree"`), for printing permission maps, audit logs, and snapshot
+ * tests.
  *
  * **Details**
  *
  * Principal attribute paths drop the `.attributes.` segment (e.g.
- * `caller.isAdmin`), while `subject.*` and `actor` stay explicit. Pass
+ * `caller.isAdmin`), while `subject.*` and `caller.actor` stay explicit. Pass
  * `resource` or `principal` to customize the root names.
  *
  * **Example** (Formatting a condition)
@@ -888,7 +893,7 @@ const formatTree = (self: Condition<any>, ctx: FormatContext, depth: number): st
  *   Condition.or(principal.isAdmin, Condition.eq(resource.orgId, principal.orgId)),
  *   { resource: "project" }
  * )
- * // "caller.isAdmin || project.orgId == caller.orgId"
+ * // "caller.isAdmin or project.orgId is caller.orgId"
  * ```
  *
  * @stability experimental

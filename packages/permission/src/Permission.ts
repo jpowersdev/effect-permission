@@ -1040,13 +1040,10 @@ const formatClause = (
 ): string => {
   const pad = Str.repeat(baseIndent)("  ")
   if (condition === undefined) {
-    return `${pad}${label} ${fallback}`
+    return `${pad}${label} when ${fallback}`
   }
-  const rendered = Condition.format(condition, { style: "tree", resource: resourceVar, indent: baseIndent + 1 })
-  if (!Str.includes("\n")(rendered)) {
-    return `${pad}${label} ${Str.trimStart(rendered)}`
-  }
-  return `${pad}${label}\n${rendered}`
+  const rendered = Condition.format(condition, { style: "tree", resource: resourceVar, indent: baseIndent })
+  return `${pad}${label} when ${Str.trimStart(rendered)}`
 }
 
 const formatActionTree = (
