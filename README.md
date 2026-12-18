@@ -1,6 +1,6 @@
 # @jpowersdev/effect-permission
 
-Authorization rules for [Effect](https://effect.website), declared once over a standard `Principal` and enforced with `HttpApi` / `Rpc` middleware, pipeable `Effect` guards, and typed record checks.
+Authorization rules for [Effect](https://effect.website), declared once over a standard `Principal`, enforced with `HttpApi` / `Rpc` middleware, pipeable `Effect` guards, and typed record checks, and printable as a human-readable permission map or `permissions.json`.
 
 > [!NOTE]
 > This is an unofficial, experimental package. Expect breaking changes between `0.x` versions.
@@ -624,7 +624,43 @@ await expect(`${Permission.format(httpMap, { format: "json" })}\n`).toMatchFileS
 const jsonSchema = Schema.toJsonSchemaDocument(Permission.PermissionMap)
 ```
 
-See [`examples/http-api/permissions.json`](examples/http-api/permissions.json) and [`examples/rpc-app/permissions.json`](examples/rpc-app/permissions.json) for generated examples verified in CI.
+For the `Document` and `Ops` example above, `Permission.format(httpMap)` prints:
+
+```text
+my-api
+Multi-tenant HTTP API.
+
+Endpoints
+  GET  /health           Health.check     -> Public
+  GET  /documents/:id    Documents.get    -> documents:read
+  GET  /ops/diagnostics  Ops.diagnostics  -> ops:diagnostics
+
+Actions
+  documents:read (Document)
+    allow when document.orgId is caller.orgId
+
+  documents:edit (Document)
+    allow when all of:
+      document.orgId is caller.orgId
+      document.archived is false
+      any of:
+        caller.isAdmin
+        document.ownerId is subject.id
+
+  documents:delete (Document)
+    allow when all of:
+      document.orgId is caller.orgId
+      caller.isAdmin
+    forbid when caller.actor is set
+
+  ops:diagnostics
+    allow when caller.isAdmin
+
+Aliases
+  documents:readonly  -> documents:read
+```
+
+Because this is rendered directly from the same `Condition` AST the `Authorizer` evaluates at runtime, generated docs (`PERMISSIONS.md`) and `permissions.json` snapshots never drift from the enforced policy. See [`examples/http-api/permissions.json`](examples/http-api/permissions.json) and [`examples/rpc-app/permissions.json`](examples/rpc-app/permissions.json) for generated examples verified in CI.
 
 ---
 
