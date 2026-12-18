@@ -944,12 +944,22 @@ export interface PermissionMap {
   readonly rpcs?: ReadonlyArray<RpcDescription> | undefined
 }
 
+const RawActionsSymbol = Symbol.for("@jpowersdev/effect-permission/Permission/RawActions")
+
 const schemaName = (schema: Schema.Top | undefined): string | null => {
   if (schema === undefined) return null
   const annotations = schema.ast.annotations
   if (typeof annotations?.identifier === "string") return annotations.identifier
   if (typeof annotations?.title === "string") return annotations.title
   return "Resource"
+}
+
+const schemaVarName = (name: string | null): string => {
+  if (name === null) return "resource"
+  const parts = Str.split("/")(name)
+  const leaf = parts[parts.length - 1]
+  if (leaf.length === 0) return "resource"
+  return `${Str.toLowerCase(leaf[0])}${Str.slice(1)(leaf)}`
 }
 
 const isPermissions = (u: unknown): u is Permissions<any, any, any, any, any> =>
@@ -977,23 +987,30 @@ export const describe = <I, A, Id extends string, U extends Any, Aliases extends
 ): PermissionMap => {
   const actionList: Array<ActionDescription> = []
   for (const action of permissions.actions.values()) {
+    const resourceLabel = schemaName(action.resource)
+    const resourceVar = schemaVarName(resourceLabel)
     actionList.push({
       name: action.name,
-      resource: schemaName(action.resource),
-      check: Condition.format(action.check),
-      forbid: action.forbid === undefined ? null : Condition.format(action.forbid)
+      resource: resourceLabel,
+      check: Condition.format(action.check, { resource: resourceVar }),
+      forbid: action.forbid === undefined ? null : Condition.format(action.forbid, { resource: resourceVar })
     })
   }
   const aliasRecord: Record<string, ReadonlyArray<string>> = {}
   for (const [alias, members] of permissions.aliases) {
     aliasRecord[alias] = [...members]
   }
-  return {
+  const map: PermissionMap = {
     actions: actionList,
     aliases: aliasRecord,
     ...(options?.endpoints !== undefined ? { endpoints: options.endpoints } : {}),
     ...(options?.rpcs !== undefined ? { rpcs: options.rpcs } : {})
   }
+  Object.defineProperty(map, RawActionsSymbol, {
+    value: permissions.actions,
+    enumerable: false
+  })
+  return map
 }
 
 const escapeMarkdownCell = (value: string): string => pipe(value, Str.replace(/\|/g, "\\|"), Str.replace(/\n/g, " "))
@@ -1011,21 +1028,59 @@ const maxLen = <A>(items: ReadonlyArray<A>, lengthOf: (item: A) => number): numb
     return len > max ? len : max
   })
 
+const rawActionsOf = (map: PermissionMap): ReadonlyMap<string, Action> | undefined =>
+  (map as { readonly [RawActionsSymbol]?: ReadonlyMap<string, Action> })[RawActionsSymbol]
+
+const formatClause = (
+  label: "allow" | "forbid",
+  condition: Condition.Condition<any> | undefined,
+  fallback: string,
+  resourceVar: string,
+  baseIndent: number
+): string => {
+  const pad = Str.repeat(baseIndent)("  ")
+  if (condition === undefined) {
+    return `${pad}${label} ${fallback}`
+  }
+  const rendered = Condition.format(condition, { style: "tree", resource: resourceVar, indent: baseIndent + 1 })
+  if (!Str.includes("\n")(rendered)) {
+    return `${pad}${label} ${Str.trimStart(rendered)}`
+  }
+  return `${pad}${label}\n${rendered}`
+}
+
+const formatActionTree = (
+  action: ActionDescription,
+  raw: Action | undefined,
+  baseIndent: number
+): string => {
+  const pad = Str.repeat(baseIndent)("  ")
+  const resourceVar = schemaVarName(action.resource)
+  const header = action.resource === null ? `${pad}${action.name}` : `${pad}${action.name} (${action.resource})`
+  const allowBlock = formatClause("allow", raw?.check, action.check, resourceVar, baseIndent + 1)
+  if (action.forbid === null) {
+    return `${header}\n${allowBlock}`
+  }
+  const forbidBlock = formatClause("forbid", raw?.forbid, action.forbid, resourceVar, baseIndent + 1)
+  return `${header}\n${allowBlock}\n${forbidBlock}`
+}
+
 const formatText = (map: PermissionMap): string => {
   const sections: Array<string> = []
+  const rawActions = rawActionsOf(map)
 
   if (map.endpoints !== undefined && map.endpoints.length > 0) {
     const methodWidth = maxLen(map.endpoints, (e) => e.method.length)
     const pathWidth = maxLen(map.endpoints, (e) => e.path.length)
-    const labelWidth = maxLen(map.endpoints, (e) => `${e.group}.${e.endpoint}`.length + 2)
+    const labelWidth = maxLen(map.endpoints, (e) => `${e.group}.${e.endpoint}`.length)
     const lines = Arr.map(map.endpoints, (e) => {
-      const label = `(${e.group}.${e.endpoint})`
+      const label = `${e.group}.${e.endpoint}`
       const guardSuffix = e.guarded === false ? " [unguarded]" : ""
       return `  ${Str.padEnd(methodWidth)(e.method)}  ${Str.padEnd(pathWidth)(e.path)}  ${
         Str.padEnd(labelWidth)(label)
       }  -> ${formatRequiredText(e.required)}${guardSuffix}`
     })
-    sections.push(`Endpoints:\n${Arr.join(lines, "\n")}`)
+    sections.push(`Endpoints\n${Arr.join(lines, "\n")}`)
   }
 
   if (map.rpcs !== undefined && map.rpcs.length > 0) {
@@ -1034,19 +1089,13 @@ const formatText = (map: PermissionMap): string => {
       const guardSuffix = r.guarded === false ? " [unguarded]" : ""
       return `  ${Str.padEnd(nameWidth)(r.rpc)}  -> ${formatRequiredText(r.required)}${guardSuffix}`
     })
-    sections.push(`RPCs:\n${Arr.join(lines, "\n")}`)
+    sections.push(`RPCs\n${Arr.join(lines, "\n")}`)
   }
 
-  const actionLines = map.actions.length === 0
+  const actionBlocks = map.actions.length === 0
     ? ["  (none)"]
-    : Arr.map(map.actions, (action) => {
-      const header = action.resource === null ? `  ${action.name}` : `  ${action.name} (${action.resource})`
-      const checkLine = `    check:  ${action.check}`
-      return action.forbid === null
-        ? `${header}\n${checkLine}`
-        : `${header}\n${checkLine}\n    forbid: ${action.forbid}`
-    })
-  sections.push(`Actions:\n${Arr.join(actionLines, "\n")}`)
+    : Arr.map(map.actions, (action) => formatActionTree(action, rawActions?.get(action.name), 1))
+  sections.push(`Actions\n${Arr.join(actionBlocks, "\n\n")}`)
 
   const aliasEntries = Record.toEntries(map.aliases)
   if (aliasEntries.length > 0) {
@@ -1055,7 +1104,7 @@ const formatText = (map: PermissionMap): string => {
       aliasEntries,
       ([alias, members]) => `  ${Str.padEnd(aliasWidth)(alias)}  -> ${Arr.join(members, ", ")}`
     )
-    sections.push(`Aliases:\n${Arr.join(lines, "\n")}`)
+    sections.push(`Aliases\n${Arr.join(lines, "\n")}`)
   }
 
   return Arr.join(sections, "\n\n")
@@ -1063,6 +1112,7 @@ const formatText = (map: PermissionMap): string => {
 
 const formatMarkdown = (map: PermissionMap): string => {
   const sections: Array<string> = []
+  const rawActions = rawActionsOf(map)
 
   if (map.endpoints !== undefined && map.endpoints.length > 0) {
     const showGuarded = Arr.some(map.endpoints, (e) => e.guarded !== undefined)
@@ -1090,19 +1140,12 @@ const formatMarkdown = (map: PermissionMap): string => {
     sections.push(`## RPCs\n\n${header}\n${Arr.join(rows, "\n")}`)
   }
 
-  const actionHeader = "| Action | Resource | Check | Forbid |\n| --- | --- | --- | --- |"
-  const actionRows = Arr.map(
-    map.actions,
-    (a) =>
-      `| ${markdownCode(a.name)} | ${a.resource === null ? "—" : markdownCode(a.resource)} | ${
-        markdownCode(a.check)
-      } | ${a.forbid === null ? "—" : markdownCode(a.forbid)} |`
-  )
-  sections.push(
-    actionRows.length === 0
-      ? "## Actions\n\n*(none)*"
-      : `## Actions\n\n${actionHeader}\n${Arr.join(actionRows, "\n")}`
-  )
+  if (map.actions.length === 0) {
+    sections.push("## Actions\n\n*(none)*")
+  } else {
+    const blocks = Arr.map(map.actions, (action) => formatActionTree(action, rawActions?.get(action.name), 0))
+    sections.push(`## Actions\n\n\`\`\`\n${Arr.join(blocks, "\n\n")}\n\`\`\``)
+  }
 
   const aliasEntries = Record.toEntries(map.aliases)
   if (aliasEntries.length > 0) {

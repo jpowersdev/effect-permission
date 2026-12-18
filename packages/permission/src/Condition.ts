@@ -746,10 +746,31 @@ const quoteString = (value: string): string => {
   return `"${escaped}"`
 }
 
-const formatOperand = (operand: Operand<unknown>): string => {
+interface FormatContext {
+  readonly principal: string
+  readonly resource: string
+}
+
+const formatRef = (source: Source, path: ReadonlyArray<string>, ctx: FormatContext): string => {
+  if (source === "resource") {
+    return path.length === 0 ? ctx.resource : `${ctx.resource}.${Arr.join(path, ".")}`
+  }
+  if (path[0] === "attributes" && path.length > 1) {
+    return `${ctx.principal}.${Arr.join(path.slice(1), ".")}`
+  }
+  if (path[0] === "subject" && path.length > 1) {
+    return `subject.${Arr.join(path.slice(1), ".")}`
+  }
+  if (path[0] === "actor") {
+    return path.length === 1 ? "actor" : `actor.${Arr.join(path.slice(1), ".")}`
+  }
+  return path.length === 0 ? ctx.principal : `${ctx.principal}.${Arr.join(path, ".")}`
+}
+
+const formatOperand = (operand: Operand<unknown>, ctx: FormatContext): string => {
   if (isRef(operand)) {
     const { path, source } = refPath(operand)
-    return path.length === 0 ? source : `${source}.${Arr.join(path, ".")}`
+    return formatRef(source, path, ctx)
   }
   if (operand === null) return "null"
   if (operand === undefined) return "undefined"
@@ -757,17 +778,101 @@ const formatOperand = (operand: Operand<unknown>): string => {
   if (typeof operand === "number" || typeof operand === "boolean") return String(operand)
   if (typeof operand === "bigint") return `${operand}n`
   if (operand instanceof Date) return quoteString(operand.toISOString())
-  if (Arr.isArray(operand)) return `[${Arr.join(Arr.map(operand, formatOperand), ", ")}]`
-  if (operand instanceof Set) return `[${Arr.join(Arr.map(Array.from(operand), formatOperand), ", ")}]`
+  if (Arr.isArray(operand)) return `[${Arr.join(Arr.map(operand, (item) => formatOperand(item, ctx)), ", ")}]`
+  if (operand instanceof Set) {
+    return `[${Arr.join(Arr.map(Array.from(operand), (item) => formatOperand(item, ctx)), ", ")}]`
+  }
   return Inspectable.toStringUnknown(operand)
 }
 
 const flatten = (tag: "And" | "Or", conditions: ReadonlyArray<Condition<any>>): ReadonlyArray<Condition<any>> =>
   Arr.flatMap(conditions, (child) => child._tag === tag ? flatten(tag, child.conditions) : [child])
 
+const formatInline = (self: Condition<any>, ctx: FormatContext): string => {
+  switch (self._tag) {
+    case "Literal":
+      return self.value === true ? "true" : self.value === false ? "false" : "unknown"
+    case "Truthy":
+      return formatOperand(self.value, ctx)
+    case "Compare":
+      return `${formatOperand(self.left, ctx)} ${operatorSymbol[self.operator]} ${formatOperand(self.right, ctx)}`
+    case "OneOf": {
+      const list = isRef(self.list)
+        ? formatOperand(self.list, ctx)
+        : `[${Arr.join(Arr.map(self.list, (item) => formatOperand(item, ctx)), ", ")}]`
+      return `${formatOperand(self.value, ctx)} in ${list}`
+    }
+    case "IsNull":
+      return `${formatOperand(self.value, ctx)} == null`
+    case "Not": {
+      if (self.condition._tag === "IsNull") {
+        return `${formatOperand(self.condition.value, ctx)} != null`
+      }
+      if (self.condition._tag === "Truthy") {
+        return `!${formatOperand(self.condition.value, ctx)}`
+      }
+      return `!(${formatInline(self.condition, ctx)})`
+    }
+    case "And": {
+      const items = flatten("And", self.conditions)
+      if (items.length === 0) return "true"
+      if (items.length === 1) return formatInline(items[0], ctx)
+      const rendered = Arr.dedupe(
+        Arr.map(items, (item) => item._tag === "Or" ? `(${formatInline(item, ctx)})` : formatInline(item, ctx))
+      )
+      return Arr.join(rendered, " && ")
+    }
+    case "Or": {
+      const items = flatten("Or", self.conditions)
+      if (items.length === 0) return "false"
+      if (items.length === 1) return formatInline(items[0], ctx)
+      const rendered = Arr.dedupe(
+        Arr.map(items, (item) => item._tag === "And" ? `(${formatInline(item, ctx)})` : formatInline(item, ctx))
+      )
+      return Arr.join(rendered, " || ")
+    }
+    case "Related":
+      return `related(${quoteString(self.relation.name)}, ${formatOperand(self.subject, ctx)}, ${
+        formatOperand(self.object, ctx)
+      })`
+    case "Custom":
+      return `custom(${quoteString(self.name)})`
+  }
+}
+
+const formatTree = (self: Condition<any>, ctx: FormatContext, depth: number): string => {
+  const pad = Str.repeat(depth)("  ")
+  switch (self._tag) {
+    case "And":
+    case "Or": {
+      const items = flatten(self._tag, self.conditions)
+      if (items.length === 0) return `${pad}${self._tag === "And" ? "true" : "false"}`
+      if (items.length === 1) return formatTree(items[0], ctx, depth)
+      const label = self._tag === "And" ? "all" : "any"
+      const children = Arr.dedupe(Arr.map(items, (item) => formatTree(item, ctx, depth + 1)))
+      return `${pad}${label}\n${Arr.join(children, "\n")}`
+    }
+    case "Not": {
+      if (self.condition._tag === "And" || self.condition._tag === "Or") {
+        return `${pad}not\n${formatTree(self.condition, ctx, depth + 1)}`
+      }
+      return `${pad}${formatInline(self, ctx)}`
+    }
+    default:
+      return `${pad}${formatInline(self, ctx)}`
+  }
+}
+
 /**
- * Formats a condition as a human-readable boolean expression, for printing
- * permission maps, audit logs, and snapshot tests.
+ * Formats a condition as a human-readable expression (`"inline"`) or an
+ * indented tree (`"tree"`), for printing permission maps, audit logs, and
+ * snapshot tests.
+ *
+ * **Details**
+ *
+ * Principal attribute paths drop the `.attributes.` segment (e.g.
+ * `caller.isAdmin`), while `subject.*` and `actor` stay explicit. Pass
+ * `resource` or `principal` to customize the root names.
  *
  * **Example** (Formatting a condition)
  *
@@ -780,65 +885,32 @@ const flatten = (tag: "And" | "Or", conditions: ReadonlyArray<Condition<any>>): 
  * >()
  *
  * const text = Condition.format(
- *   Condition.or(principal.isAdmin, Condition.eq(resource.orgId, principal.orgId))
+ *   Condition.or(principal.isAdmin, Condition.eq(resource.orgId, principal.orgId)),
+ *   { resource: "project" }
  * )
- * // "principal.isAdmin || resource.orgId == principal.orgId"
+ * // "caller.isAdmin || project.orgId == caller.orgId"
  * ```
  *
  * @stability experimental
  * @category formatting
  * @since 0.1.0
  */
-export const format = (self: Condition<any>): string => {
-  switch (self._tag) {
-    case "Literal":
-      return self.value === true ? "true" : self.value === false ? "false" : "unknown"
-    case "Truthy":
-      return formatOperand(self.value)
-    case "Compare":
-      return `${formatOperand(self.left)} ${operatorSymbol[self.operator]} ${formatOperand(self.right)}`
-    case "OneOf": {
-      const list = isRef(self.list)
-        ? formatOperand(self.list)
-        : `[${Arr.join(Arr.map(self.list, formatOperand), ", ")}]`
-      return `${formatOperand(self.value)} in ${list}`
-    }
-    case "IsNull":
-      return `${formatOperand(self.value)} == null`
-    case "Not": {
-      if (self.condition._tag === "IsNull") {
-        return `${formatOperand(self.condition.value)} != null`
-      }
-      if (self.condition._tag === "Truthy") {
-        return `!${formatOperand(self.condition.value)}`
-      }
-      return `!(${format(self.condition)})`
-    }
-    case "And": {
-      const items = flatten("And", self.conditions)
-      if (items.length === 0) return "true"
-      if (items.length === 1) return format(items[0])
-      return Arr.join(
-        Arr.map(items, (item) => item._tag === "Or" ? `(${format(item)})` : format(item)),
-        " && "
-      )
-    }
-    case "Or": {
-      const items = flatten("Or", self.conditions)
-      if (items.length === 0) return "false"
-      if (items.length === 1) return format(items[0])
-      return Arr.join(
-        Arr.map(items, (item) => item._tag === "And" ? `(${format(item)})` : format(item)),
-        " || "
-      )
-    }
-    case "Related":
-      return `related(${quoteString(self.relation.name)}, ${formatOperand(self.subject)}, ${
-        formatOperand(self.object)
-      })`
-    case "Custom":
-      return `custom(${quoteString(self.name)})`
+export const format = (
+  self: Condition<any>,
+  options?: {
+    readonly style?: "inline" | "tree" | undefined
+    readonly principal?: string | undefined
+    readonly resource?: string | undefined
+    readonly indent?: number | undefined
   }
+): string => {
+  const ctx: FormatContext = {
+    principal: options?.principal ?? "caller",
+    resource: options?.resource ?? "resource"
+  }
+  return options?.style === "tree"
+    ? formatTree(self, ctx, options.indent ?? 0)
+    : formatInline(self, ctx)
 }
 
 // -----------------------------------------------------------------------------

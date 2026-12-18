@@ -389,7 +389,7 @@ describe("PermissionMiddleware", () => {
       assert.include(markdown, "| api | units | rename | PATCH | `/units/:id` | `units:update` | yes |")
 
       const text = Permission.format(map)
-      assert.include(text, "Endpoints:")
+      assert.include(text, "Endpoints\n")
       assert.include(text, "/health")
       assert.include(text, "-> Public")
       assert.include(text, "-> units:update")
@@ -405,7 +405,7 @@ describe("PermissionMiddleware", () => {
       ])
 
       const text = Permission.format(map)
-      assert.include(text, "RPCs:")
+      assert.include(text, "RPCs\n")
       assert.include(text, "Status       -> (missing) [unguarded]")
 
       const markdown = Permission.format(map, { format: "markdown" })

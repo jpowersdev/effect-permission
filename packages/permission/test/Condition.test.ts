@@ -286,27 +286,38 @@ describe("Condition", () => {
   })
 
   describe("format", () => {
-    it("formats conditions into readable expressions with minimal parentheses", () => {
+    it("formats conditions inline and as indented trees with clean ref names", () => {
       const Member = Condition.relation<string, string>("org:member")
       assert.strictEqual(Condition.format(Condition.always), "true")
       assert.strictEqual(Condition.format(Condition.never), "false")
       assert.strictEqual(Condition.format(Condition.isNull(resource.hospitalId)), "resource.hospitalId == null")
       assert.strictEqual(Condition.format(Condition.isNotNull(resource.hospitalId)), "resource.hospitalId != null")
-      assert.strictEqual(Condition.format(Condition.not(principal.admin)), "!principal.admin")
-      assert.strictEqual(
-        Condition.format(
-          Condition.and(
-            Condition.eq(resource.ownerId, principal.id),
-            Condition.and(
-              Condition.oneOf(resource.hospitalId, ["h1", "h2"]),
-              Condition.or(
-                principal.admin,
-                Condition.related(Member, principal.id, resource.id)
-              )
-            )
+      assert.strictEqual(Condition.format(Condition.not(principal.admin)), "!caller.admin")
+
+      const complex = Condition.and(
+        Condition.eq(resource.ownerId, principal.id),
+        Condition.and(
+          Condition.oneOf(resource.hospitalId, ["h1", "h2"]),
+          Condition.or(
+            principal.admin,
+            Condition.related(Member, principal.id, resource.id)
           )
-        ),
-        `resource.ownerId == principal.id && resource.hospitalId in ["h1", "h2"] && (principal.admin || related("org:member", principal.id, resource.id))`
+        )
+      )
+      assert.strictEqual(
+        Condition.format(complex, { resource: "doc" }),
+        `doc.ownerId == caller.id && doc.hospitalId in ["h1", "h2"] && (caller.admin || related("org:member", caller.id, doc.id))`
+      )
+      assert.strictEqual(
+        Condition.format(complex, { style: "tree", resource: "doc" }),
+        [
+          "all",
+          "  doc.ownerId == caller.id",
+          `  doc.hospitalId in ["h1", "h2"]`,
+          "  any",
+          "    caller.admin",
+          `    related("org:member", caller.id, doc.id)`
+        ].join("\n")
       )
       assert.strictEqual(
         Condition.format(Condition.custom("beta-flag", () => Effect.succeed(true))),
