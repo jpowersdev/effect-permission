@@ -1,0 +1,287 @@
+import { assert, describe, it } from "@effect/vitest"
+import { Condition, Principal } from "@jpowersdev/effect-permission"
+import { Deferred, Effect, Exit, Fiber, pipe } from "effect"
+
+interface Caller {
+  readonly id: string
+  readonly admin: boolean
+  readonly hospitalId: string | undefined
+  readonly unitIds: ReadonlyArray<string>
+}
+
+interface Doc {
+  readonly id: string
+  readonly ownerId: string
+  readonly hospitalId: string | undefined
+  readonly published: boolean
+}
+
+const { principal, resource } = Condition.refs<Caller, Doc>()
+const Membership = Condition.relation<string, string>("member")
+
+const caller: Caller = { id: "u1", admin: false, hospitalId: "h1", unitIds: ["d1", "d2"] }
+const doc: Doc = { id: "d1", ownerId: "u1", hospitalId: "h1", published: false }
+
+const evaluate = <R>(
+  condition: Condition.Condition<R>,
+  overrides: { caller?: Partial<Caller>; doc?: Partial<Doc> } = {}
+) =>
+  Condition.evaluate(condition, {
+    principal: { ...caller, ...overrides.caller },
+    resource: { ...doc, ...overrides.doc },
+    related: (_relation, subject, object) => Effect.succeed(subject === "u1" && object === "d1")
+  })
+
+describe("Condition", () => {
+  describe("evaluate", () => {
+    it.effect("compares fields of the principal and the resource", () =>
+      Effect.gen(function*() {
+        const isOwner = Condition.eq(resource.ownerId, principal.id)
+        const same = yield* evaluate(isOwner)
+        const other = yield* evaluate(isOwner, { doc: { ownerId: "u2" } })
+        assert.isTrue(same)
+        assert.isFalse(other)
+      }))
+
+    it.effect("treats a boolean reference as a condition", () =>
+      Effect.gen(function*() {
+        const condition = Condition.or(principal.admin, resource.published)
+        const unpublished = yield* evaluate(condition)
+        const published = yield* evaluate(condition, { doc: { published: true } })
+        assert.isFalse(unpublished)
+        assert.isTrue(published)
+      }))
+
+    it.effect("uses SQL three-valued logic for missing values", () =>
+      Effect.gen(function*() {
+        const sameHospital = Condition.eq(resource.hospitalId, principal.hospitalId)
+        const bothMissing = yield* evaluate(sameHospital, {
+          caller: { hospitalId: undefined },
+          doc: { hospitalId: undefined }
+        })
+        assert.isFalse(bothMissing)
+        // not(unknown) stays unknown, so a missing value never passes by negation
+        const negated = yield* evaluate(Condition.not(sameHospital), { caller: { hospitalId: undefined } })
+        assert.isFalse(negated)
+        const missing = yield* evaluate(Condition.isNull(principal.hospitalId), { caller: { hospitalId: undefined } })
+        assert.isTrue(missing)
+      }))
+
+    it.effect("checks oneOf against literal lists and list fields", () =>
+      Effect.gen(function*() {
+        const inField = yield* evaluate(Condition.oneOf(resource.id, principal.unitIds))
+        const notInList = yield* evaluate(Condition.oneOf(resource.id, ["d3", "d4"]))
+        const emptyList = yield* evaluate(Condition.oneOf(resource.id, []))
+        assert.isTrue(inField)
+        assert.isFalse(notInList)
+        assert.isFalse(emptyList)
+      }))
+
+    it.effect("looks up relations", () =>
+      Effect.gen(function*() {
+        const isMember = Condition.related(Membership, principal.id, resource.id)
+        const matching = yield* evaluate(isMember)
+        const nonMatching = yield* evaluate(isMember, { doc: { id: "d2" } })
+        assert.isTrue(matching)
+        assert.isFalse(nonMatching)
+      }))
+
+    it.effect("runs custom conditions last and stops early", () =>
+      Effect.gen(function*() {
+        let runs = 0
+        const expensive = Condition.custom("expensive", () => Effect.sync(() => (runs++, true)))
+        const shortCircuited = yield* evaluate(Condition.and(expensive, Condition.eq(resource.ownerId, "nobody")))
+        assert.isFalse(shortCircuited)
+        assert.strictEqual(runs, 0)
+        const evaluated = yield* evaluate(Condition.and(expensive, Condition.eq(resource.ownerId, "u1")))
+        assert.isTrue(evaluated)
+        assert.strictEqual(runs, 1)
+      }))
+
+    it.effect("reports custom failures as CustomConditionError", () =>
+      Effect.gen(function*() {
+        const exit = yield* Effect.exit(evaluate(Condition.custom("broken", () => Effect.fail("boom"))))
+        assert.isTrue(Exit.isFailure(exit))
+        const error = yield* Effect.flip(evaluate(Condition.custom("broken", () => Effect.fail("boom"))))
+        assert.strictEqual(error._tag, "CustomConditionError")
+        if (error._tag === "CustomConditionError") {
+          assert.strictEqual(error.condition, "broken")
+        }
+      }))
+  })
+
+  describe("simplify", () => {
+    it.effect("fills in the principal and leaves resource fields", () =>
+      Effect.gen(function*() {
+        const simplified = yield* Condition.simplify(
+          Condition.and(Condition.not(principal.admin), Condition.eq(resource.ownerId, principal.id)),
+          caller
+        )
+        assert.strictEqual(simplified._tag, "Compare")
+        if (simplified._tag === "Compare") {
+          assert.isTrue(Condition.isRef(simplified.left))
+          assert.strictEqual(simplified.right, "u1")
+        }
+      }))
+
+    it.effect("folds conditions that become known", () =>
+      Effect.gen(function*() {
+        const alwaysTrue = yield* Condition.simplify(Condition.or(principal.admin, resource.published), { admin: true })
+        const alwaysFalse = yield* Condition.simplify(
+          Condition.and(principal.admin, resource.published),
+          { admin: false }
+        )
+        const emptyOr = yield* Condition.simplify(Condition.or(), caller)
+        const emptyAnd = yield* Condition.simplify(Condition.and(), caller)
+        assert.isTrue(Condition.isAlways(alwaysTrue))
+        assert.isTrue(Condition.isNever(alwaysFalse))
+        assert.isTrue(Condition.isNever(emptyOr))
+        assert.isTrue(Condition.isAlways(emptyAnd))
+      }))
+
+    it.effect("turns a principal list into a literal list", () =>
+      Effect.gen(function*() {
+        const simplified = yield* Condition.simplify(Condition.oneOf(resource.id, principal.unitIds), caller)
+        assert.strictEqual(simplified._tag, "OneOf")
+        const empty = yield* Condition.simplify(Condition.oneOf(resource.id, principal.unitIds), { unitIds: [] })
+        assert.isTrue(Condition.isNever(empty))
+      }))
+
+    it.effect("keeps a missing principal value unknown, so negation does not pass", () =>
+      Effect.gen(function*() {
+        const simplified = yield* Condition.simplify(
+          Condition.not(Condition.eq(resource.hospitalId, principal.hospitalId)),
+          { ...caller, hospitalId: undefined }
+        )
+        assert.isTrue(Condition.isNever(simplified))
+      }))
+  })
+
+  describe("lazy attributes", () => {
+    // Counts the loads of a lazy attribute
+    const signIn = <E>(admin: boolean, unitIds: Effect.Effect<ReadonlyArray<string>, E>) => {
+      const loads = { count: 0 }
+      const principal = Principal.make({
+        subject: "u1",
+        attributes: {
+          admin,
+          unitIds: Principal.lazy(Effect.suspend(() => {
+            loads.count++
+            return unitIds
+          }))
+        }
+      })
+      return { principal, loads }
+    }
+    const lazy = Condition.refs<ReturnType<typeof signIn>["principal"], Doc>()
+    const condition = Condition.or(
+      lazy.principal.attributes.admin,
+      Condition.oneOf(lazy.resource.id, lazy.principal.attributes.unitIds)
+    )
+
+    it.effect("loads an attribute only when a condition reaches it, and only once", () =>
+      Effect.gen(function*() {
+        const admin = signIn(true, Effect.succeed(["d1"]))
+        const adminEval = yield* Condition.evaluate(condition, { principal: admin.principal, resource: doc })
+        const adminSimple = yield* Condition.simplify(condition, admin.principal)
+        assert.isTrue(adminEval)
+        assert.isTrue(Condition.isAlways(adminSimple))
+        assert.strictEqual(admin.loads.count, 0)
+
+        const member = signIn(false, Effect.succeed(["d1"]))
+        const memberEval = yield* Condition.evaluate(condition, { principal: member.principal, resource: doc })
+        assert.isTrue(memberEval)
+        const simplified = yield* Condition.simplify(condition, member.principal)
+        assert.strictEqual(simplified._tag, "OneOf")
+        const loadedIds = yield* member.principal.attributes.unitIds
+        assert.deepStrictEqual(loadedIds, ["d1"])
+        assert.strictEqual(member.loads.count, 1)
+      }))
+
+    it.effect("shares one load between readers at the same time", () =>
+      Effect.gen(function*() {
+        const gate = yield* Deferred.make<void>()
+        const { loads, principal } = signIn(false, gate.pipe(Deferred.await, Effect.as(["d1"])))
+        const readers = yield* Effect.forkChild(
+          Effect.all([
+            principal.attributes.unitIds,
+            principal.attributes.unitIds,
+            Condition.evaluate(condition, { principal, resource: doc })
+          ], { concurrency: "unbounded" })
+        )
+        yield* Effect.yieldNow
+        yield* Deferred.succeed(gate, undefined)
+        const results = yield* Fiber.join(readers)
+        assert.deepStrictEqual(results, [["d1"], ["d1"], true])
+        assert.strictEqual(loads.count, 1)
+      }))
+
+    it.effect("fails with PermissionUnavailable when an attribute can't load, and keeps the failure", () =>
+      Effect.gen(function*() {
+        const { loads, principal } = signIn(false, Effect.fail("down"))
+        const error = yield* Effect.flip(Condition.evaluate(condition, { principal, resource: doc }))
+        assert.strictEqual(error._tag, "PermissionUnavailable")
+        const simplifyError = yield* Effect.flip(Condition.simplify(condition, principal))
+        assert.strictEqual(simplifyError._tag, "PermissionUnavailable")
+        const attrError = yield* Effect.flip(principal.attributes.unitIds)
+        assert.strictEqual(attrError._tag, "PermissionUnavailable")
+        assert.strictEqual(loads.count, 1)
+      }))
+
+    it.effect("loads lazy attributes as a whole the first time any is read", () =>
+      Effect.gen(function*() {
+        const loads = { count: 0 }
+        const principal = Principal.make({
+          subject: "u1",
+          attributes: Principal.lazy(Effect.sync(() => {
+            loads.count++
+            return { admin: false, unitIds: ["d1"] }
+          }))
+        })
+        const { principal: refs, resource } = Condition.refs<typeof principal, Doc>()
+        const condition = Condition.or(refs.attributes.admin, Condition.oneOf(resource.id, refs.attributes.unitIds))
+        const evaluated = yield* Condition.evaluate(condition, { principal, resource: doc })
+        assert.isTrue(evaluated)
+        const simplified = yield* Condition.simplify(condition, principal)
+        assert.strictEqual(simplified._tag, "OneOf")
+        const attrs = yield* principal.attributes
+        assert.deepStrictEqual(attrs.unitIds, ["d1"])
+        assert.strictEqual(loads.count, 1)
+      }))
+
+    it.effect("loads a lazy attribute at any depth", () =>
+      Effect.gen(function*() {
+        const principal = Principal.make({
+          subject: "u1",
+          attributes: { org: { id: "o1", plan: Principal.lazy(Effect.succeed("pro")) } }
+        })
+        const { principal: refs } = Condition.refs<typeof principal, Doc>()
+        const condition = Condition.eq(refs.attributes.org.plan, "pro")
+        const evaluated = yield* Condition.evaluate(condition, { principal, resource: doc })
+        assert.isTrue(evaluated)
+        const simplified = yield* Condition.simplify(condition, principal)
+        assert.isTrue(Condition.isAlways(simplified))
+      }))
+  })
+
+  describe("refPath", () => {
+    it("returns the source and path of a reference", () => {
+      const { principal, resource } = Condition.refs<{ readonly attributes: { readonly orgId: string } }, Doc>()
+      assert.deepStrictEqual(Condition.refPath(resource.ownerId), { source: "resource", path: ["ownerId"] })
+      assert.deepStrictEqual(Condition.refPath(principal.attributes.orgId), {
+        source: "principal",
+        path: ["attributes", "orgId"]
+      })
+    })
+  })
+
+  describe("pipeable duals", () => {
+    it.effect("supports data-last evaluate and simplify", () =>
+      Effect.gen(function*() {
+        const isOwner = Condition.eq(resource.ownerId, principal.id)
+        const simplified = yield* pipe(isOwner, Condition.simplify(caller))
+        const allowed = yield* pipe(simplified, Condition.evaluate({ principal: undefined, resource: doc }))
+        assert.isTrue(allowed)
+      }))
+  })
+})

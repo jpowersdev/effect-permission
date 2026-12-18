@@ -1,7 +1,5 @@
 {
-  "name": "@jpowersdev/effect-permission",
-  "version": "0.1.0",
-  "description": "Authorization rules for Effect, written once and enforced on records, list queries and endpoints",
+  "private": true,
   "type": "module",
   "license": "MIT",
   "author": "Jonathan Powers <jon@powers.dev>",
@@ -9,59 +7,49 @@
     "type": "git",
     "url": "git+https://github.com/jpowersdev/effect-permission.git"
   },
-  "sideEffects": [],
   "engines": {
-    "node": ">=22"
-  },
-  "publishConfig": {
-    "access": "public"
-  },
-  "files": [
-    "dist",
-    "src",
-    "WALKTHROUGH.md"
-  ],
-  "exports": {
-    "./package.json": "./package.json",
-    ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
-    },
-    "./*": {
-      "types": "./dist/*.d.ts",
-      "default": "./dist/*.js"
-    },
-    "./index": null
+    "node": ">=24"
   },
   "scripts": {
-    "sync": "node scripts/sync.mjs",
-    "sync:check": "node scripts/sync.mjs --check",
-    "typecheck": "tsc -p tsconfig.json",
+    "clean": "rm -rf packages/*/dist packages/*/*.tsbuildinfo tsconfig.tests.tsbuildinfo",
+    "check": "tsrs -b tsconfig.json",
+    "typecheck": "tsrs -b tsconfig.json",
+    "lint": "effect-tsgo oxlint && dprint check && elk sync --check",
+    "lint-fix": "effect-tsgo oxlint --fix && dprint fmt",
+    "circular": "elk circular packages/permission/src && elk circular packages/sql/src",
+    "jsdocs": "elk jsdocs",
     "test": "vitest run",
     "test-types": "tstyche",
-    "build": "pnpm build:tsc && pnpm build:babel",
-    "build:tsc": "rm -rf dist && tsc -p tsconfig.build.json",
-    "build:babel": "babel dist --plugins annotate-pure-calls --out-dir dist --source-maps",
-    "prepack": "pnpm build",
-    "example": "node examples/getting-started.ts",
+    "build": "rm -rf packages/*/dist packages/*/*.tsbuildinfo && tsrs -b tsconfig.packages.json && pnpm --recursive --parallel --filter \"./packages/*\" run babel",
+    "example": "node examples/getting-started.ts && pnpm --filter @examples/rpc-app start && pnpm --filter @examples/http-api start",
     "check:pack": "node scripts/check-pack.mjs",
-    "validate": "pnpm typecheck && pnpm test && pnpm test-types && pnpm build && pnpm example && pnpm check:pack",
+    "validate": "pnpm typecheck && pnpm lint && pnpm circular && pnpm test && pnpm test-types && pnpm build && pnpm jsdocs --check && pnpm example && pnpm check:pack",
     "changeset": "changeset"
   },
-  "peerDependencies": {
-    "effect": "^4.1.2"
+  "effect-library-kit": {
+    "manage": [
+      "skills",
+      "agents"
+    ]
   },
   "devDependencies": {
     "@babel/cli": "^8.0.6",
     "@babel/core": "^8.0.9",
     "@changesets/changelog-github": "1.0.1",
     "@changesets/cli": "3.0.3",
-    "@effect/platform-node": "4.1.2",
-    "@effect/sql-sqlite-node": "4.1.2",
-    "@effect/vitest": "4.1.2",
+    "@effect/platform-node": "4.2.1",
+    "@effect/sql-sqlite-node": "4.2.1",
+    "@effect/tsgo": "^0.78.0",
+    "@effect/vitest": "4.2.1",
+    "@jpowersdev/effect-library-kit": "^0.1.2",
+    "@jpowersdev/effect-permission": "workspace:^",
+    "@jpowersdev/effect-permission-sql": "workspace:^",
     "@types/node": "^26.6.6",
     "babel-plugin-annotate-pure-calls": "^0.5.0",
-    "effect": "4.1.2",
+    "dprint": "^0.67.1",
+    "effect": "4.2.1",
+    "oxlint": "1.97.0",
+    "tsrs": "7.1.0-rc.3",
     "tstyche": "^7.2.5",
     "typescript": "^7.0.2",
     "vitest": "^5.1.0"
