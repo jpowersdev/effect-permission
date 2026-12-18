@@ -1,10 +1,11 @@
 /**
  * Permission rules, guards, and the typed object handlers use to enforce them.
  *
- * {@link resource} declares namespaced actions for one resource schema, and
- * {@link actions} declares namespaced resource-less capability actions.
- * {@link make} combines rule sets into the application's typed `Permissions`
- * object:
+ * {@link resource} declares namespaced actions for one resource schema,
+ * {@link scoped} builds a reusable `resource` helper with a shared base scope
+ * (such as tenant isolation), and {@link actions} declares namespaced
+ * resource-less capability actions. {@link make} combines rule sets into the
+ * application's typed `Permissions` object:
  *
  * - `can` returns `boolean` without failing, for conditionals and UI checks.
  * - `decide` returns the full `Authorizer.Decision` (`Allow` or `Deny` with reason).
@@ -434,6 +435,135 @@ export const resource = <
     name,
     resource: schema,
     actions: compiled
+  }
+}
+
+/**
+ * A scoped resource rule builder created by {@link scoped}. Every resource
+ * declared through it must satisfy the base schema and automatically inherits
+ * the base scope condition on every action.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface Scoped<A, Id extends string, Base extends Schema.Top, BaseR = never> {
+  /**
+   * Declares namespaced permission rules for a resource schema that extends
+   * the base scope schema, applying the base scope to every action.
+   */
+  readonly resource: <
+    const Name extends string,
+    S extends Schema.Top & { readonly Type: Base["Type"] },
+    const Actions extends { readonly [K in keyof Actions]: Rule }
+  >(
+    name: Name,
+    schema: S,
+    define: (input: ResourceInput<A, Id, S["Type"]>) => Actions
+  ) => ResourceRules<A, Id, S, `${Name}:${keyof Actions & string}`, BaseR | RulesServices<Actions>>
+}
+
+/**
+ * Creates a reusable resource rule builder that applies a shared base scope
+ * (such as tenant isolation or soft-delete filtering) to every action declared
+ * through it.
+ *
+ * **When to use**
+ *
+ * Use when many resource schemas share a common isolation boundary (such as a
+ * `tenantId` or `orgId` field) so no action can accidentally omit it.
+ *
+ * **Details**
+ *
+ * Every action declared via `builder.resource(...)` gets its `check` combined
+ * with the base scope via `Condition.and`. If the base scope also specifies a
+ * `forbid`, it is combined with each action's `forbid` via `Condition.or`.
+ *
+ * The returned rule sets are ordinary {@link ResourceRules} and mix freely
+ * with unscoped {@link resource} and {@link actions} rule sets in
+ * {@link make}.
+ *
+ * **Example** (Enforcing tenant isolation across resources)
+ *
+ * ```ts
+ * import { Context, Schema } from "effect"
+ * import { Condition, Permission, type Principal } from "@jpowersdev/effect-permission"
+ *
+ * const TenantOwned = Schema.Struct({ tenantId: Schema.String })
+ *
+ * class Document extends Schema.Class<Document, { readonly brand: unique symbol }>("Document")({
+ *   id: Schema.String,
+ *   tenantId: Schema.String,
+ *   title: Schema.String
+ * }) {}
+ *
+ * class CurrentPrincipal extends Context.Service<
+ *   CurrentPrincipal,
+ *   Principal.Principal<{ readonly tenantId: string; readonly role: "viewer" | "admin" }>
+ * >()("app/CurrentPrincipal") {}
+ *
+ * const TenantPermission = Permission.scoped(
+ *   CurrentPrincipal,
+ *   TenantOwned,
+ *   ({ principal, resource }) => Condition.eq(resource.tenantId, principal.attributes.tenantId)
+ * )
+ *
+ * const DocumentRules = TenantPermission.resource("documents", Document, ({ principal }) => ({
+ *   read: Condition.oneOf(principal.attributes.role, ["viewer", "admin"]),
+ *   delete: Condition.eq(principal.attributes.role, "admin")
+ * }))
+ * ```
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const scoped = <
+  I,
+  A,
+  Id extends string,
+  Base extends Schema.Top,
+  const Scope extends Rule
+>(
+  _principal: Context.Key<I, Principal.Principal<A, Id>>,
+  _base: Base,
+  defineScope: (input: ResourceInput<A, Id, Base["Type"]>) => Scope
+): Scoped<A, Id, Base, RuleServices<Scope>> => {
+  const scopeRefs = Condition.refs<unknown, unknown>()
+  const baseRule = normalizeRule("scope", defineScope(scopeRefs as any))
+  return {
+    resource: <
+      const Name extends string,
+      S extends Schema.Top & { readonly Type: Base["Type"] },
+      const Actions extends { readonly [K in keyof Actions]: Rule }
+    >(
+      name: Name,
+      schema: S,
+      define: (input: ResourceInput<A, Id, S["Type"]>) => Actions
+    ): ResourceRules<A, Id, S, `${Name}:${keyof Actions & string}`, RuleServices<Scope> | RulesServices<Actions>> => {
+      const refs = Condition.refs<unknown, unknown>()
+      const raw = compileActions("resource", name, schema, define(refs as any))
+      const merged = new Map<string, Action>()
+      for (const [actionName, action] of raw) {
+        const forbid = baseRule.forbid === undefined
+          ? action.forbid
+          : action.forbid === undefined
+          ? baseRule.forbid
+          : Condition.or(baseRule.forbid, action.forbid)
+        merged.set(actionName, {
+          name: action.name,
+          resource: action.resource,
+          check: Condition.and(baseRule.check, action.check),
+          forbid
+        })
+      }
+      return {
+        [RulesTypeId]: RulesVariance as any,
+        name,
+        resource: schema,
+        actions: merged
+      }
+    }
   }
 }
 

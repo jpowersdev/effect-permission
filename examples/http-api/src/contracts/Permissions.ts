@@ -1,6 +1,6 @@
 import { Condition, Permission, type Principal } from "@jpowersdev/effect-permission"
-import { Context } from "effect"
-import { Connection, SyncJob, type TenantId, WebhookEvent } from "./Domain.ts"
+import { Context, Schema } from "effect"
+import { Connection, SyncJob, TenantId, WebhookEvent } from "./Domain.ts"
 
 /**
  * Caller attributes resolved by `SessionHttpMiddleware` from the bearer token
@@ -22,83 +22,72 @@ export class CurrentPrincipal extends Context.Service<
   Principal.Principal<Caller>
 >()("@examples/http-api/contracts/Permissions/CurrentPrincipal") {}
 
-export const ConnectionRules = Permission.resource(
+const TenantOwned = Schema.Struct({ tenantId: TenantId })
+
+/**
+ * Enforces tenant isolation on every action declared through `TenantPermission.resource`,
+ * so individual resource actions cannot accidentally omit the `tenantId` check.
+ */
+const TenantPermission = Permission.scoped(
   CurrentPrincipal,
+  TenantOwned,
+  ({ principal, resource }) => Condition.eq(resource.tenantId, principal.attributes.tenantId)
+)
+
+export const ConnectionRules = TenantPermission.resource(
   "connections",
   Connection,
-  ({ principal, resource: connection }) => {
-    const sameTenant = Condition.eq(connection.tenantId, principal.attributes.tenantId)
+  ({ principal }) => {
     const isAdmin = Condition.or(
       principal.attributes.isSuperAdmin,
       Condition.eq(principal.attributes.role, "tenant_admin")
     )
-    const read = Condition.and(
-      sameTenant,
-      Condition.or(
-        principal.attributes.isSuperAdmin,
-        Condition.oneOf(principal.attributes.role, ["viewer", "operator", "tenant_admin"])
-      )
+    const read = Condition.or(
+      principal.attributes.isSuperAdmin,
+      Condition.oneOf(principal.attributes.role, ["viewer", "operator", "tenant_admin"])
     )
     return {
       read,
-      create: Condition.and(sameTenant, isAdmin),
+      create: isAdmin,
       update: Condition.and(read, isAdmin)
     }
   }
 )
 
-export const SyncJobRules = Permission.resource(
-  CurrentPrincipal,
+export const SyncJobRules = TenantPermission.resource(
   "sync-jobs",
   SyncJob,
-  ({ principal, resource: job }) => {
-    const sameTenant = Condition.eq(job.tenantId, principal.attributes.tenantId)
-    return {
-      read: Condition.and(
-        sameTenant,
-        Condition.or(
-          principal.attributes.isSuperAdmin,
-          Condition.oneOf(principal.attributes.role, ["viewer", "operator", "tenant_admin"])
-        )
-      ),
-      trigger: Condition.and(
-        sameTenant,
-        Condition.or(
-          principal.attributes.isSuperAdmin,
-          Condition.eq(principal.attributes.role, "tenant_admin"),
-          // Regular operators may run incremental syncs, never full backfills
-          Condition.and(
-            Condition.eq(principal.attributes.role, "operator"),
-            Condition.eq(job.mode, "incremental")
-          )
-        )
+  ({ principal, resource: job }) => ({
+    read: Condition.or(
+      principal.attributes.isSuperAdmin,
+      Condition.oneOf(principal.attributes.role, ["viewer", "operator", "tenant_admin"])
+    ),
+    trigger: Condition.or(
+      principal.attributes.isSuperAdmin,
+      Condition.eq(principal.attributes.role, "tenant_admin"),
+      // Regular operators may run incremental syncs, never full backfills
+      Condition.and(
+        Condition.eq(principal.attributes.role, "operator"),
+        Condition.eq(job.mode, "incremental")
       )
-    }
-  }
+    )
+  })
 )
 
-export const WebhookRules = Permission.resource(
-  CurrentPrincipal,
+export const WebhookRules = TenantPermission.resource(
   "webhooks",
   WebhookEvent,
-  ({ principal, resource: event }) => {
-    const sameTenant = Condition.eq(event.tenantId, principal.attributes.tenantId)
-    return {
-      read: Condition.and(
-        sameTenant,
-        Condition.or(
-          principal.attributes.isSuperAdmin,
-          Condition.oneOf(principal.attributes.role, ["operator", "tenant_admin"])
-        )
-      ),
-      ingest: Condition.and(
-        sameTenant,
-        Condition.eq(principal.subject.kind, "service"),
-        Condition.eq(principal.attributes.role, "webhook_ingestor"),
-        Condition.oneOf(event.provider, principal.attributes.allowedProviders)
-      )
-    }
-  }
+  ({ principal, resource: event }) => ({
+    read: Condition.or(
+      principal.attributes.isSuperAdmin,
+      Condition.oneOf(principal.attributes.role, ["operator", "tenant_admin"])
+    ),
+    ingest: Condition.and(
+      Condition.eq(principal.subject.kind, "service"),
+      Condition.eq(principal.attributes.role, "webhook_ingestor"),
+      Condition.oneOf(event.provider, principal.attributes.allowedProviders)
+    )
+  })
 )
 
 /**

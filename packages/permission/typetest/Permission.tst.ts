@@ -183,6 +183,34 @@ describe("rules", () => {
       rules: [OtherRules]
     })
   })
+
+  it("enforces base schema fields and propagates services in Permission.scoped", () => {
+    class ScopedFeatureFlags extends Context.Service<
+      ScopedFeatureFlags,
+      { readonly isEnabled: (flag: string) => Effect.Effect<boolean> }
+    >()("@jpowersdev/effect-permission/typetest/Permission.tst/ScopedFeatureFlags") {}
+
+    const Authored = Schema.Struct({ authorId: ProfileId })
+    const Scoped = Permission.scoped(CurrentPrincipal, Authored, ({ principal, resource }) =>
+      Condition.and(
+        Condition.eq(resource.authorId, principal.subject.id),
+        Condition.custom("flag", () => Effect.flatMap(ScopedFeatureFlags, (flags) => flags.isEnabled("scoped")))
+      ))
+
+    const ScopedPostRules = Scoped.resource("posts", Post, () => ({
+      edit: Condition.always
+    }))
+    expect<Permission.ActionsOf<typeof ScopedPostRules>>().type.toBe<"posts:edit">()
+    expect<Permission.ServicesOf<typeof ScopedPostRules>>().type.toBe<ScopedFeatureFlags>()
+
+    // Note.authorId is plain `string`, not branded `ProfileId`
+    Scoped.resource(
+      "notes",
+      // @ts-expect-error Argument of type 'typeof Note' is not assignable to parameter of type 'Top & { readonly Type: { readonly authorId: string & Brand<"ProfileId">; }; }'
+      Note,
+      () => ({ edit: Condition.always })
+    )
+  })
 })
 
 describe("Permissions", () => {

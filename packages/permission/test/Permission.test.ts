@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Authorizer, Condition, Permission, type PermissionError, Principal } from "@jpowersdev/effect-permission"
-import { Context, Effect, Layer, pipe } from "effect"
+import { Context, Effect, Layer, pipe, Schema } from "effect"
 import {
   admin,
   CurrentPrincipal,
@@ -310,6 +310,141 @@ describe("Permission", () => {
         const guestDenial = yield* denial(OpsPermissions.require("ops:diagnostics").pipe(asOps(Principal.guest)))
         assert.strictEqual(guestDenial, "Unauthenticated")
         yield* OpsPermissions.require("ops:bust-cache").pipe(asOps(Principal.system("cron")))
+      }))
+  })
+
+  describe("scoped and tenant-scoped RBAC", () => {
+    it.effect("applies a shared base scope and forbid across all actions of a scoped resource", () =>
+      Effect.gen(function*() {
+        const HospitalOwned = Schema.Struct({ hospitalId: Schema.String })
+        const HospitalPermission = Permission.scoped(
+          CurrentPrincipal,
+          HospitalOwned,
+          ({ principal, resource }) => ({
+            check: Condition.eq(resource.hospitalId, principal.attributes.homeHospitalId),
+            forbid: Condition.isNotNull(principal.actor)
+          })
+        )
+        const ScopedUnitRules = HospitalPermission.resource("units", Unit, ({ principal }) => ({
+          read: Condition.always,
+          update: principal.attributes.managesUnits
+        }))
+        const ScopedPermissions = Permission.make(CurrentPrincipal, { rules: [ScopedUnitRules] })
+        const run =
+          (principal: Principal.Principal<Member>) =>
+          <A, E>(effect: Effect.Effect<A, E, CurrentPrincipal | Authorizer.Authorizer>) =>
+            effect.pipe(Effect.provideService(CurrentPrincipal, principal), Effect.provide(ScopedPermissions.layer))
+
+        // Same hospital allowed, other hospital denied automatically
+        yield* ScopedPermissions.require("units:read", units[0]).pipe(run(nurse))
+        const crossTenant = yield* denial(ScopedPermissions.require("units:read", units[1]).pipe(run(nurse)))
+        assert.strictEqual(crossTenant, "PermissionDenied:NoPermission")
+
+        // Action rule still applies on top of the scope
+        const nonManager = yield* denial(ScopedPermissions.require("units:update", units[0]).pipe(run(nurse)))
+        assert.strictEqual(nonManager, "PermissionDenied:NoPermission")
+        yield* ScopedPermissions.require("units:update", units[0]).pipe(run(manager))
+
+        // Base forbid applies across actions
+        const impersonating = Principal.withActor(manager, "support-1")
+        const forbidden = yield* denial(ScopedPermissions.require("units:read", units[0]).pipe(run(impersonating)))
+        assert.strictEqual(forbidden, "PermissionDenied:Forbidden")
+      }))
+
+    it.effect("supports per-tenant roles across multiple tenants with lazy role buckets", () =>
+      Effect.gen(function*() {
+        class Connection extends Schema.Class<Connection, { readonly brand: unique symbol }>("Connection")({
+          id: Schema.String,
+          name: Schema.String
+        }) {}
+
+        interface Staff {
+          readonly isSuperAdmin: boolean
+          readonly rolesByConnection: Principal.Lazy<{
+            readonly admin: ReadonlyArray<string>
+            readonly viewer: ReadonlyArray<string>
+          }>
+        }
+
+        class StaffPrincipal extends Context.Service<
+          StaffPrincipal,
+          Principal.Principal<Staff>
+        >()("@jpowersdev/effect-permission/test/Permission.test/StaffPrincipal") {}
+
+        const ConnectionRules = Permission.resource(
+          StaffPrincipal,
+          "connections",
+          Connection,
+          ({ principal, resource: conn }) => ({
+            read: Condition.or(
+              principal.attributes.isSuperAdmin,
+              Condition.oneOf(conn.id, principal.attributes.rolesByConnection.viewer),
+              Condition.oneOf(conn.id, principal.attributes.rolesByConnection.admin)
+            ),
+            update: Condition.or(
+              principal.attributes.isSuperAdmin,
+              Condition.oneOf(conn.id, principal.attributes.rolesByConnection.admin)
+            )
+          })
+        )
+        const StaffPermissions = Permission.make(StaffPrincipal, { rules: [ConnectionRules] })
+
+        const connA = Connection.make({ id: "conn-a", name: "North EHR" })
+        const connB = Connection.make({ id: "conn-b", name: "South EHR" })
+        const connC = Connection.make({ id: "conn-c", name: "West EHR" })
+
+        const runAs =
+          (principal: Principal.Principal<Staff>) =>
+          <A, E>(effect: Effect.Effect<A, E, StaffPrincipal | Authorizer.Authorizer>) =>
+            effect.pipe(Effect.provideService(StaffPrincipal, principal), Effect.provide(StaffPermissions.layer))
+
+        // Admin in conn-a, viewer in conn-b, no access to conn-c
+        const mixedStaff = Principal.make({
+          subject: "staff-1",
+          attributes: {
+            isSuperAdmin: false,
+            rolesByConnection: Principal.lazy(Effect.succeed({ admin: ["conn-a"], viewer: ["conn-b"] }))
+          }
+        })
+
+        // Can read both A and B, denied on C
+        const readable = yield* StaffPermissions.filter("connections:read", [connA, connB, connC]).pipe(
+          runAs(mixedStaff)
+        )
+        assert.deepStrictEqual(readable.map((c) => c.id), ["conn-a", "conn-b"])
+
+        // Can update A, denied on B (viewer only)
+        yield* StaffPermissions.require("connections:update", connA).pipe(runAs(mixedStaff))
+        const viewerUpdate = yield* denial(
+          StaffPermissions.require("connections:update", connB).pipe(runAs(mixedStaff))
+        )
+        assert.strictEqual(viewerUpdate, "PermissionDenied:NoPermission")
+
+        // Viewer-only user is rejected at plan/canAny before loading any connection
+        const viewerOnly = Principal.make({
+          subject: "staff-2",
+          attributes: {
+            isSuperAdmin: false,
+            rolesByConnection: Principal.lazy(Effect.succeed({ admin: [], viewer: ["conn-b"] }))
+          }
+        })
+        const canUpdateAny = yield* StaffPermissions.canAny("connections:update").pipe(runAs(viewerOnly))
+        assert.isFalse(canUpdateAny)
+
+        // Super-admin short-circuits before loading rolesByConnection
+        let loads = 0
+        const superAdmin = Principal.make({
+          subject: "staff-admin",
+          attributes: {
+            isSuperAdmin: true,
+            rolesByConnection: Principal.lazy(Effect.sync(() => {
+              loads++
+              return { admin: [], viewer: [] }
+            }))
+          }
+        })
+        yield* StaffPermissions.require("connections:update", connC).pipe(runAs(superAdmin))
+        assert.strictEqual(loads, 0)
       }))
   })
 })

@@ -17,14 +17,14 @@ Each module can be imported from `@jpowersdev/effect-permission` or directly fro
 
 ## Modules at a glance
 
-| Module                                          | Purpose                                                                                                                                      |
-| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`Principal`](#principal)                       | The caller — authenticated user/service, guest, or system — with app-defined attributes, lazy lookups, impersonation, and credential limits  |
-| [`Condition`](#condition)                       | Inspectable expressions rules are written in (comparisons, combinators, relations, and custom effectful checks)                              |
-| [`Permission`](#permission)                     | Resource and capability rules plus the typed `Permissions` object (`guard`, `require`, `can`, `decide`, `canAny`, `filter`, `plan`, `limit`) |
-| [`Authorizer`](#authorizer)                     | The decision service, relation stores, tracing spans, and test/custom engine layers                                                          |
-| [`PermissionError`](#permissionerror)           | `Unauthenticated` (401), `PermissionDenied` (403), and `PermissionUnavailable` (503) schema errors                                           |
-| [`PermissionMiddleware`](#permissionmiddleware) | `HttpApi` and `Rpc` authorization middleware with startup coverage validation                                                                |
+| Module                                          | Purpose                                                                                                                                               |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`Principal`](#principal)                       | The caller — authenticated user/service, guest, or system — with app-defined attributes, lazy lookups, impersonation, and credential limits           |
+| [`Condition`](#condition)                       | Inspectable expressions rules are written in (comparisons, combinators, relations, and custom effectful checks)                                       |
+| [`Permission`](#permission)                     | Resource, scoped, and capability rules plus the typed `Permissions` object (`guard`, `require`, `can`, `decide`, `canAny`, `filter`, `plan`, `limit`) |
+| [`Authorizer`](#authorizer)                     | The decision service, relation stores, tracing spans, and test/custom engine layers                                                                   |
+| [`PermissionError`](#permissionerror)           | `Unauthenticated` (401), `PermissionDenied` (403), and `PermissionUnavailable` (503) schema errors                                                    |
+| [`PermissionMiddleware`](#permissionmiddleware) | `HttpApi` and `Rpc` authorization middleware with startup coverage validation                                                                         |
 
 ---
 
@@ -210,7 +210,7 @@ External query compilers can traverse a simplified `Condition` AST using `Condit
 
 ## `Permission`
 
-`Permission.resource` declares namespaced actions for a resource schema (`"documents:read"`, `"documents:edit"`), and `Permission.actions` declares namespaced resource-less capability grants (`"ops:diagnostics"`). `Permission.make` combines rule sets into the application's typed `Permissions` object.
+`Permission.resource` declares namespaced actions for a resource schema (`"documents:read"`, `"documents:edit"`), `Permission.scoped` builds a reusable `resource` helper with a shared base scope (such as tenant isolation), and `Permission.actions` declares namespaced resource-less capability grants (`"ops:diagnostics"`). `Permission.make` combines rule sets into the application's typed `Permissions` object. Action keys are arbitrary strings — nothing is special-cased.
 
 ### Declaring rules
 
@@ -515,6 +515,78 @@ const rpcProblems = PermissionMiddleware.validateRpc([DocumentRpcs, OpsRpcs], Au
 
 > [!TIP]
 > On `effect` `4.1.2`, an RPC whose handler calls `Permissions.require` or `Permissions.guard` must also include `PermissionError.PermissionError` in its `error` schema. From `effect` `4.1.3` onward, handlers may fail with their middleware's errors automatically ([Effect-TS/effect#10418](https://github.com/Effect-TS/effect/pull/10418)).
+
+---
+
+## Tenant-scoped RBAC
+
+`Principal` intentionally leaves attribute shapes to your application so you aren't locked into one tenancy model. Depending on how requests and memberships work in your system, three lightweight strategies fit cleanly on top of the core primitives:
+
+### 1. Active tenant per request (`Permission.scoped`)
+
+When each request targets a single tenant (from a header, subdomain, route param, or session) and auth middleware resolves the caller's role for that tenant, use `Permission.scoped` so no resource action can accidentally omit tenant isolation:
+
+```ts
+const TenantOwned = Schema.Struct({ tenantId: TenantId })
+
+const TenantPermission = Permission.scoped(
+  CurrentPrincipal,
+  TenantOwned,
+  ({ principal, resource }) => Condition.eq(resource.tenantId, principal.attributes.tenantId)
+)
+
+// Compile-time error if a schema lacks `tenantId: TenantId`.
+// Every action inherits the tenant check via `Condition.and`.
+const ConnectionRules = TenantPermission.resource("connections", Connection, ({ principal }) => ({
+  read: Condition.oneOf(principal.attributes.role, ["viewer", "operator", "tenant_admin"]),
+  update: Condition.eq(principal.attributes.role, "tenant_admin")
+}))
+```
+
+### 2. Different roles per tenant in one request (`Principal.lazy` + `Condition.oneOf`)
+
+When a single caller can hold different roles across multiple tenants or connections (for example, `admin` on connection A and `viewer` on connection B) and a request may touch records across them, bucket tenant IDs by role in a `Principal.lazy` attribute:
+
+```ts
+interface StaffMember {
+  readonly isSuperAdmin: boolean
+  readonly rolesByConnection: Principal.Lazy<{
+    readonly admin: ReadonlyArray<ConnectionId>
+    readonly viewer: ReadonlyArray<ConnectionId>
+  }>
+}
+
+const ConnectionRules = Permission.resource(
+  CurrentPrincipal,
+  "connections",
+  Connection,
+  ({ principal, resource: conn }) => ({
+    read: Condition.or(
+      principal.attributes.isSuperAdmin,
+      Condition.oneOf(conn.id, principal.attributes.rolesByConnection.viewer),
+      Condition.oneOf(conn.id, principal.attributes.rolesByConnection.admin)
+    ),
+    update: Condition.or(
+      principal.attributes.isSuperAdmin,
+      Condition.oneOf(conn.id, principal.attributes.rolesByConnection.admin)
+    )
+  })
+)
+```
+
+Because `Condition.simplify` folds `Condition.oneOf(conn.id, [])` to `Condition.never`, `PermissionMiddleware` automatically rejects a viewer-only caller (`admin: []`) at the endpoint boundary with `403` before the handler loads anything, while super-admins short-circuit before `rolesByConnection` is ever loaded.
+
+### 3. Large or dynamic tenant memberships (`Condition.relation`)
+
+If a user can belong to too many tenants to load into an array on `Principal`, declare per-role relations instead and answer lookups through `Authorizer.Relations`:
+
+```ts
+const ConnectionAdmin = Condition.relation<UserId, ConnectionId>("connection:admin")
+const ConnectionViewer = Condition.relation<UserId, ConnectionId>("connection:viewer")
+
+// Inside `Permission.resource`:
+// update: Condition.related(ConnectionAdmin, principal.subject.id, conn.id)
+```
 
 ---
 
