@@ -8,7 +8,11 @@
 
 <h1 align="center">@jpowersdev/effect-permission</h1>
 
-Authorization rules for [Effect](https://effect.website), declared once over a standard `Principal`, enforced with `HttpApi` / `Rpc` middleware, pipeable `Effect` guards, and typed record checks, and printable as a human-readable permission map or `permissions.json`.
+<p align="center">
+  Authorization for <a href="https://effect.website">Effect</a>. Rules you can compose, enforce, and audit.
+</p>
+
+Declare rules once over a standard `Principal`, enforce them with `HttpApi` and `Rpc` middleware, pipeable `Effect` guards, and typed record checks, and export them as a human-readable permission map or `permissions.json`.
 
 > [!NOTE]
 > This is an unofficial, experimental package. Expect breaking changes between `0.x` versions.

@@ -4,7 +4,17 @@
   "type": "module",
   "license": "MIT",
   "author": "Jonathan Powers <jon@powers.dev>",
-  "description": "Authorization rules for Effect, written once and enforced on records, list queries and endpoints",
+  "description": "Authorization for Effect. Rules you can compose, enforce, and audit.",
+  "keywords": [
+    "effect",
+    "authorization",
+    "authz",
+    "permissions",
+    "rbac",
+    "abac",
+    "rebac",
+    "typescript"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/jpowersdev/effect-permission.git",
