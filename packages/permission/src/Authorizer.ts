@@ -17,6 +17,8 @@ import * as Arr from "effect/Array"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
+import type * as Schema from "effect/Schema"
+import * as Str from "effect/String"
 import * as Condition from "./Condition.ts"
 import type * as Permission from "./Permission.ts"
 import * as PermissionError from "./PermissionError.ts"
@@ -131,6 +133,100 @@ export interface Request {
 }
 
 /**
+ * Where an {@link Authorizer} decision was reached.
+ *
+ * **Details**
+ *
+ * - `"guest"`: caller is a guest (`Unauthenticated`).
+ * - `"system"`: caller is a system principal (always allowed).
+ * - `"unknown-action"`: action is not declared in the permissions object.
+ * - `"limit"`: one of the principal's credential limits excluded the action.
+ * - `"forbid"`: the action's `forbid` rule matched or evaluated to `"unknown"`
+ *   (fail-closed).
+ * - `"check"`: the action's `check` rule decided the outcome.
+ * - `"authorizer"`: produced by an authorizer that does not expose a
+ *   clause-level `explain` method.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export type ExplanationSource =
+  | "guest"
+  | "system"
+  | "unknown-action"
+  | "limit"
+  | "forbid"
+  | "check"
+  | "authorizer"
+
+/**
+ * A JSON-serializable explanation of why an {@link Authorizer} allowed or
+ * denied a request.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface Explanation {
+  readonly decision: Decision
+  readonly source: ExplanationSource
+  readonly forbid?: Condition.Explanation | undefined
+  readonly check?: Condition.Explanation | undefined
+}
+
+/**
+ * Formats an {@link Explanation} as a multi-line summary showing the decision,
+ * where it stopped, and per-clause outcomes for `forbid` and `check`.
+ *
+ * **When to use**
+ *
+ * Use to print denial traces in logs, admin tools, or tests.
+ *
+ * @see {@link Explanation}
+ * @stability experimental
+ * @category formatting
+ * @since 0.1.0
+ */
+export const formatExplanation = (self: Explanation): string => {
+  const header = self.decision._tag === "Allow"
+    ? `ALLOW ${self.decision.action}`
+    : `DENY ${self.decision.action} (${self.decision.reason})`
+  const lines: Array<string> = [header]
+  if (self.forbid !== undefined) {
+    lines.push("  forbid:")
+    lines.push(Condition.formatExplanation(self.forbid, { indent: 2 }))
+  }
+  if (self.check !== undefined) {
+    lines.push("  check:")
+    lines.push(Condition.formatExplanation(self.check, { indent: 2 }))
+  }
+  if (self.forbid === undefined && self.check === undefined) {
+    switch (self.source) {
+      case "guest":
+        lines.push("  caller is a guest")
+        break
+      case "system":
+        lines.push("  caller is a system principal")
+        break
+      case "unknown-action":
+        lines.push("  action is not declared")
+        break
+      case "limit":
+        lines.push("  action is excluded by principal limits")
+        break
+      case "authorizer":
+        lines.push("  decided by authorizer (no rule breakdown available)")
+        break
+      case "forbid":
+      case "check":
+        break
+    }
+  }
+  return Arr.join(lines, "\n")
+}
+
+/**
  * The permission decision service.
  *
  * **Details**
@@ -142,6 +238,8 @@ export interface Request {
  *   resource-bound actions, an allowed plan carries a simplified condition
  *   referring only to resource fields; for resource-less actions, `plan`
  *   evaluates the rule completely, including relations and custom conditions.
+ * - `explain` is optional and returns a structured {@link Explanation} with
+ *   per-clause evaluation outcomes. Custom or remote authorizers may omit it.
  *
  * @stability experimental
  * @category services
@@ -155,6 +253,9 @@ export class Authorizer extends Context.Service<
       readonly principal: Principal.Principal<unknown>
       readonly action: string
     }) => Effect.Effect<Decision, PermissionError.PermissionUnavailable>
+    readonly explain?:
+      | ((request: Request) => Effect.Effect<Explanation, PermissionError.PermissionUnavailable>)
+      | undefined
   }
 >()("@jpowersdev/effect-permission/Authorizer") {}
 
@@ -249,6 +350,21 @@ const expand = (
   return out
 }
 
+const schemaVarName = (schema: Schema.Top | undefined): string => {
+  if (schema === undefined) return "resource"
+  const annotations = schema.ast.annotations
+  const name = typeof annotations?.identifier === "string"
+    ? annotations.identifier
+    : typeof annotations?.title === "string"
+    ? annotations.title
+    : null
+  if (name === null) return "resource"
+  const parts = Str.split("/")(name)
+  const leaf = parts[parts.length - 1]
+  if (leaf.length === 0) return "resource"
+  return `${Str.toLowerCase(leaf[0])}${Str.slice(1)(leaf)}`
+}
+
 /**
  * Creates an authorizer that evaluates the rules of a `Permission.make`
  * object in process.
@@ -272,12 +388,14 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
   Effect.gen(function*() {
     const context = yield* Effect.context<Permission.ServicesOf<U>>()
 
-    const evaluateTruth = (
-      condition: Condition.Condition<Permission.ServicesOf<U>>,
-      principal: unknown,
-      resource: unknown
-    ): Effect.Effect<boolean | null, PermissionError.PermissionUnavailable> =>
-      Condition.evaluateTruth(condition, { principal, resource }).pipe(
+    const runCondition = <X>(
+      effect: Effect.Effect<
+        X,
+        Condition.CustomConditionError | PermissionError.PermissionUnavailable,
+        Permission.ServicesOf<U>
+      >
+    ): Effect.Effect<X, PermissionError.PermissionUnavailable> =>
+      effect.pipe(
         Effect.catchTag(
           "CustomConditionError",
           (error) =>
@@ -288,23 +406,38 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
         Effect.provideContext(context)
       )
 
+    const evaluateTruth = (
+      condition: Condition.Condition<Permission.ServicesOf<U>>,
+      principal: unknown,
+      resource: unknown
+    ): Effect.Effect<boolean | null, PermissionError.PermissionUnavailable> =>
+      runCondition(Condition.evaluateTruth(condition, { principal, resource }))
+
+    const explainCondition = (
+      condition: Condition.Condition<Permission.ServicesOf<U>>,
+      principal: unknown,
+      resource: unknown,
+      resourceLabel: string
+    ): Effect.Effect<Condition.Explanation, PermissionError.PermissionUnavailable> =>
+      condition.pipe(Condition.explain({ principal, resource, resourceLabel }), runCondition)
+
     const precheck = (
       principal: Principal.Principal<unknown>,
       action: string
-    ): Decision | Permission.Action => {
+    ): { readonly decision: Decision; readonly source: ExplanationSource } | Permission.Action => {
       switch (principal._tag) {
         case "Guest":
-          return deny(action, "Unauthenticated")
+          return { decision: deny(action, "Unauthenticated"), source: "guest" }
         case "System":
-          return allow(action)
+          return { decision: allow(action), source: "system" }
       }
       const entry = permissions.actions.get(action)
       if (entry === undefined) {
-        return deny(action, "NoPermission")
+        return { decision: deny(action, "NoPermission"), source: "unknown-action" }
       }
       for (const limit of principal.limits) {
         if (!expand(permissions.aliases, limit).has(action)) {
-          return deny(action, "Limit")
+          return { decision: deny(action, "Limit"), source: "limit" }
         }
       }
       return entry
@@ -315,8 +448,8 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
     ): Effect.Effect<Decision, PermissionError.PermissionUnavailable> =>
       Effect.gen(function*() {
         const entry = precheck(request.principal, request.action)
-        if ("_tag" in entry) {
-          return entry
+        if ("decision" in entry) {
+          return entry.decision
         }
         // Fail closed on forbid: unknown (`null`) denies just like `true`, matching `plan`'s `check AND NOT forbid`
         if (entry.forbid !== undefined) {
@@ -330,14 +463,46 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
           : deny(request.action, "NoPermission")
       })
 
+    const explain = (
+      request: Request
+    ): Effect.Effect<Explanation, PermissionError.PermissionUnavailable> =>
+      Effect.gen(function*() {
+        const entry = precheck(request.principal, request.action)
+        if ("decision" in entry) {
+          return entry
+        }
+        const resourceLabel = schemaVarName(entry.resource)
+        let forbid: Condition.Explanation | undefined
+        if (entry.forbid !== undefined) {
+          forbid = yield* explainCondition(entry.forbid, request.principal, request.resource, resourceLabel)
+          if (forbid.outcome !== "false") {
+            return {
+              decision: deny(request.action, "Forbidden"),
+              source: "forbid",
+              forbid
+            }
+          }
+        }
+        const check = yield* explainCondition(entry.check, request.principal, request.resource, resourceLabel)
+        const decision = check.outcome === "true"
+          ? allow(request.action)
+          : deny(request.action, "NoPermission")
+        return {
+          decision,
+          source: "check",
+          ...(forbid !== undefined ? { forbid } : {}),
+          check
+        }
+      })
+
     const plan = (request: {
       readonly principal: Principal.Principal<unknown>
       readonly action: string
     }): Effect.Effect<Decision, PermissionError.PermissionUnavailable> =>
       Effect.gen(function*() {
         const entry = precheck(request.principal, request.action)
-        if ("_tag" in entry) {
-          return entry
+        if ("decision" in entry) {
+          return entry.decision
         }
         // Resource-less actions have no entity check later in the handler, so
         // evaluate them completely (including relations and custom conditions).
@@ -360,20 +525,28 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
         return deny(request.action, "NoPermission")
       })
 
-    const record = <E>(effect: Effect.Effect<Decision, E>, name: string, action: string) =>
+    const record = <X, E>(
+      effect: Effect.Effect<X, E>,
+      getDecision: (value: X) => Decision,
+      name: string,
+      action: string
+    ) =>
       effect.pipe(
-        Effect.tap((decision) =>
-          Effect.annotateCurrentSpan({
+        Effect.tap((value) => {
+          const decision = getDecision(value)
+          return Effect.annotateCurrentSpan({
             "permission.decision": decision._tag,
             "permission.reason": decision._tag === "Deny" ? decision.reason : undefined
           })
-        ),
+        }),
         Effect.withSpan(name, { attributes: { "permission.action": action } })
       )
 
     return Authorizer.of({
-      check: (request) => record(decide(request), "Authorizer.check", request.action),
-      plan: (request) => record(plan(request), "Authorizer.plan", request.action)
+      check: (request) => record(decide(request), (decision) => decision, "Authorizer.check", request.action),
+      plan: (request) => record(plan(request), (decision) => decision, "Authorizer.plan", request.action),
+      explain: (request) =>
+        record(explain(request), (explanation) => explanation.decision, "Authorizer.explain", request.action)
     })
   })
 

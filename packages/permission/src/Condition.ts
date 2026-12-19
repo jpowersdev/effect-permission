@@ -1297,6 +1297,338 @@ export const evaluate: {
 )
 
 /**
+ * The kind of clause represented by a node in a {@link Explanation}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export type ExplanationKind = Condition<any>["_tag"]
+
+/**
+ * The evaluation outcome of one clause in a {@link Explanation}.
+ *
+ * **Details**
+ *
+ * - `"true"`: the clause held.
+ * - `"false"`: the clause did not hold.
+ * - `"unknown"`: an operand was missing (`null` or `undefined`), following SQL
+ *   three-valued logic.
+ * - `"skipped"`: short-circuiting decided an enclosing `and` or `or` before
+ *   this clause ran, so lazy attributes, relations, and custom checks inside
+ *   it were not evaluated.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export type ExplanationOutcome = "true" | "false" | "unknown" | "skipped"
+
+/**
+ * A JSON-serializable trace of evaluating a {@link Condition} against a
+ * principal and resource.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface Explanation {
+  readonly kind: ExplanationKind
+  readonly expression: string
+  readonly outcome: ExplanationOutcome
+  readonly children?: ReadonlyArray<Explanation> | undefined
+}
+
+const truthToOutcome = (truth: Truth): "true" | "false" | "unknown" =>
+  truth === true ? "true" : truth === false ? "false" : "unknown"
+
+const outcomeToTruth = (outcome: "true" | "false" | "unknown"): Truth =>
+  outcome === "true" ? true : outcome === "false" ? false : null
+
+/**
+ * Evaluates a condition and returns a structured {@link Explanation} showing
+ * which clauses held, failed, were unknown, or were skipped by
+ * short-circuiting.
+ *
+ * **When to use**
+ *
+ * Use to debug denials, power admin diagnostics, or record per-clause traces
+ * without paying tracing overhead on hot {@link evaluate} calls.
+ *
+ * **Details**
+ *
+ * Uses the same cost ordering, short-circuiting, lazy attribute loading, and
+ * three-valued logic as {@link evaluate}. Branches after a deciding clause in
+ * `and` or `or` are recorded with outcome `"skipped"` without running them.
+ *
+ * @see {@link evaluate}
+ * @see {@link formatExplanation}
+ * @stability experimental
+ * @category evaluation
+ * @since 0.1.0
+ */
+export const explain: {
+  <E = never, R2 = never>(options: {
+    readonly principal: unknown
+    readonly resource: unknown
+    readonly related: (relation: Relation<any, any>, subject: unknown, object: unknown) => Effect.Effect<boolean, E, R2>
+    readonly principalLabel?: string | undefined
+    readonly resourceLabel?: string | undefined
+  }): <R>(
+    self: Condition<R>
+  ) => Effect.Effect<
+    Explanation,
+    NoInfer<E> | CustomConditionError | PermissionError.PermissionUnavailable,
+    Exclude<R, Relations> | NoInfer<R2>
+  >
+  (options: {
+    readonly principal: unknown
+    readonly resource: unknown
+    readonly related?: undefined
+    readonly principalLabel?: string | undefined
+    readonly resourceLabel?: string | undefined
+  }): <R>(
+    self: Condition<R>
+  ) => Effect.Effect<
+    Explanation,
+    CustomConditionError | PermissionError.PermissionUnavailable,
+    R
+  >
+  <R, E = never, R2 = never>(
+    self: Condition<R>,
+    options: {
+      readonly principal: unknown
+      readonly resource: unknown
+      readonly related: (
+        relation: Relation<any, any>,
+        subject: unknown,
+        object: unknown
+      ) => Effect.Effect<boolean, E, R2>
+      readonly principalLabel?: string | undefined
+      readonly resourceLabel?: string | undefined
+    }
+  ): Effect.Effect<
+    Explanation,
+    NoInfer<E> | CustomConditionError | PermissionError.PermissionUnavailable,
+    Exclude<R, Relations> | NoInfer<R2>
+  >
+  <R>(
+    self: Condition<R>,
+    options: {
+      readonly principal: unknown
+      readonly resource: unknown
+      readonly related?: undefined
+      readonly principalLabel?: string | undefined
+      readonly resourceLabel?: string | undefined
+    }
+  ): Effect.Effect<
+    Explanation,
+    CustomConditionError | PermissionError.PermissionUnavailable,
+    R
+  >
+} = dual(
+  2,
+  <R, E = never, R2 = never>(
+    self: Condition<R>,
+    options: {
+      readonly principal: unknown
+      readonly resource: unknown
+      readonly related?:
+        | ((relation: Relation<any, any>, subject: unknown, object: unknown) => Effect.Effect<boolean, E, R2>)
+        | undefined
+      readonly principalLabel?: string | undefined
+      readonly resourceLabel?: string | undefined
+    }
+  ): Effect.Effect<
+    Explanation,
+    NoInfer<E> | CustomConditionError | PermissionError.PermissionUnavailable,
+    any
+  > => {
+    type Failure = E | CustomConditionError | PermissionError.PermissionUnavailable
+    const ctx: FormatContext = {
+      principal: options.principalLabel,
+      resource: options.resourceLabel ?? "resource"
+    }
+    const resolve = (operand: Operand<unknown>): Effect.Effect<unknown, PermissionError.PermissionUnavailable> => {
+      if (!isRef(operand)) return Effect.succeed(operand)
+      const { path, source } = refPath(operand)
+      return getPath(source === "principal" ? options.principal : options.resource, path)
+    }
+    const both = (
+      first: Operand<unknown>,
+      second: Operand<unknown>,
+      f: (first: unknown, second: unknown) => Effect.Effect<Truth, Failure, R | R2>
+    ): Effect.Effect<Truth, Failure, R | R2> =>
+      Effect.flatMap(
+        resolve(first),
+        (a) => isMissing(a) ? Effect.succeed(null) : Effect.flatMap(resolve(second), (b) => f(a, b))
+      )
+    const leaf = (condition: Condition<any>, truth: Truth): Explanation => ({
+      kind: condition._tag,
+      expression: formatInline(condition, ctx),
+      outcome: truthToOutcome(truth)
+    })
+    const skipped = (condition: Condition<any>): Explanation => ({
+      kind: condition._tag,
+      expression: formatInline(condition, ctx),
+      outcome: "skipped"
+    })
+    const go = (condition: Condition<any>): Effect.Effect<Explanation, Failure, R | R2> => {
+      switch (condition._tag) {
+        case "Literal":
+          return Effect.succeed(leaf(condition, condition.value))
+        case "Truthy":
+          return Effect.map(resolve(condition.value), (value) => leaf(condition, truthyValue(value)))
+        case "Compare":
+          return both(
+            condition.left,
+            condition.right,
+            (left, right) => Effect.succeed(compareValues(condition.operator, left, right))
+          ).pipe(Effect.map((truth) => leaf(condition, truth)))
+        case "OneOf": {
+          const { list } = condition
+          return Effect.flatMap(resolve(condition.value), (value) => {
+            if (isMissing(value)) return Effect.succeed(leaf(condition, null))
+            const result = isRef(list)
+              ? Effect.map(resolve(list), (items) => oneOfValues(value, toList(items)))
+              : Effect.map(Effect.forEach(list, resolve, { concurrency: 1 }), (items) => oneOfValues(value, items))
+            return Effect.map(result, (truth) => leaf(condition, truth))
+          })
+        }
+        case "IsNull":
+          return Effect.map(resolve(condition.value), (value) => leaf(condition, isMissing(value)))
+        case "Not":
+          return go(condition.condition).pipe(
+            Effect.map((child) => {
+              const inner = child.outcome === "skipped" ? null : outcomeToTruth(child.outcome)
+              return {
+                kind: "Not",
+                expression: formatInline(condition, ctx),
+                outcome: truthToOutcome(inner === null ? null : !inner),
+                children: [child]
+              }
+            })
+          )
+        case "And":
+        case "Or": {
+          const stop = condition._tag !== "And"
+          const combine = condition._tag === "And" ? andTruth : orTruth
+          return Effect.suspend(() => {
+            const truths: Array<Truth> = []
+            const children: Array<Explanation> = []
+            const conditions = byCost(condition.conditions)
+            const loop = (index: number): Effect.Effect<Explanation, Failure, R | R2> =>
+              index === conditions.length ?
+                Effect.succeed({
+                  kind: condition._tag,
+                  expression: formatInline(condition, ctx),
+                  outcome: truthToOutcome(combine(truths)),
+                  children
+                }) :
+                go(conditions[index]).pipe(
+                  Effect.flatMap((child) => {
+                    children.push(child)
+                    const truth = child.outcome === "skipped" ? null : outcomeToTruth(child.outcome)
+                    if (truth === stop) {
+                      for (let rest = index + 1; rest < conditions.length; rest++) {
+                        children.push(skipped(conditions[rest]))
+                      }
+                      return Effect.succeed({
+                        kind: condition._tag,
+                        expression: formatInline(condition, ctx),
+                        outcome: truthToOutcome(stop),
+                        children
+                      })
+                    }
+                    truths.push(truth)
+                    return loop(index + 1)
+                  })
+                )
+            return loop(0)
+          })
+        }
+        case "Related": {
+          const { relation } = condition
+          return both(condition.subject, condition.object, (subject, object) => {
+            if (isMissing(object)) return Effect.succeed(null)
+            if (options.related !== undefined) {
+              return options.related(relation, subject, object)
+            }
+            return Effect.flatMap(Relations, (store) => store.has(relation, subject, object)) as any
+          }).pipe(Effect.map((truth) => leaf(condition, truth)))
+        }
+        case "Custom":
+          // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- custom conditions wrap any caller error into CustomConditionError
+          return condition.evaluate({ principal: options.principal, resource: options.resource }).pipe(
+            Effect.mapBoth({
+              onFailure: (cause) => CustomConditionError.make({ condition: condition.name, cause }),
+              onSuccess: (truth) => leaf(condition, truth)
+            })
+          )
+      }
+    }
+    return go(self)
+  }
+)
+
+const flattenExplanation = (
+  kind: "And" | "Or",
+  children: ReadonlyArray<Explanation>
+): ReadonlyArray<Explanation> =>
+  Arr.flatMap(
+    children,
+    (child) =>
+      child.kind === kind && child.outcome !== "skipped" && child.children !== undefined
+        ? flattenExplanation(kind, child.children)
+        : [child]
+  )
+
+const formatExplanationNode = (node: Explanation, depth: number): string => {
+  const pad = Str.repeat(depth)("  ")
+  if (node.outcome === "skipped" || node.children === undefined) {
+    return `${pad}[${node.outcome}] ${node.expression}`
+  }
+  if (node.kind === "And" || node.kind === "Or") {
+    const items = flattenExplanation(node.kind, node.children)
+    if (items.length === 0) {
+      return `${pad}[${node.outcome}] ${node.kind === "And" ? "always" : "never"}`
+    }
+    if (items.length === 1) {
+      return formatExplanationNode(items[0], depth)
+    }
+    const label = node.kind === "And" ? "all of:" : "any of:"
+    const rendered = Arr.map(items, (child) => formatExplanationNode(child, depth + 1))
+    return `${pad}[${node.outcome}] ${label}\n${Arr.join(rendered, "\n")}`
+  }
+  if (node.kind === "Not" && node.children.length === 1) {
+    const child = node.children[0]
+    if (child.kind === "And" || child.kind === "Or" || child.kind === "Not") {
+      return `${pad}[${node.outcome}] not:\n${formatExplanationNode(child, depth + 1)}`
+    }
+    return `${pad}[${node.outcome}] ${node.expression}`
+  }
+  return `${pad}[${node.outcome}] ${node.expression}`
+}
+
+/**
+ * Formats a {@link Explanation} as an indented tree with per-clause outcomes
+ * (`[true]`, `[false]`, `[unknown]`, `[skipped]`).
+ *
+ * **When to use**
+ *
+ * Use to print a human-readable trace in logs, tests, or debugging output.
+ *
+ * @see {@link explain}
+ * @stability experimental
+ * @category formatting
+ * @since 0.1.0
+ */
+export const formatExplanation = (
+  self: Explanation,
+  options?: { readonly indent?: number | undefined }
+): string => formatExplanationNode(self, options?.indent ?? 0)
+
+/**
  * Substitutes the principal's values into a condition and folds whatever
  * becomes known, leaving a condition over resource fields only.
  *

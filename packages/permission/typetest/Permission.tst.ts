@@ -283,6 +283,13 @@ describe("Permissions", () => {
         CurrentPrincipal | Authorizer.Authorizer
       >
     >()
+    expect(Permissions.explain("posts:read", post)).type.toBe<
+      Effect.Effect<
+        Authorizer.Explanation,
+        PermissionError.PermissionUnavailable,
+        CurrentPrincipal | Authorizer.Authorizer
+      >
+    >()
     expect(Permissions.canAny("posts:read")).type.toBe<
       Effect.Effect<boolean, PermissionError.PermissionUnavailable, CurrentPrincipal | Authorizer.Authorizer>
     >()
@@ -344,6 +351,13 @@ describe("Permissions", () => {
     expect(Permissions.decide("ops:diagnostics")).type.toBe<
       Effect.Effect<
         Authorizer.Decision,
+        PermissionError.PermissionUnavailable,
+        CurrentPrincipal | Authorizer.Authorizer
+      >
+    >()
+    expect(Permissions.explain("ops:diagnostics")).type.toBe<
+      Effect.Effect<
+        Authorizer.Explanation,
         PermissionError.PermissionUnavailable,
         CurrentPrincipal | Authorizer.Authorizer
       >

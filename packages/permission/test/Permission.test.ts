@@ -697,4 +697,108 @@ describe("Permission", () => {
       assert.include(markdown, "| `swaps:respond` | `swaps:read`, `swaps:accept` |")
     })
   })
+
+  describe("explain", () => {
+    it.effect("explains allowed and denied resource checks with forbid and check clause traces", () =>
+      Effect.gen(function*() {
+        const acceptedSwap = swap({ status: "accepted" })
+
+        // Allowed swap approval (forbid clear, check passed)
+        const allowed = yield* Permissions.explain("swaps:approve", acceptedSwap).pipe(as(manager))
+        assert.strictEqual(allowed.decision._tag, "Allow")
+        assert.strictEqual(allowed.source, "check")
+        assert.strictEqual(allowed.forbid?.outcome, "false")
+        assert.strictEqual(allowed.check?.outcome, "true")
+        assert.include(Authorizer.formatExplanation(allowed), "ALLOW swaps:approve")
+        assert.include(Authorizer.formatExplanation(allowed), "[false] attributes.isImpersonating")
+
+        // Denied by check (NoPermission)
+        const noPerm = yield* Permissions.explain("swaps:approve", acceptedSwap).pipe(as(nurse))
+        assert.deepStrictEqual(noPerm.decision, Authorizer.deny("swaps:approve", "NoPermission"))
+        assert.strictEqual(noPerm.source, "check")
+        assert.strictEqual(noPerm.forbid?.outcome, "false")
+        assert.strictEqual(noPerm.check?.outcome, "false")
+        assert.include(Authorizer.formatExplanation(noPerm), "DENY swaps:approve (NoPermission)")
+
+        // Denied by forbid (stops before evaluating check)
+        const impersonating = Principal.make({
+          subject: manager.subject,
+          attributes: { ...manager.attributes, isImpersonating: true }
+        })
+        const forbidden = yield* Permissions.explain("swaps:approve", acceptedSwap).pipe(as(impersonating))
+        assert.deepStrictEqual(forbidden.decision, Authorizer.deny("swaps:approve", "Forbidden"))
+        assert.strictEqual(forbidden.source, "forbid")
+        assert.strictEqual(forbidden.forbid?.outcome, "true")
+        assert.isUndefined(forbidden.check)
+        assert.strictEqual(
+          Authorizer.formatExplanation(forbidden),
+          [
+            "DENY swaps:approve (Forbidden)",
+            "  forbid:",
+            "    [true] attributes.isImpersonating"
+          ].join("\n")
+        )
+      }))
+
+    it.effect("explains fail-closed unknown forbid, prechecks, resource-less rules, and custom authorizer fallback", () =>
+      Effect.gen(function*() {
+        // Prechecks: guest, system, limit
+        const guest = yield* Permissions.explain("units:read", units[0]).pipe(as(Principal.guest))
+        assert.strictEqual(guest.source, "guest")
+        assert.deepStrictEqual(guest.decision, Authorizer.deny("units:read", "Unauthenticated"))
+        assert.include(Authorizer.formatExplanation(guest), "caller is a guest")
+
+        const sys = yield* Permissions.explain("units:update", units[0]).pipe(as(Principal.system("worker")))
+        assert.strictEqual(sys.source, "system")
+        assert.strictEqual(sys.decision._tag, "Allow")
+        assert.include(Authorizer.formatExplanation(sys), "caller is a system principal")
+
+        const limited = Permissions.limit(manager, ["units:read"])
+        const limitDenied = yield* Permissions.explain("units:update", units[0]).pipe(as(limited))
+        assert.strictEqual(limitDenied.source, "limit")
+        assert.deepStrictEqual(limitDenied.decision, Authorizer.deny("units:update", "Limit"))
+        assert.include(Authorizer.formatExplanation(limitDenied), "action is excluded by principal limits")
+
+        // Fail-closed unknown forbid
+        class FlaggedDoc extends Schema.Class<FlaggedDoc, { readonly brand: unique symbol }>("FlaggedDoc")({
+          locked: Schema.NullOr(Schema.Boolean)
+        }) {}
+        const FlaggedRules = Permission.resource(CurrentPrincipal, "docs", FlaggedDoc, ({ resource: doc }) => ({
+          delete: { check: Condition.always, forbid: doc.locked }
+        }))
+        const FlaggedPermissions = Permission.make(CurrentPrincipal, { rules: [FlaggedRules] })
+        const unknownForbid = yield* FlaggedPermissions.explain(
+          "docs:delete",
+          FlaggedDoc.make({ locked: null })
+        ).pipe(
+          Effect.provideService(CurrentPrincipal, admin),
+          Effect.provide(FlaggedPermissions.layer)
+        )
+        assert.strictEqual(unknownForbid.source, "forbid")
+        assert.deepStrictEqual(unknownForbid.decision, Authorizer.deny("docs:delete", "Forbidden"))
+        assert.strictEqual(unknownForbid.forbid?.outcome, "unknown")
+
+        // Resource-less capability
+        const OpsRules = Permission.actions(CurrentPrincipal, "ops", ({ principal }) => ({
+          diagnostics: principal.attributes.isSuperAdmin
+        }))
+        const OpsPermissions = Permission.make(CurrentPrincipal, { rules: [OpsRules] })
+        const opsExplanation = yield* OpsPermissions.explain("ops:diagnostics").pipe(
+          Effect.provideService(CurrentPrincipal, nurse),
+          Effect.provide(OpsPermissions.layer)
+        )
+        assert.strictEqual(opsExplanation.source, "check")
+        assert.strictEqual(opsExplanation.check?.outcome, "false")
+        assert.strictEqual(opsExplanation.check?.expression, "attributes.isSuperAdmin")
+
+        // Fallback when Authorizer implementation does not provide explain (e.g. layerDenyAll)
+        const fallback = yield* Permissions.explain("units:read", units[0]).pipe(
+          Effect.provideService(CurrentPrincipal, admin),
+          Effect.provide(Authorizer.layerDenyAll)
+        )
+        assert.strictEqual(fallback.source, "authorizer")
+        assert.deepStrictEqual(fallback.decision, Authorizer.deny("units:read", "NoPermission"))
+        assert.include(Authorizer.formatExplanation(fallback), "no rule breakdown available")
+      }))
+  })
 })

@@ -391,4 +391,109 @@ describe("Condition", () => {
       )
     })
   })
+
+  describe("explain", () => {
+    it.effect("traces per-clause outcomes including 3VL unknown and short-circuited skipped branches", () =>
+      Effect.gen(function*() {
+        let customRuns = 0
+        let lazyLoads = 0
+        const { principal: p, resource: r } = Condition.refs<
+          { readonly id: string; readonly admin: boolean; readonly orgId: Principal.Lazy<string> },
+          { readonly ownerId: string; readonly orgId: string | null }
+        >()
+        const rule = Condition.and(
+          Condition.eq(r.ownerId, p.id),
+          Condition.custom("expensive", () =>
+            Effect.sync(() => {
+              customRuns++
+              return true
+            })),
+          Condition.eq(r.orgId, p.orgId)
+        )
+        const lazyPrincipal = {
+          id: "u-1",
+          admin: false,
+          orgId: Principal.lazy(Effect.sync(() => {
+            lazyLoads++
+            return "org-1"
+          }))
+        }
+
+        // First cheap clause fails -> remaining cheap and custom clauses are skipped without loading lazy or running custom
+        const denied = yield* Condition.explain(rule, {
+          principal: lazyPrincipal,
+          resource: { ownerId: "u-2", orgId: "org-1" },
+          resourceLabel: "doc"
+        })
+        assert.strictEqual(denied.outcome, "false")
+        assert.strictEqual(customRuns, 0)
+        assert.strictEqual(lazyLoads, 0)
+        assert.deepStrictEqual(
+          denied.children?.map((c) => [c.expression, c.outcome]),
+          [
+            ["doc.ownerId is principal.id", "false"],
+            ["doc.orgId is principal.orgId", "skipped"],
+            [`custom check "expensive"`, "skipped"]
+          ]
+        )
+        assert.strictEqual(
+          Condition.formatExplanation(denied),
+          [
+            "[false] all of:",
+            "  [false] doc.ownerId is principal.id",
+            "  [skipped] doc.orgId is principal.orgId",
+            `  [skipped] custom check "expensive"`
+          ].join("\n")
+        )
+
+        // Missing resource field yields "unknown" without failing and stays JSON-serializable
+        const missingField = yield* rule.pipe(
+          Condition.explain({
+            principal: lazyPrincipal,
+            resource: { ownerId: "u-1", orgId: null },
+            resourceLabel: "doc"
+          })
+        )
+        assert.strictEqual(missingField.outcome, "unknown")
+        assert.strictEqual(customRuns, 1)
+        assert.strictEqual(lazyLoads, 0)
+        assert.deepStrictEqual(JSON.parse(JSON.stringify(missingField)), missingField)
+        assert.strictEqual(
+          Condition.formatExplanation(missingField),
+          [
+            "[unknown] all of:",
+            "  [true] doc.ownerId is principal.id",
+            "  [unknown] doc.orgId is principal.orgId",
+            `  [true] custom check "expensive"`
+          ].join("\n")
+        )
+      }))
+
+    it.effect("explains not and nested compound conditions with related lookups", () =>
+      Effect.gen(function*() {
+        const Member = Condition.relation<string, string>("org:member")
+        const rule = Condition.not(
+          Condition.or(
+            principal.admin,
+            Condition.related(Member, principal.id, resource.id)
+          )
+        )
+        const explanation = yield* Condition.explain(rule, {
+          principal: caller,
+          resource: doc,
+          resourceLabel: "doc",
+          related: () => Effect.succeed(true)
+        })
+        assert.strictEqual(explanation.outcome, "false")
+        assert.strictEqual(
+          Condition.formatExplanation(explanation),
+          [
+            "[false] not:",
+            "  [true] any of:",
+            "    [false] principal.admin",
+            `    [true] principal.id has "org:member" on doc.id`
+          ].join("\n")
+        )
+      }))
+  })
 })

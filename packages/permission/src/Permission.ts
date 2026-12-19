@@ -761,6 +761,23 @@ export interface Permissions<I, A, Id extends string, U extends Any, Aliases ext
     resource: ResourceOf<U, Ac>
   ): Effect.Effect<Authorizer.Decision, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
   /**
+   * Evaluates a resource-less action and returns a structured
+   * `Authorizer.Explanation` showing why it was allowed or denied, without
+   * failing on a deny.
+   */
+  explain<Ac extends GlobalActionsOf<U>>(
+    action: Ac
+  ): Effect.Effect<Authorizer.Explanation, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
+  /**
+   * Evaluates an action on a resource and returns a structured
+   * `Authorizer.Explanation` showing why it was allowed or denied, without
+   * failing on a deny.
+   */
+  explain<Ac extends ResourceActionsOf<U>>(
+    action: Ac,
+    resource: ResourceOf<U, Ac>
+  ): Effect.Effect<Authorizer.Explanation, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
+  /**
    * Returns `true` when the principal may perform a resource-less action.
    */
   can<Ac extends GlobalActionsOf<U>>(
@@ -937,6 +954,17 @@ export const make = <
     return yield* authorizer.check({ principal: current, action, resource })
   })
 
+  const explainImpl = Effect.fnUntraced(function*(action: string, resource: unknown) {
+    const authorizer = yield* Authorizer.Authorizer
+    const current = yield* principal
+    const request: Authorizer.Request = { principal: current, action, resource }
+    if (authorizer.explain !== undefined) {
+      return yield* authorizer.explain(request)
+    }
+    const decision = yield* authorizer.check(request)
+    return { decision, source: "authorizer" } satisfies Authorizer.Explanation
+  })
+
   const planDecision = Effect.fnUntraced(function*(action: string) {
     const authorizer = yield* Authorizer.Authorizer
     const current = yield* principal
@@ -976,6 +1004,7 @@ export const make = <
     },
     authenticated: authenticatedImpl as any,
     decide: ((action: string, resource?: unknown) => decideImpl(action, resource)) as any,
+    explain: ((action: string, resource?: unknown) => explainImpl(action, resource)) as any,
     can: canImpl as any,
     canAny: (action) => planDecision(action).pipe(Effect.map(Authorizer.isAllow)),
     require: ((action: string, ...args: Array<unknown>) => {

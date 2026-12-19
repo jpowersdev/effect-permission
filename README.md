@@ -219,7 +219,7 @@ const allowed = yield * sameOrg.pipe(
 const residual = yield * sameOrg.pipe(Condition.simplify({ orgId: "org_1" }))
 ```
 
-External query compilers can traverse a simplified `Condition` AST using `Condition.isRef`, `Condition.refPath`, `Condition.isAlways`, `Condition.isNever`, and `Condition.hasCustom`, and `Condition.format` prints any condition as a readable boolean expression.
+External query compilers can traverse a simplified `Condition` AST using `Condition.isRef`, `Condition.refPath`, `Condition.isAlways`, `Condition.isNever`, and `Condition.hasCustom`. Use `Condition.format` to print a condition as a readable expression, and `Condition.explain` + `Condition.formatExplanation` to trace which clauses held, failed, were unknown, or were skipped by short-circuiting.
 
 ---
 
@@ -314,9 +314,11 @@ const getAuthorizedDocument = (id: string) =>
 // Resolve the signed-in principal in a handler (rejects guests & system with Unauthenticated)
 const caller = yield * Permissions.authenticated("documents:read")
 
-// 3. Boolean / decision / capability checks (never fail on deny)
+// 3. Boolean / decision / explanation checks (never fail on deny)
 const mayEdit = yield * Permissions.can("documents:edit", doc)
 const decision = yield * Permissions.decide("documents:delete", doc) // Allow | Deny (with reason)
+const explanation = yield * Permissions.explain("documents:delete", doc) // per-clause trace
+console.log(Authorizer.formatExplanation(explanation))
 // Conservative for resource rules: returns true unless the rule is provably never satisfiable
 const showAdminNav = yield * Permissions.canAny("ops:diagnostics")
 
@@ -334,11 +336,11 @@ const scopedPrincipal = pipe(alice, Permissions.limit(["documents:readonly"]))
 
 ## `Authorizer`
 
-`Authorizer` is the service that actually makes decisions (`check` and `plan`). Handlers call `Permissions.*` rather than `Authorizer` directly, which keeps the engine swappable via Effect layers.
+`Authorizer` is the service that actually makes decisions (`check`, `plan`, and optional `explain`). Handlers call `Permissions.*` rather than `Authorizer` directly, which keeps the engine swappable via Effect layers.
 
 ### Default in-process authorizer
 
-`Permissions.layer` (shorthand for `Authorizer.layer(Permissions)`) evaluates your rules in process and records tracing spans (`Authorizer.check`, `Authorizer.plan`) with `permission.action`, `permission.decision`, and `permission.reason` attributes:
+`Permissions.layer` (shorthand for `Authorizer.layer(Permissions)`) evaluates your rules in process and records tracing spans (`Authorizer.check`, `Authorizer.plan`, `Authorizer.explain`) with `permission.action`, `permission.decision`, and `permission.reason` attributes:
 
 ```ts
 const AppLive = Permissions.layer
@@ -541,9 +543,27 @@ const rpcProblems = PermissionMiddleware.validateRpc(AuthorizeRpcMiddleware, Per
 
 ---
 
-## Tenant-scoped RBAC
+## RBAC and tenant-scoped RBAC
 
-`Principal` intentionally leaves attribute shapes to your application so you aren't locked into one tenancy model. Depending on how requests and memberships work in your system, three lightweight strategies fit cleanly on top of the core primitives:
+`Principal` leaves attribute shapes to your application so you can model global roles, multi-role sets, or multi-tenant memberships with the same primitives.
+
+### Global RBAC (single or multiple roles)
+
+For plain RBAC, put `role` or `roles` on your principal attributes and check them with `Condition.eq` or `Condition.oneOf`:
+
+```ts
+// Single role per caller
+type Role = "viewer" | "editor" | "admin"
+// Inside Permission.resource / Permission.actions:
+const read = Condition.oneOf(principal.attributes.role, ["viewer", "editor", "admin"])
+const edit = Condition.oneOf(principal.attributes.role, ["editor", "admin"])
+const remove = Condition.eq(principal.attributes.role, "admin")
+
+// Multiple roles per caller (`roles: ReadonlyArray<Role>` or `ReadonlySet<Role>`)
+const isAdmin = Condition.oneOf("admin", principal.attributes.roles)
+```
+
+For multi-tenant applications, three lightweight strategies fit cleanly on top of the core primitives:
 
 ### 1. Active tenant per request (`Permission.scoped`)
 
