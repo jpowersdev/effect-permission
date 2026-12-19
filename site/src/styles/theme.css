@@ -44,7 +44,7 @@
   --ep-ring-accent: rgba(52, 211, 153, 0.16);
   --ep-ring-mid: rgba(226, 232, 240, 0.09);
   --ep-ring-outer: rgba(226, 232, 240, 0.045);
-  --ep-corner-rings: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='320' viewBox='0 0 640 320' fill='none'%3E%3Ccircle cx='490' cy='0' r='132' stroke='%23e2e8f0' stroke-opacity='0.085' stroke-width='1'/%3E%3Ccircle cx='490' cy='0' r='212' stroke='%23e2e8f0' stroke-opacity='0.04' stroke-width='1'/%3E%3C/svg%3E");
+  --ep-corner-rings: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='320' viewBox='0 0 640 320' fill='none'%3E%3Ccircle cx='640' cy='0' r='150' stroke='%23e2e8f0' stroke-opacity='0.09' stroke-width='1'/%3E%3Ccircle cx='640' cy='0' r='245' stroke='%23e2e8f0' stroke-opacity='0.045' stroke-width='1'/%3E%3C/svg%3E");
 }
 
 :root[data-theme="light"] {
@@ -84,7 +84,7 @@
   --ep-ring-accent: rgba(5, 150, 105, 0.16);
   --ep-ring-mid: rgba(24, 27, 34, 0.09);
   --ep-ring-outer: rgba(24, 27, 34, 0.045);
-  --ep-corner-rings: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='320' viewBox='0 0 640 320' fill='none'%3E%3Ccircle cx='490' cy='0' r='132' stroke='%23181b22' stroke-opacity='0.085' stroke-width='1'/%3E%3Ccircle cx='490' cy='0' r='212' stroke='%23181b22' stroke-opacity='0.04' stroke-width='1'/%3E%3C/svg%3E");
+  --ep-corner-rings: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='320' viewBox='0 0 640 320' fill='none'%3E%3Ccircle cx='640' cy='0' r='150' stroke='%23181b22' stroke-opacity='0.09' stroke-width='1'/%3E%3Ccircle cx='640' cy='0' r='245' stroke='%23181b22' stroke-opacity='0.045' stroke-width='1'/%3E%3C/svg%3E");
 }
 
 ::selection {
@@ -163,23 +163,23 @@ site-search button[data-open-modal] kbd {
   content: "";
   position: absolute;
   inset: 0 0 auto 0;
-  height: 300px;
+  height: 320px;
   pointer-events: none;
   z-index: -1;
   background-image:
     var(--ep-corner-rings),
-    radial-gradient(ellipse 64% 90% at 76% 0%, rgba(16, 185, 129, 0.075), transparent 72%);
+    radial-gradient(ellipse 56% 95% at 100% 0%, rgba(16, 185, 129, 0.085), transparent 72%);
   background-repeat: no-repeat, no-repeat;
-  background-position: right top, center top;
+  background-position: right top, right top;
   background-size: 640px 320px, 100% 100%;
-  mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.6) 48%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.6) 48%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.65) 55%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.65) 55%, transparent 100%);
 }
 
 :root[data-theme="light"]:not(:has(.ep-hero)) .main-pane::before {
   background-image:
     var(--ep-corner-rings),
-    radial-gradient(ellipse 64% 90% at 76% 0%, rgba(5, 150, 105, 0.05), transparent 72%);
+    radial-gradient(ellipse 56% 95% at 100% 0%, rgba(5, 150, 105, 0.06), transparent 72%);
 }
 
 /* Hide Starlight's default page-title panel on splash so our custom hero owns H1 */
