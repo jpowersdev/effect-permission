@@ -1,0 +1,16 @@
+{
+  "name": "effect-permission-site",
+  "private": true,
+  "type": "module",
+  "description": "The effect-permission docs site: guides and the API reference, built with Astro Starlight",
+  "scripts": {
+    "api": "node scripts/api.ts",
+    "dev": "rm -rf .astro && node scripts/api.ts && astro dev",
+    "build": "rm -rf .astro && node scripts/api.ts && astro build",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "0.43.2",
+    "astro": "7.4.14"
+  }
+}

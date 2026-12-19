@@ -1,0 +1,103 @@
+---
+import config from "virtual:starlight/user-config"
+import LanguageSelect from "virtual:starlight/components/LanguageSelect"
+import Search from "virtual:starlight/components/Search"
+import SiteTitle from "virtual:starlight/components/SiteTitle"
+import SocialIcons from "virtual:starlight/components/SocialIcons"
+import ThemeSelect from "virtual:starlight/components/ThemeSelect"
+
+const shouldRenderSearch =
+  config.pagefind || config.components.Search !== "@astrojs/starlight/components/Search.astro"
+
+const pathname = Astro.url.pathname
+const inGuides = pathname.includes("/getting-started") || pathname.includes("/guides/")
+const inApi = pathname.includes("/api/")
+---
+
+<div class="header">
+  <div class="title-wrapper sl-flex"><SiteTitle /></div>
+  <div class="ep-search-wrap sl-flex print:hidden">{shouldRenderSearch && <Search />}</div>
+  <div class="sl-hidden md:sl-flex print:hidden right-group">
+    <nav class="ep-nav-links" aria-label="Primary">
+      <a href="/effect-permission/getting-started/" aria-current={inGuides ? "page" : undefined}>Guides</a>
+      <a href="/effect-permission/api/" aria-current={inApi ? "page" : undefined}>API</a>
+    </nav>
+    <div class="sl-flex social-icons"><SocialIcons /></div>
+    <ThemeSelect />
+    <LanguageSelect />
+  </div>
+</div>
+
+<style>
+  @layer starlight.core {
+    .header {
+      display: flex;
+      gap: var(--sl-nav-gap);
+      justify-content: space-between;
+      align-items: center;
+      height: 100%;
+    }
+    .title-wrapper {
+      overflow: clip;
+      padding: 0.25rem;
+      margin: -0.25rem;
+      min-width: 0;
+    }
+    .right-group,
+    .social-icons {
+      gap: 0.875rem;
+      align-items: center;
+    }
+    .social-icons::after {
+      content: "";
+      height: 1.25rem;
+      border-inline-end: 1px solid var(--sl-color-hairline-light);
+    }
+    @media (min-width: 50rem) {
+      .header {
+        display: grid;
+        grid-template-columns: auto minmax(12rem, 21rem) 1fr;
+        align-items: center;
+      }
+      .title-wrapper {
+        justify-self: start;
+      }
+      .ep-search-wrap {
+        width: 100%;
+        justify-content: flex-start;
+      }
+      .ep-search-wrap :global(site-search) {
+        width: 100%;
+      }
+      .right-group {
+        justify-self: end;
+      }
+    }
+  }
+
+  .ep-nav-links {
+    display: flex;
+    align-items: center;
+    gap: 0.2rem;
+    padding-inline-end: 0.75rem;
+    border-inline-end: 1px solid var(--sl-color-hairline-light);
+  }
+  .ep-nav-links a {
+    padding: 0.3rem 0.7rem;
+    border-radius: 0.45rem;
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: var(--sl-color-gray-2);
+    text-decoration: none;
+    transition: color 0.14s ease, background 0.14s ease;
+  }
+  .ep-nav-links a:hover {
+    color: var(--sl-color-white);
+    background: var(--ep-nav-hover);
+  }
+  .ep-nav-links a[aria-current="page"] {
+    color: var(--sl-color-accent-high);
+    font-weight: 600;
+    background: var(--sl-color-accent-low);
+  }
+</style>

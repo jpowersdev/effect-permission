@@ -1,0 +1,181 @@
+---
+title: "Principals and conditions"
+description: "Model callers with branded IDs, lazy attributes, and credential limits, and compose rules with 3VL conditions, relations, and custom effects."
+sidebar:
+  order: 1
+---
+
+Most authorization bugs start with either fetching too much up front on every request or letting ad-hoc checks drift apart across handlers. `Principal` and `Condition` keep caller data lazy and rules declarative.
+
+## Modeling the caller
+
+`Principal` has three variants:
+
+- `Principal.guest` for unauthenticated callers (denied with `Unauthenticated`, HTTP 401)
+- `Principal.make({ subject, attributes })` for signed-in callers
+- `Principal.system(name)` for trusted background jobs and internal workers (allowed every action)
+
+Use branded schemas for subject IDs so comparing two unrelated IDs fails at compile time:
+
+```ts
+import { Condition, Permission, Principal } from "@jpowersdev/effect-permission"
+import { Context, Schema } from "effect"
+
+const UserId = Schema.String.pipe(Schema.brand("UserId"))
+const OrgId = Schema.String.pipe(Schema.brand("OrgId"))
+
+interface CallerAttributes {
+  readonly orgId: typeof OrgId.Type
+  readonly isAdmin: boolean
+  readonly isImpersonating: boolean
+}
+
+class CurrentPrincipal extends Context.Service<
+  CurrentPrincipal,
+  Principal.Principal<CallerAttributes, typeof UserId.Type>
+>()("app/CurrentPrincipal") {}
+
+const caller = Principal.make({
+  subject: UserId.make("usr_1"),
+  attributes: {
+    orgId: OrgId.make("org_1"),
+    isAdmin: false,
+    isImpersonating: false
+  }
+})
+```
+
+In handlers that need the signed-in caller directly, call `Permissions.authenticated()`. It returns the narrowed `Principal.Authenticated` or fails with `Unauthenticated` for guests and system principals.
+
+## Avoiding over-fetching with `Principal.lazy`
+
+When a caller attribute requires a database or cache lookup (such as billing tier, workspace IDs, or team memberships), wrap it in `Principal.lazy`. In rules, reference it like a normal field:
+
+```ts
+interface AccountAttributes {
+  readonly isSuperAdmin: boolean
+  readonly allowedProjectIds: Principal.Lazy<ReadonlyArray<string>>
+}
+
+const makePrincipal = (userId: string, isSuperAdmin: boolean) =>
+  Principal.make({
+    subject: userId,
+    attributes: {
+      isSuperAdmin,
+      allowedProjectIds: Principal.lazy(projectStore.listForUser(userId))
+    }
+  })
+
+const ProjectRules = Permission.resource(
+  CurrentPrincipal,
+  "projects",
+  Project,
+  ({ principal, resource: project }) => ({
+    read: Condition.or(
+      principal.attributes.isSuperAdmin,
+      Condition.oneOf(project.id, principal.attributes.allowedProjectIds)
+    )
+  })
+)
+```
+
+Because `Condition.or` short-circuits, super-admins never trigger `projectStore.listForUser`. When a lazy attribute is loaded, its result is memoized per principal for the rest of the request. If the lookup fails, the check fails with `PermissionUnavailable` (503) rather than silently allowing or denying.
+
+## Narrowing API keys and scoped tokens with `limit`
+
+API keys, OAuth tokens, and CI credentials often act on behalf of a user with a narrower set of actions. Declare action aliases in `Permission.make` and intersect limits with `Permissions.limit`:
+
+```ts
+const Permissions = Permission.make(CurrentPrincipal, {
+  rules: [DocumentRules, OpsRules],
+  aliases: {
+    "documents:readonly": ["documents:read"],
+    "documents:write": ["documents:read", "documents:edit"]
+  }
+})
+
+// Intersects with any existing limits; cannot widen a restricted token
+const apiKeyCaller = Permissions.limit(caller, ["documents:readonly"])
+```
+
+A caller blocked by a limit fails with `PermissionDenied` (`reason: "Limit"`), even if the underlying rule would allow the action. Alias names are checked at compile time and validated against cycles and collisions with action names at startup.
+
+## Writing conditions and `forbid` overrides
+
+`Condition` supports `eq`, `notEq`, `lt`, `lte`, `gt`, `gte`, `oneOf`, `isNull`, `isNotNull`, `and`, `or`, `not`, `always`, and `never`. Boolean field refs can be passed directly without wrapping in `eq(..., true)`.
+
+Use `{ check, forbid }` when a condition must override every allow path (such as blocking destructive actions while support is impersonating a customer, or on locked records):
+
+```ts
+delete: {
+  check: Condition.and(
+    Condition.eq(doc.orgId, principal.attributes.orgId),
+    principal.attributes.isAdmin
+  ),
+  forbid: Condition.or(doc.locked, principal.attributes.isImpersonating)
+}
+```
+
+### Three-valued logic (SQL semantics)
+
+Comparing against `null` or `undefined` produces `unknown`, not `true` or `false`:
+
+- `check` requires `true`, so `unknown` denies (`NoPermission`).
+- `forbid` fails closed: both `true` and `unknown` deny (`Forbidden`).
+- Use `Condition.isNull` / `Condition.isNotNull` when you explicitly want to test for missing fields.
+
+## Graph memberships with `Condition.relation`
+
+When access depends on a many-to-many relationship too large to inline on `Principal`, declare a typed `Relation` and check it with `Condition.related`:
+
+```ts
+const WorkspaceMember = Condition.relation<string, string>("workspace:member")
+
+const WorkspaceRules = Permission.resource(
+  CurrentPrincipal,
+  "workspaces",
+  Workspace,
+  ({ principal, resource: ws }) => ({
+    read: Condition.related(WorkspaceMember, principal.subject.id, ws.id)
+  })
+)
+```
+
+Using `Condition.related` adds `Authorizer.Relations` to `Permissions.layer`'s service requirements (`R`). Provide an in-memory store in tests or your own database-backed `RelationStore` in production:
+
+```ts
+import { Authorizer } from "@jpowersdev/effect-permission"
+import { Layer } from "effect"
+
+// In-memory store for tests
+const TestRelations = Authorizer.layerRelationsMemory([
+  WorkspaceMember.of("usr_1", "ws_1")
+])
+
+// Database-backed store in production
+const LiveRelations = Layer.succeed(Authorizer.Relations, {
+  has: (relation, subject, object) =>
+    membershipRepo.exists(relation.name, String(subject), String(object))
+})
+```
+
+## Escape hatch: effectful `custom` checks
+
+When a rule must call an external service (like a feature flag or quota service), use the contextually typed `custom` helper passed into `Permission.resource`, `Permission.scoped`, and `Permission.actions`:
+
+```ts
+const DocumentRules = Permission.resource(
+  CurrentPrincipal,
+  "documents",
+  Document,
+  ({ custom, principal, resource: doc }) => ({
+    export: Condition.and(
+      Condition.eq(doc.orgId, principal.attributes.orgId),
+      custom("export-flag", ({ principal }) =>
+        Effect.flatMap(FeatureFlags, (flags) => flags.isEnabled("export", principal.attributes.orgId)))
+    )
+  })
+)
+```
+
+Evaluation runs cheap field comparisons first, then relations, then custom conditions, stopping as soon as the outcome is decided. Any service required inside `custom` propagates automatically to `Permissions.layer`, and failures turn into `PermissionUnavailable`.

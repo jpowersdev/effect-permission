@@ -1,0 +1,107 @@
+---
+import Default from "@astrojs/starlight/components/Footer.astro"
+
+const isSplash = Astro.locals.starlightRoute.entry.data.template === "splash"
+---
+
+{!isSplash && <Default {...Astro.props}><slot /></Default>}
+
+<footer class:list={["site-footer", { "site-footer-splash": isSplash }]}>
+  <div class="site-footer-brand">
+    <img class="ep-footer-logo ep-footer-logo-dark" src="/effect-permission/logo-dark.svg" alt="" width="20" height="20" />
+    <img class="ep-footer-logo ep-footer-logo-light" src="/effect-permission/logo.svg" alt="" width="20" height="20" />
+    <span class="site-footer-meta">
+      <code>@jpowersdev/effect-permission</code>
+      <span class="site-footer-sep" aria-hidden="true">&middot;</span>
+      <span>MIT License</span>
+    </span>
+  </div>
+  <nav class="site-footer-links" aria-label="Footer">
+    <a href="/effect-permission/getting-started/">Getting started</a>
+    <a href="/effect-permission/guides/rbac-and-tenancy/">Guides</a>
+    <a href="/effect-permission/api/">API</a>
+    <a href="https://github.com/jpowersdev/effect-permission">GitHub</a>
+    <a href="https://www.npmjs.com/package/@jpowersdev/effect-permission">npm</a>
+  </nav>
+</footer>
+
+<style>
+  .site-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.875rem 1.5rem;
+    margin-top: 2.75rem;
+    padding-top: 1.35rem;
+    border-top: 1px solid var(--sl-color-hairline-light);
+    font-size: 0.8125rem;
+    color: var(--sl-color-gray-3);
+  }
+  :global(:root:has(.ep-hero) main),
+  :global(:root:has(.ep-hero) .content-panel:last-of-type) {
+    padding-bottom: 0;
+  }
+  .site-footer-splash {
+    max-width: 62rem;
+    margin-inline: auto;
+    margin-top: 3.25rem;
+    padding-block: 2rem;
+    padding-bottom: calc(2rem + env(safe-area-inset-bottom, 0px));
+    border-top: none;
+    background: var(--ep-footer-bg);
+    box-shadow:
+      0 0 0 100vmax var(--ep-footer-bg),
+      0 -1px 0 100vmax var(--sl-color-hairline-light);
+    clip-path: inset(-1px -100vmax -100vmax -100vmax);
+  }
+  .site-footer-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+  }
+  .ep-footer-logo {
+    width: 1.15rem;
+    height: 1.15rem;
+    object-fit: contain;
+    opacity: 0.88;
+    flex-shrink: 0;
+  }
+  .ep-footer-logo-light {
+    display: none;
+  }
+  :global(:root[data-theme="light"]) .ep-footer-logo-dark {
+    display: none;
+  }
+  :global(:root[data-theme="light"]) .ep-footer-logo-light {
+    display: block;
+  }
+  .site-footer-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    color: var(--sl-color-gray-3);
+  }
+  .site-footer-meta code {
+    background: transparent;
+    padding: 0;
+    font-size: inherit;
+    color: var(--sl-color-gray-2);
+  }
+  .site-footer-sep {
+    opacity: 0.55;
+  }
+  .site-footer-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1.25rem;
+  }
+  .site-footer-links a {
+    color: var(--sl-color-gray-3);
+    text-decoration: none;
+    transition: color 0.14s ease;
+  }
+  .site-footer-links a:hover {
+    color: var(--sl-color-white);
+  }
+</style>
