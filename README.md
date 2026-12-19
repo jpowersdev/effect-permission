@@ -19,7 +19,7 @@ Each module can be imported from `@jpowersdev/effect-permission` or directly fro
 
 | Module                                          | Purpose                                                                                                                                               |
 | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`Principal`](#principal)                       | The caller — authenticated user/service, guest, or system — with app-defined attributes, lazy lookups, impersonation, and credential limits           |
+| [`Principal`](#principal)                       | The caller — authenticated user/service, guest, or system — with app-defined attributes, lazy lookups, and credential limits                          |
 | [`Condition`](#condition)                       | Inspectable expressions rules are written in (comparisons, combinators, relations, and custom effectful checks)                                       |
 | [`Permission`](#permission)                     | Resource, scoped, and capability rules plus the typed `Permissions` object (`guard`, `require`, `can`, `decide`, `canAny`, `filter`, `plan`, `limit`) |
 | [`Authorizer`](#authorizer)                     | The decision service, relation stores, tracing spans, and test/custom engine layers                                                                   |
@@ -97,18 +97,16 @@ const program = Effect.gen(function*() {
 
 In a rule like `Condition.or(principal.attributes.isAdmin, Condition.oneOf(resource.teamId, principal.attributes.teamIds))`, admins short-circuit before `teamIds` is ever loaded. If a lazy load fails, it is logged and fails the check with `PermissionUnavailable` (503).
 
-### Impersonation and credential limits
+### Credential limits
 
-Use `Principal.withActor` when someone acts on another user's behalf (such as support impersonation), and `Principal.withLimit` (or the compile-time typed `Permissions.limit`) to narrow a credential like a read-only API key or single-purpose token:
+Use `Principal.withLimit` (or the compile-time typed `Permissions.limit`) to narrow a credential like a read-only API key or single-purpose token:
 
 ```ts
-const impersonated = alice.pipe(Principal.withActor("support_42"))
-
 // Limits intersect: adding another limit can only narrow access further
 const readOnly = alice.pipe(Principal.withLimit(["documents:read"]))
 ```
 
-Type guards `Principal.isAuthenticated`, `Principal.isGuest`, and `Principal.isSystem` narrow a `Principal` when handlers need to inspect it.
+Type guards `Principal.isAuthenticated`, `Principal.isGuest`, and `Principal.isSystem` narrow a `Principal` when handlers need to inspect it. If your app supports impersonation, model it directly in your `Principal` attributes (for example `isImpersonating: boolean` or `impersonation?: { readonly accountId: AccountId }`) so you keep your own ID types and can attach audit metadata like reason or ticket IDs.
 
 ---
 
@@ -227,7 +225,7 @@ class Document extends Schema.Class<Document, { readonly brand: unique symbol }>
 
 class CurrentPrincipal extends Context.Service<
   CurrentPrincipal,
-  Principal.Principal<{ readonly orgId: string; readonly isAdmin: boolean }>
+  Principal.Principal<{ readonly orgId: string; readonly isAdmin: boolean; readonly isImpersonating: boolean }>
 >()("app/CurrentPrincipal") {}
 
 // Resource-bound rules: keys become "documents:read", "documents:edit", "documents:delete"
@@ -249,7 +247,7 @@ const DocumentRules = Permission.resource(
       // Use `{ check, forbid }` when an action also has an override denial rule
       delete: {
         check: Condition.and(read, principal.attributes.isAdmin),
-        forbid: Condition.isNotNull(principal.actor)
+        forbid: principal.attributes.isImpersonating
       }
     }
   }
@@ -651,7 +649,7 @@ Actions
     allow when all of:
       document.orgId is caller.orgId
       caller.isAdmin
-    forbid when caller.actor is set
+    forbid when caller.isImpersonating
 
   ops:diagnostics
     allow when caller.isAdmin

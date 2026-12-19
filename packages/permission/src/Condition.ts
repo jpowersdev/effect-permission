@@ -761,9 +761,6 @@ const formatRef = (source: Source, path: ReadonlyArray<string>, ctx: FormatConte
   if (path[0] === "subject" && path.length > 1) {
     return `subject.${Arr.join(path.slice(1), ".")}`
   }
-  if (path[0] === "actor") {
-    return path.length === 1 ? `${ctx.principal}.actor` : `${ctx.principal}.actor.${Arr.join(path.slice(1), ".")}`
-  }
   return path.length === 0 ? ctx.principal : `${ctx.principal}.${Arr.join(path, ".")}`
 }
 
@@ -876,8 +873,8 @@ const formatTree = (self: Condition<any>, ctx: FormatContext, depth: number): st
  * **Details**
  *
  * Principal attribute paths drop the `.attributes.` segment (e.g.
- * `caller.isAdmin`), while `subject.*` and `caller.actor` stay explicit. Pass
- * `resource` or `principal` to customize the root names.
+ * `caller.isAdmin`), while `subject.*` stays explicit. Pass `resource` or
+ * `principal` to customize the root names.
  *
  * **Example** (Formatting a condition)
  *

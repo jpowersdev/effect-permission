@@ -20,6 +20,7 @@ export interface Member {
   readonly isSuperAdmin: boolean
   readonly managesUnits: boolean
   readonly managesSwaps: boolean
+  readonly isImpersonating: boolean
 }
 
 export class CurrentPrincipal extends Context.Service<
@@ -66,7 +67,7 @@ export const SwapRules = Permission.resource(
         Condition.related(UnitMembership, principal.subject.id, swap.unitId)
       ),
       // Support staff can look while impersonating, but not approve
-      forbid: Condition.isNotNull(principal.actor)
+      forbid: principal.attributes.isImpersonating
     }
   })
 )
@@ -83,6 +84,7 @@ const member = (overrides: Partial<Member>): Member => ({
   isSuperAdmin: false,
   managesUnits: false,
   managesSwaps: false,
+  isImpersonating: false,
   ...overrides
 })
 

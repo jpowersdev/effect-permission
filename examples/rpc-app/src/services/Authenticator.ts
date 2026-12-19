@@ -12,7 +12,7 @@ export interface TokenRecord {
   readonly canApproveReleases: boolean
   readonly managedWorkspaces: ReadonlyArray<WorkspaceId>
   readonly limit?: ReadonlyArray<string> | undefined
-  readonly actor?: string | undefined
+  readonly impersonatedBy?: UserId | undefined
 }
 
 export const DemoTokens: Readonly<Record<string, TokenRecord>> = {
@@ -55,7 +55,7 @@ export const DemoTokens: Readonly<Record<string, TokenRecord>> = {
     isOrgAdmin: false,
     canApproveReleases: true,
     managedWorkspaces: [WorkspaceId.make("ws-core")],
-    actor: "support-agent-42"
+    impersonatedBy: UserId.make("support-agent-42")
   },
   // Scoped CI token issued by the lead, narrowed to the "releases:ci" alias
   "ci-scoped-token": {
@@ -107,15 +107,13 @@ export const AuthenticatorLive: Layer.Layer<Authenticator> = Layer.sync(Authenti
           activeOrgId: record.orgId,
           isOrgAdmin: record.isOrgAdmin,
           canApproveReleases: record.canApproveReleases,
-          managedWorkspaceIds
+          managedWorkspaceIds,
+          impersonation: record.impersonatedBy === undefined ? undefined : { by: record.impersonatedBy }
         }
       })
 
       if (record.limit !== undefined) {
         principal = Principal.withLimit(principal, record.limit)
-      }
-      if (record.actor !== undefined) {
-        principal = Principal.withActor(principal, record.actor)
       }
       return principal
     })

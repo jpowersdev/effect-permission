@@ -22,7 +22,7 @@
       "name": "projects:update",
       "resource": "Project",
       "allow": "project.orgId is caller.activeOrgId and (caller.isOrgAdmin or subject.id has \"workspace:member\" on project.workspaceId) and project.archived is false and (caller.isOrgAdmin or project.workspaceId is in caller.managedWorkspaceIds)",
-      "forbid": "caller.actor is set",
+      "forbid": "caller.impersonation is set",
       "relations": [
         "workspace:member"
       ]
@@ -49,7 +49,7 @@
       "name": "releases:approve",
       "resource": "ReleaseRequest",
       "allow": "releaseRequest.orgId is caller.activeOrgId and (caller.isOrgAdmin or subject.id has \"workspace:member\" on releaseRequest.workspaceId or releaseRequest.authorId is subject.id) and releaseRequest.status is \"pending_review\" and releaseRequest.authorId is not subject.id and caller.canApproveReleases and (caller.isOrgAdmin or releaseRequest.workspaceId is in caller.managedWorkspaceIds)",
-      "forbid": "caller.actor is set",
+      "forbid": "caller.impersonation is set",
       "relations": [
         "workspace:member"
       ]

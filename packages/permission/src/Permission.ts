@@ -399,7 +399,7 @@ const compileActions = (
  *
  * class CurrentPrincipal extends Context.Service<
  *   CurrentPrincipal,
- *   Principal.Principal<{ readonly orgId: string; readonly isAdmin: boolean }>
+ *   Principal.Principal<{ readonly orgId: string; readonly isAdmin: boolean; readonly isImpersonating: boolean }>
  * >()("app/CurrentPrincipal") {}
  *
  * const ProjectRules = Permission.resource(CurrentPrincipal, "projects", Project, ({ principal, resource: project }) => {
@@ -408,7 +408,7 @@ const compileActions = (
  *     read,
  *     delete: {
  *       check: Condition.and(read, principal.attributes.isAdmin),
- *       forbid: Condition.isNotNull(principal.actor)
+ *       forbid: principal.attributes.isImpersonating
  *     }
  *   }
  * })
@@ -588,14 +588,14 @@ export const scoped = <
  *
  * class CurrentPrincipal extends Context.Service<
  *   CurrentPrincipal,
- *   Principal.Principal<{ readonly isAdmin: boolean }>
+ *   Principal.Principal<{ readonly isAdmin: boolean; readonly isImpersonating: boolean }>
  * >()("app/CurrentPrincipal") {}
  *
  * const OpsRules = Permission.actions(CurrentPrincipal, "ops", ({ principal }) => ({
  *   diagnostics: principal.attributes.isAdmin,
  *   bustCache: {
  *     check: principal.attributes.isAdmin,
- *     forbid: Condition.isNotNull(principal.actor)
+ *     forbid: principal.attributes.isImpersonating
  *   }
  * }))
  * ```

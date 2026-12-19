@@ -13,6 +13,8 @@ export interface Member {
   readonly isOrgAdmin: boolean
   readonly canApproveReleases: boolean
   readonly managedWorkspaceIds: Principal.Lazy<ReadonlyArray<WorkspaceId>>
+  /** Set when support staff impersonates a user; easy to extend with ticket/reason metadata. */
+  readonly impersonation?: { readonly by: UserId } | undefined
 }
 
 export class CurrentPrincipal extends Context.Service<
@@ -48,7 +50,7 @@ export const ProjectRules = Permission.resource(
       update: {
         check: Condition.and(read, Condition.eq(project.archived, false), isWorkspaceManager),
         // Support staff impersonating a customer may inspect projects, never mutate them
-        forbid: Condition.isNotNull(principal.actor)
+        forbid: Condition.isNotNull(principal.attributes.impersonation)
       }
     }
   }
@@ -86,7 +88,7 @@ export const ReleaseRules = Permission.resource(
           )
         ),
         // Approval requires a direct user action, never an impersonated session
-        forbid: Condition.isNotNull(principal.actor)
+        forbid: Condition.isNotNull(principal.attributes.impersonation)
       }
     }
   }

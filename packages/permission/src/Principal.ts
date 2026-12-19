@@ -3,8 +3,8 @@
  *
  * A principal is authenticated, a guest, or the system. Authenticated
  * principals carry a subject, the application's own attributes (roles,
- * memberships, capabilities), an optional actor when someone acts on the
- * subject's behalf, and optional limits on which actions the request may use.
+ * memberships, capabilities, impersonation metadata), and optional limits on
+ * which actions the request may use.
  *
  * Applications provide the principal as their own `Context.Service`, so the
  * attribute type is theirs and handlers that check permissions require it. The
@@ -61,8 +61,6 @@ export interface Subject<out Id extends string = string> {
  *
  * **Details**
  *
- * - `actor` is set when someone else acts on the subject's behalf, for example
- *   a support user impersonating them.
  * - `limits` restricts which actions this request may use, whatever the rules
  *   allow. Every limit must include the action. Use it for credentials that are
  *   narrower than the person, such as links sent by text message or API keys.
@@ -75,7 +73,6 @@ export interface Authenticated<out A, out Id extends string = string> {
   readonly _tag: "Authenticated"
   readonly subject: Subject<Id>
   readonly attributes: A
-  readonly actor: Subject | undefined
   readonly limits: ReadonlyArray<ReadonlyArray<string>>
 }
 
@@ -122,7 +119,6 @@ export type Principal<A, Id extends string = string> = Authenticated<A, Id> | Gu
 export interface Fields<A, Id extends string = string> {
   readonly subject: Subject<Id>
   readonly attributes: A
-  readonly actor: Subject | undefined
 }
 
 /**
@@ -306,13 +302,11 @@ type IdOf<Id extends string> = Id extends Brand.Brand<any> ? Id : string
 export const make = <A, Id extends string = string>(options: {
   readonly subject: Subject<Id> | Id
   readonly attributes: A & LazyOnly<A>
-  readonly actor?: Subject | string | undefined
   readonly limit?: Iterable<string> | undefined
 }): Authenticated<A, IdOf<Id>> => ({
   _tag: "Authenticated",
   subject: toSubject(options.subject as Subject<IdOf<Id>> | IdOf<Id>),
   attributes: options.attributes,
-  actor: options.actor === undefined ? undefined : toSubject(options.actor),
   limits: options.limit === undefined ? [] : [Array.from(options.limit)]
 })
 
@@ -377,19 +371,4 @@ export const withLimit: {
 } = dual(2, <A, Id extends string>(self: Authenticated<A, Id>, limit: Iterable<string>): Authenticated<A, Id> => ({
   ...self,
   limits: [...self.limits, Array.from(limit)]
-}))
-
-/**
- * Records that someone else is acting on the principal's behalf.
- *
- * @stability experimental
- * @category combinators
- * @since 0.1.0
- */
-export const withActor: {
-  (actor: Subject | string): <A, Id extends string>(self: Authenticated<A, Id>) => Authenticated<A, Id>
-  <A, Id extends string>(self: Authenticated<A, Id>, actor: Subject | string): Authenticated<A, Id>
-} = dual(2, <A, Id extends string>(self: Authenticated<A, Id>, actor: Subject | string): Authenticated<A, Id> => ({
-  ...self,
-  actor: toSubject(actor)
 }))

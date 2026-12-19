@@ -54,7 +54,10 @@ describe("Permission", () => {
       Effect.gen(function*() {
         const accepted = swap({ status: "accepted" })
         yield* Permissions.require("swaps:approve", accepted).pipe(as(manager))
-        const impersonating = Principal.withActor(manager, "support-1")
+        const impersonating = Principal.make({
+          subject: manager.subject,
+          attributes: { ...manager.attributes, isImpersonating: true }
+        })
         const result = yield* denial(Permissions.require("swaps:approve", accepted).pipe(as(impersonating)))
         assert.strictEqual(result, "PermissionDenied:Forbidden")
       }))
@@ -246,7 +249,7 @@ describe("Permission", () => {
         diagnostics,
         "bust-cache": {
           check: diagnostics,
-          forbid: Condition.isNotNull(principal.actor)
+          forbid: principal.attributes.isImpersonating
         },
         deploy: Condition.related(OpsGrant, principal.subject.id, "prod")
       }
@@ -298,7 +301,10 @@ describe("Permission", () => {
 
     it.effect("enforces forbid, limits, guest, and system on resource-less rules", () =>
       Effect.gen(function*() {
-        const impersonating = Principal.withActor(admin, "support-1")
+        const impersonating = Principal.make({
+          subject: admin.subject,
+          attributes: { ...admin.attributes, isImpersonating: true }
+        })
         const forbidden = yield* denial(OpsPermissions.require("ops:bust-cache").pipe(asOps(impersonating)))
         assert.strictEqual(forbidden, "PermissionDenied:Forbidden")
 
@@ -322,7 +328,7 @@ describe("Permission", () => {
           HospitalOwned,
           ({ principal, resource }) => ({
             check: Condition.eq(resource.hospitalId, principal.attributes.homeHospitalId),
-            forbid: Condition.isNotNull(principal.actor)
+            forbid: principal.attributes.isImpersonating
           })
         )
         const ScopedUnitRules = HospitalPermission.resource("units", Unit, ({ principal }) => ({
@@ -346,7 +352,10 @@ describe("Permission", () => {
         yield* ScopedPermissions.require("units:update", units[0]).pipe(run(manager))
 
         // Base forbid applies across actions
-        const impersonating = Principal.withActor(manager, "support-1")
+        const impersonating = Principal.make({
+          subject: manager.subject,
+          attributes: { ...manager.attributes, isImpersonating: true }
+        })
         const forbidden = yield* denial(ScopedPermissions.require("units:read", units[0]).pipe(run(impersonating)))
         assert.strictEqual(forbidden, "PermissionDenied:Forbidden")
       }))
@@ -466,7 +475,7 @@ describe("Permission", () => {
       assert.strictEqual(map.actions[0].resource, "Unit")
       assert.deepStrictEqual(map.actions[0].relations, ["unit:member"])
       assert.isUndefined(map.actions[3].relations)
-      assert.strictEqual(map.actions[4].forbid, "caller.actor is set")
+      assert.strictEqual(map.actions[4].forbid, "caller.isImpersonating")
       assert.deepStrictEqual(map.aliases, { "swaps:respond": ["swaps:read", "swaps:accept"] })
 
       const json = Permission.format(map, { format: "json" })
@@ -490,13 +499,13 @@ describe("Permission", () => {
       const text = Permission.format(Permissions)
       assert.include(text, "Actions\n  units:read (Unit)")
       assert.include(text, "    allow when any of:\n      caller.isSuperAdmin")
-      assert.include(text, "    forbid when caller.actor is set")
+      assert.include(text, "    forbid when caller.isImpersonating")
       assert.include(text, "Aliases\n  swaps:respond  -> swaps:read, swaps:accept")
 
       const markdown = Permission.format(Permissions, { format: "markdown" })
       assert.include(markdown, "## Actions\n\n```")
       assert.include(markdown, "units:read (Unit)\n  allow when any of:\n    caller.isSuperAdmin")
-      assert.include(markdown, "  forbid when caller.actor is set")
+      assert.include(markdown, "  forbid when caller.isImpersonating")
       assert.include(markdown, "## Aliases")
       assert.include(markdown, "| `swaps:respond` | `swaps:read`, `swaps:accept` |")
     })
