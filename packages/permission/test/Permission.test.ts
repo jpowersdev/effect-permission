@@ -652,7 +652,7 @@ describe("Permission", () => {
       assert.strictEqual(map.actions[0].resource, "Unit")
       assert.deepStrictEqual(map.actions[0].relations, ["unit:member"])
       assert.isUndefined(map.actions[3].relations)
-      assert.strictEqual(map.actions[4].forbid, "caller.isImpersonating")
+      assert.strictEqual(map.actions[4].forbid, "attributes.isImpersonating")
       assert.deepStrictEqual(map.aliases, { "swaps:respond": ["swaps:read", "swaps:accept"] })
 
       const json = PermissionMap.format(map, { format: "json" })
@@ -685,14 +685,14 @@ describe("Permission", () => {
     it("formats permission maps as indented trees in text and Markdown", () => {
       const text = PermissionMap.format(Permissions)
       assert.include(text, "Actions\n  units:read (Unit)")
-      assert.include(text, "    allow when any of:\n      caller.isSuperAdmin")
-      assert.include(text, "    forbid when caller.isImpersonating")
+      assert.include(text, "    allow when any of:\n      attributes.isSuperAdmin")
+      assert.include(text, "    forbid when attributes.isImpersonating")
       assert.include(text, "Aliases\n  swaps:respond  -> swaps:read, swaps:accept")
 
       const markdown = PermissionMap.format(Permissions, { format: "markdown" })
       assert.include(markdown, "## Actions\n\n```")
-      assert.include(markdown, "units:read (Unit)\n  allow when any of:\n    caller.isSuperAdmin")
-      assert.include(markdown, "  forbid when caller.isImpersonating")
+      assert.include(markdown, "units:read (Unit)\n  allow when any of:\n    attributes.isSuperAdmin")
+      assert.include(markdown, "  forbid when attributes.isImpersonating")
       assert.include(markdown, "## Aliases")
       assert.include(markdown, "| `swaps:respond` | `swaps:read`, `swaps:accept` |")
     })

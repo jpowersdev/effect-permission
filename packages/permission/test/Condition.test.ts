@@ -349,7 +349,7 @@ describe("Condition", () => {
       assert.strictEqual(Condition.format(Condition.never), "never")
       assert.strictEqual(Condition.format(Condition.isNull(resource.hospitalId)), "resource.hospitalId is missing")
       assert.strictEqual(Condition.format(Condition.isNotNull(resource.hospitalId)), "resource.hospitalId is set")
-      assert.strictEqual(Condition.format(Condition.not(principal.admin)), "not caller.admin")
+      assert.strictEqual(Condition.format(Condition.not(principal.admin)), "not principal.admin")
 
       const complex = Condition.and(
         Condition.eq(resource.ownerId, principal.id),
@@ -363,17 +363,17 @@ describe("Condition", () => {
       )
       assert.strictEqual(
         Condition.format(complex, { resource: "doc" }),
-        `doc.ownerId is caller.id and doc.hospitalId is one of "h1", "h2" and (caller.admin or caller.id has "org:member" on doc.id)`
+        `doc.ownerId is principal.id and doc.hospitalId is one of "h1", "h2" and (principal.admin or principal.id has "org:member" on doc.id)`
       )
       assert.strictEqual(
         Condition.format(complex, { style: "tree", resource: "doc" }),
         [
           "all of:",
-          "  doc.ownerId is caller.id",
+          "  doc.ownerId is principal.id",
           `  doc.hospitalId is one of "h1", "h2"`,
           "  any of:",
-          "    caller.admin",
-          `    caller.id has "org:member" on doc.id`
+          "    principal.admin",
+          `    principal.id has "org:member" on doc.id`
         ].join("\n")
       )
       assert.strictEqual(

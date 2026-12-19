@@ -656,24 +656,24 @@ Endpoints
 
 Actions
   documents:read (Document)
-    allow when document.orgId is caller.orgId
+    allow when document.orgId is attributes.orgId
 
   documents:edit (Document)
     allow when all of:
-      document.orgId is caller.orgId
+      document.orgId is attributes.orgId
       document.archived is false
       any of:
-        caller.isAdmin
+        attributes.isAdmin
         document.ownerId is subject.id
 
   documents:delete (Document)
     allow when all of:
-      document.orgId is caller.orgId
-      caller.isAdmin
-    forbid when caller.isImpersonating
+      document.orgId is attributes.orgId
+      attributes.isAdmin
+    forbid when attributes.isImpersonating
 
   ops:diagnostics
-    allow when caller.isAdmin
+    allow when attributes.isAdmin
 
 Aliases
   documents:readonly  -> documents:read

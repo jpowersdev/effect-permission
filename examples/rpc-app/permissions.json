@@ -6,7 +6,7 @@
     {
       "name": "projects:read",
       "resource": "Project",
-      "allow": "project.orgId is caller.activeOrgId and (caller.isOrgAdmin or subject.id has \"workspace:member\" on project.workspaceId)",
+      "allow": "project.orgId is attributes.activeOrgId and (attributes.isOrgAdmin or subject.id has \"workspace:member\" on project.workspaceId)",
       "forbid": null,
       "relations": [
         "workspace:member"
@@ -15,14 +15,14 @@
     {
       "name": "projects:create",
       "resource": "Project",
-      "allow": "project.orgId is caller.activeOrgId and (caller.isOrgAdmin or project.workspaceId is in caller.managedWorkspaceIds)",
-      "forbid": "caller.impersonation is set"
+      "allow": "project.orgId is attributes.activeOrgId and (attributes.isOrgAdmin or project.workspaceId is in attributes.managedWorkspaceIds)",
+      "forbid": "attributes.impersonation is set"
     },
     {
       "name": "projects:update",
       "resource": "Project",
-      "allow": "project.orgId is caller.activeOrgId and (caller.isOrgAdmin or subject.id has \"workspace:member\" on project.workspaceId) and project.archived is false and (caller.isOrgAdmin or project.workspaceId is in caller.managedWorkspaceIds)",
-      "forbid": "caller.impersonation is set",
+      "allow": "project.orgId is attributes.activeOrgId and (attributes.isOrgAdmin or subject.id has \"workspace:member\" on project.workspaceId) and project.archived is false and (attributes.isOrgAdmin or project.workspaceId is in attributes.managedWorkspaceIds)",
+      "forbid": "attributes.impersonation is set",
       "relations": [
         "workspace:member"
       ]
@@ -30,7 +30,7 @@
     {
       "name": "releases:read",
       "resource": "ReleaseRequest",
-      "allow": "releaseRequest.orgId is caller.activeOrgId and (caller.isOrgAdmin or subject.id has \"workspace:member\" on releaseRequest.workspaceId or releaseRequest.authorId is subject.id)",
+      "allow": "releaseRequest.orgId is attributes.activeOrgId and (attributes.isOrgAdmin or subject.id has \"workspace:member\" on releaseRequest.workspaceId or releaseRequest.authorId is subject.id)",
       "forbid": null,
       "relations": [
         "workspace:member"
@@ -39,8 +39,8 @@
     {
       "name": "releases:create",
       "resource": "ReleaseRequest",
-      "allow": "releaseRequest.orgId is caller.activeOrgId and (caller.isOrgAdmin or subject.id has \"workspace:member\" on releaseRequest.workspaceId)",
-      "forbid": "caller.impersonation is set",
+      "allow": "releaseRequest.orgId is attributes.activeOrgId and (attributes.isOrgAdmin or subject.id has \"workspace:member\" on releaseRequest.workspaceId)",
+      "forbid": "attributes.impersonation is set",
       "relations": [
         "workspace:member"
       ]
@@ -48,8 +48,8 @@
     {
       "name": "releases:approve",
       "resource": "ReleaseRequest",
-      "allow": "releaseRequest.orgId is caller.activeOrgId and (caller.isOrgAdmin or subject.id has \"workspace:member\" on releaseRequest.workspaceId or releaseRequest.authorId is subject.id) and releaseRequest.status is \"pending_review\" and releaseRequest.authorId is not subject.id and caller.canApproveReleases and (caller.isOrgAdmin or releaseRequest.workspaceId is in caller.managedWorkspaceIds)",
-      "forbid": "caller.impersonation is set",
+      "allow": "releaseRequest.orgId is attributes.activeOrgId and (attributes.isOrgAdmin or subject.id has \"workspace:member\" on releaseRequest.workspaceId or releaseRequest.authorId is subject.id) and releaseRequest.status is \"pending_review\" and releaseRequest.authorId is not subject.id and attributes.canApproveReleases and (attributes.isOrgAdmin or releaseRequest.workspaceId is in attributes.managedWorkspaceIds)",
+      "forbid": "attributes.impersonation is set",
       "relations": [
         "workspace:member"
       ]

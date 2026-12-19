@@ -823,7 +823,7 @@ const quoteString = (value: string): string => {
 }
 
 interface FormatContext {
-  readonly principal: string
+  readonly principal: string | undefined
   readonly resource: string
 }
 
@@ -831,13 +831,11 @@ const formatRef = (source: Source, path: ReadonlyArray<string>, ctx: FormatConte
   if (source === "resource") {
     return path.length === 0 ? ctx.resource : `${ctx.resource}.${Arr.join(path, ".")}`
   }
-  if (path[0] === "attributes" && path.length > 1) {
-    return `${ctx.principal}.${Arr.join(path.slice(1), ".")}`
+  if ((path[0] === "attributes" || path[0] === "subject") && path.length > 1) {
+    return ctx.principal === undefined ? Arr.join(path, ".") : `${ctx.principal}.${Arr.join(path, ".")}`
   }
-  if (path[0] === "subject" && path.length > 1) {
-    return `subject.${Arr.join(path.slice(1), ".")}`
-  }
-  return path.length === 0 ? ctx.principal : `${ctx.principal}.${Arr.join(path, ".")}`
+  const root = ctx.principal ?? "principal"
+  return path.length === 0 ? root : `${root}.${Arr.join(path, ".")}`
 }
 
 const formatOperand = (operand: Operand<unknown>, ctx: FormatContext): string => {
@@ -966,9 +964,9 @@ const formatTree = (self: Condition<any>, ctx: FormatContext, depth: number): st
  *
  * **Details**
  *
- * Principal attribute paths drop the `.attributes.` segment (e.g.
- * `caller.isAdmin`), while `subject.*` stays explicit. Pass `resource` or
- * `principal` to customize the root names.
+ * Principal references print `attributes.*` and `subject.*` directly (or
+ * `principal.*` when referencing a flat principal outside `Permission.*`). Pass
+ * `resource` or `principal` to customize the root prefixes.
  *
  * **Example** (Formatting a condition)
  *
@@ -984,7 +982,7 @@ const formatTree = (self: Condition<any>, ctx: FormatContext, depth: number): st
  *   Condition.or(principal.isAdmin, Condition.eq(resource.orgId, principal.orgId)),
  *   { resource: "project" }
  * )
- * // "caller.isAdmin or project.orgId is caller.orgId"
+ * // "principal.isAdmin or project.orgId is principal.orgId"
  * ```
  *
  * @stability experimental
@@ -1001,7 +999,7 @@ export const format = (
   }
 ): string => {
   const ctx: FormatContext = {
-    principal: options?.principal ?? "caller",
+    principal: options?.principal,
     resource: options?.resource ?? "resource"
   }
   return options?.style === "tree"

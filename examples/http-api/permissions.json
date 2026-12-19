@@ -6,49 +6,49 @@
     {
       "name": "connections:read",
       "resource": "Connection",
-      "allow": "connection.tenantId is caller.tenantId and (caller.isSuperAdmin or caller.role is one of \"viewer\", \"operator\", \"tenant_admin\")",
+      "allow": "connection.tenantId is attributes.tenantId and (attributes.isSuperAdmin or attributes.role is one of \"viewer\", \"operator\", \"tenant_admin\")",
       "forbid": null
     },
     {
       "name": "connections:create",
       "resource": "Connection",
-      "allow": "connection.tenantId is caller.tenantId and (caller.isSuperAdmin or caller.role is \"tenant_admin\")",
+      "allow": "connection.tenantId is attributes.tenantId and (attributes.isSuperAdmin or attributes.role is \"tenant_admin\")",
       "forbid": null
     },
     {
       "name": "connections:update",
       "resource": "Connection",
-      "allow": "connection.tenantId is caller.tenantId and (caller.isSuperAdmin or caller.role is one of \"viewer\", \"operator\", \"tenant_admin\") and (caller.isSuperAdmin or caller.role is \"tenant_admin\")",
+      "allow": "connection.tenantId is attributes.tenantId and (attributes.isSuperAdmin or attributes.role is one of \"viewer\", \"operator\", \"tenant_admin\") and (attributes.isSuperAdmin or attributes.role is \"tenant_admin\")",
       "forbid": null
     },
     {
       "name": "sync-jobs:read",
       "resource": "SyncJob",
-      "allow": "syncJob.tenantId is caller.tenantId and (caller.isSuperAdmin or caller.role is one of \"viewer\", \"operator\", \"tenant_admin\")",
+      "allow": "syncJob.tenantId is attributes.tenantId and (attributes.isSuperAdmin or attributes.role is one of \"viewer\", \"operator\", \"tenant_admin\")",
       "forbid": null
     },
     {
       "name": "sync-jobs:trigger",
       "resource": "SyncJob",
-      "allow": "syncJob.tenantId is caller.tenantId and (caller.isSuperAdmin or caller.role is \"tenant_admin\" or (caller.role is \"operator\" and syncJob.mode is \"incremental\"))",
+      "allow": "syncJob.tenantId is attributes.tenantId and (attributes.isSuperAdmin or attributes.role is \"tenant_admin\" or (attributes.role is \"operator\" and syncJob.mode is \"incremental\"))",
       "forbid": null
     },
     {
       "name": "webhooks:read",
       "resource": "WebhookEvent",
-      "allow": "webhookEvent.tenantId is caller.tenantId and (caller.isSuperAdmin or caller.role is one of \"operator\", \"tenant_admin\")",
+      "allow": "webhookEvent.tenantId is attributes.tenantId and (attributes.isSuperAdmin or attributes.role is one of \"operator\", \"tenant_admin\")",
       "forbid": null
     },
     {
       "name": "webhooks:ingest",
       "resource": "WebhookEvent",
-      "allow": "webhookEvent.tenantId is caller.tenantId and subject.kind is \"service\" and caller.role is \"webhook_ingestor\" and webhookEvent.provider is in caller.allowedProviders",
+      "allow": "webhookEvent.tenantId is attributes.tenantId and subject.kind is \"service\" and attributes.role is \"webhook_ingestor\" and webhookEvent.provider is in attributes.allowedProviders",
       "forbid": null
     },
     {
       "name": "ops:admin",
       "resource": null,
-      "allow": "caller.isSuperAdmin",
+      "allow": "attributes.isSuperAdmin",
       "forbid": null
     }
   ],
