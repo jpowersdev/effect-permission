@@ -201,12 +201,12 @@ const removeDocument = (doc: Document) =>
     <div class="ep-card">
       <div class="ep-card-header">
         <div class="ep-card-title">Maps &amp; debugging</div>
-        <div class="ep-card-sub">PermissionMap &middot; explain &middot; logDenials</div>
+        <div class="ep-card-sub">PermissionMap</div>
       </div>
-      <p class="ep-card-desc">Snapshot <code>permissions.json</code> in CI, inspect denials with <code>explain</code>, and log traces on the server without wire leaks.</p>
+      <p class="ep-card-desc">Snapshot <code>permissions.json</code> in CI, trace denials with <code>Policy.explain</code>, and log server-side via <code>Authorizer.logDenials</code>.</p>
       <div class="ep-card-links">
         <a href="/effect-permission/api/permissionmap/">PermissionMap</a>
-        <a href="/effect-permission/api/authorizer/#logdenials">logDenials</a>
+        <a href="/effect-permission/api/authorizer/#logdenials">Authorizer.logDenials</a>
         <a class="ep-card-guide" href="/effect-permission/guides/maps-and-debugging/">
           <span>Guide</span>
           <svg class="ep-btn-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
