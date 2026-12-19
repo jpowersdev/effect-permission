@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "extends": "./tsconfig.base.json",
+  "references": [
+    { "path": "tsconfig.packages.json" }
+  ],
+  "include": [
+    "oxlint.config.ts",
+    "vitest.config.ts",
+    "examples/**/*.ts",
+    "packages/*/test/**/*.ts",
+    "packages/*/typetest/**/*.ts"
+  ],
+  "exclude": [
+    "**/node_modules/**",
+    "**/dist/**"
+  ],
+  "compilerOptions": {
+    "rootDir": ".",
+    "noEmit": true,
+    "types": ["node"],
+    "paths": {
+      "@jpowersdev/effect-permission": ["./packages/permission/src/index.ts"],
+      "@jpowersdev/effect-permission/*": ["./packages/permission/src/*.ts"],
+      "@jpowersdev/effect-permission-sql": ["./packages/sql/src/index.ts"],
+      "@jpowersdev/effect-permission-sql/*": ["./packages/sql/src/*.ts"]
+    }
+  }
+}

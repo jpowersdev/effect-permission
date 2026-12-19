@@ -1,0 +1,63 @@
+{
+  "name": "@jpowersdev/effect-permission-sql",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "author": "Jonathan Powers <jon@powers.dev>",
+  "description": "SQL query compiler and relation store for @jpowersdev/effect-permission",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jpowersdev/effect-permission.git",
+    "directory": "packages/sql"
+  },
+  "sideEffects": [],
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    "./package.json": "./package.json",
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts",
+    "./index": null
+  },
+  "files": [
+    "src/**/*.ts",
+    "dist/**/*.js",
+    "dist/**/*.js.map",
+    "dist/**/*.d.ts",
+    "dist/**/*.d.ts.map"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      "./package.json": "./package.json",
+      ".": "./dist/index.js",
+      "./*": "./dist/*.js",
+      "./index": null
+    }
+  },
+  "scripts": {
+    "build": "tsrs -b tsconfig.json && pnpm babel",
+    "babel": "babel dist --plugins annotate-pure-calls --out-dir dist --source-maps",
+    "check": "tsrs -b tsconfig.json"
+  },
+  "effect-library-kit": {
+    "jsdocs": {
+      "publicImports": [
+        "@jpowersdev/effect-permission-sql",
+        "@jpowersdev/effect-permission",
+        "effect"
+      ]
+    }
+  },
+  "peerDependencies": {
+    "@jpowersdev/effect-permission": "workspace:^",
+    "effect": "^4.1.2"
+  },
+  "devDependencies": {
+    "@effect/sql-sqlite-node": "4.2.1",
+    "@jpowersdev/effect-permission": "workspace:^",
+    "effect": "4.2.1"
+  }
+}

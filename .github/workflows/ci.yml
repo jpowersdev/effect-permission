@@ -51,9 +51,12 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
       - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm circular
       - run: pnpm test
       - run: pnpm test-types
       - run: pnpm build
+      - run: pnpm jsdocs --check
       - run: pnpm example
       - run: pnpm check:pack
 

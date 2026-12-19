@@ -1,61 +1,104 @@
-// Synced from jpowersdev/effect-permission-examples by scripts/sync.mjs; edit it there.
 /**
- * The smallest complete use of the permission modules: one rule, checked on
- * one document and then used as the WHERE clause of a list query. Run it with
- * `node examples/getting-started.ts` after `npm run build`.
+ * The smallest complete use of `@jpowersdev/effect-permission` in a single
+ * file: define a principal, declare rules once, and enforce them with
+ * `require`, `guard`, `filter`, and `can`.
+ *
+ * Run it with `pnpm example` (or `node examples/getting-started.ts`).
  */
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
-import { SqliteClient } from "@effect/sql-sqlite-node"
-import { Context, Effect, Layer, Schema } from "effect"
-import { Condition, Permission, PermissionSql, Principal } from "@jpowersdev/effect-permission"
-import { SqlClient } from "effect/sql"
+import { Condition, Permission, Principal } from "@jpowersdev/effect-permission"
+import { Array as Arr, Context, Effect, Schema } from "effect"
 
-// The caller, as the rules see it. The attributes are the application's own.
+// 1. The caller, as rules see them. Attributes belong to the application.
 class CurrentPrincipal extends Context.Service<
   CurrentPrincipal,
   Principal.Principal<{ readonly isAdmin: boolean }>
->()("app/CurrentPrincipal") {}
+>()("examples/getting-started/CurrentPrincipal") {}
 
-class Document extends Schema.Class<Document>("Document")({
+// 2. The resource protected by rules.
+class Document extends Schema.Class<Document, { readonly brand: unique symbol }>("Document")({
   id: Schema.String,
   ownerId: Schema.String,
-  title: Schema.String
+  title: Schema.String,
+  archived: Schema.Boolean
 }) {}
 
-// One rule: admins read every document, and everyone else reads their own
-const DocumentRules = Permission.rules(CurrentPrincipal, Document)
-  .action("documents:read", {
-    filter: ({ principal, resource: document }) =>
-      Condition.or(principal.attributes.isAdmin, Condition.eq(document.ownerId, principal.subject.id))
-  })
+// 3. Rules written once as data over principal and resource references.
+const DocumentRules = Permission.resource(
+  CurrentPrincipal,
+  "documents",
+  Document,
+  ({ principal, resource: document }) => {
+    const read = Condition.or(
+      principal.attributes.isAdmin,
+      Condition.eq(document.ownerId, principal.subject.id)
+    )
+    return {
+      read,
+      edit: Condition.and(read, Condition.eq(document.archived, false))
+    }
+  }
+)
 
-const Permissions = Permission.make(CurrentPrincipal, { rules: [DocumentRules] })
+const Permissions = Permission.make(CurrentPrincipal, {
+  rules: [DocumentRules]
+})
 
-// Where documents live, so the rule can become SQL
-class PermissionsSql extends PermissionSql.Service<PermissionsSql>()("app/PermissionsSql", {
-  permissions: Permissions,
-  tables: [PermissionSql.table(Document, "documents", { ownerId: "owner_id" })]
-}) {}
+const documents = [
+  Document.make({ id: "doc-1", ownerId: "user-1", title: "Q4 Roadmap", archived: false }),
+  Document.make({ id: "doc-2", ownerId: "user-2", title: "Hiring Plan", archived: false }),
+  Document.make({ id: "doc-3", ownerId: "user-1", title: "2025 Retro", archived: true })
+]
+
+const renameDocument = (document: Document, title: string) =>
+  Effect.succeed(
+    Document.make({
+      id: document.id,
+      ownerId: document.ownerId,
+      title,
+      archived: document.archived
+    })
+  ).pipe(
+    Permissions.guard("documents:edit", document)
+  )
+
+const alice = Principal.make({
+  subject: "user-1",
+  attributes: { isAdmin: false }
+})
 
 const program = Effect.gen(function*() {
-  const sql = yield* SqlClient.SqlClient
-  yield* sql`CREATE TABLE documents (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, title TEXT NOT NULL)`
-  yield* sql`INSERT INTO documents VALUES ('d-1', 'u-1', 'Shift schedule'), ('d-2', 'u-2', 'Budget')`
+  // Check a single record: fails with PermissionDenied if not allowed
+  const authorized = yield* Permissions.require("documents:read", documents[0])
+  yield* Effect.log(`alice may read: ${authorized.title}`)
 
-  // On one document: fails with PermissionDenied unless the rule holds
-  const schedule = new Document({ id: "d-1", ownerId: "u-1", title: "Shift schedule" })
-  yield* Permissions.require("documents:read", schedule)
-  yield* Effect.log(`u-1 may read ${schedule.title}`)
+  // Filter a list in memory using the same rule
+  const visible = yield* Permissions.filter("documents:read", documents)
+  yield* Effect.log(`alice sees: ${Arr.join(Arr.map(visible, (document) => document.title), ", ")}`)
 
-  // On a list: the same rule, with u-1's values filled in, is the WHERE clause
-  const permissionsSql = yield* PermissionsSql
-  const visible = yield* permissionsSql.filter("documents:read")
-  const rows = yield* sql<{ readonly title: string }>`SELECT title FROM documents WHERE ${visible}`
-  yield* Effect.log(`u-1 sees ${rows.map((row) => row.title).join(", ")}`)
+  // Guard an Effect function with Permissions.guard
+  const renamed = yield* renameDocument(documents[0], "Q4 Roadmap (Final)")
+  yield* Effect.log(`alice renamed to: ${renamed.title}`)
+
+  // Archived document is denied for editing
+  const archivedEdit = yield* Effect.flip(renameDocument(documents[2], "Edited"))
+  yield* Effect.log(
+    `editing archived doc failed with: ${archivedEdit._tag} (${
+      archivedEdit._tag === "PermissionDenied" ? archivedEdit.reason : ""
+    })`
+  )
+
+  // Guests fail with Unauthenticated (401)
+  const guestRead = yield* Effect.flip(
+    Permissions.require("documents:read", documents[0]).pipe(
+      Effect.provideService(CurrentPrincipal, Principal.guest)
+    )
+  )
+  yield* Effect.log(`guest read failed with: ${guestRead._tag}`)
 }).pipe(
-  Effect.provideService(CurrentPrincipal, Principal.make({ subject: "u-1", attributes: { isAdmin: false } })),
-  Effect.provide(Permissions.layer.pipe(Layer.provideMerge(PermissionsSql.layer))),
-  Effect.provide(SqliteClient.layer({ filename: ":memory:" }))
+  Effect.provideService(CurrentPrincipal, alice),
+  // oxlint-disable-next-line effecttsgo/strict-effect-provide -- application entry point
+  Effect.provide(Permissions.layer)
 )
 
 NodeRuntime.runMain(program)

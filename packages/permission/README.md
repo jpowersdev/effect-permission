@@ -1,0 +1,736 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/jpowersdev/effect-permission/main/assets/logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/jpowersdev/effect-permission/main/assets/logo.svg" />
+    <img src="https://raw.githubusercontent.com/jpowersdev/effect-permission/main/assets/logo.svg" alt="effect-permission logo" width="128" height="128" />
+  </picture>
+</p>
+
+<h1 align="center">@jpowersdev/effect-permission</h1>
+
+<p align="center">
+  Authorization for <a href="https://effect.website">Effect</a>. Rules you can compose, enforce, and audit.
+</p>
+
+Declare rules once over a standard `Principal`, enforce them with `HttpApi` and `Rpc` middleware, pipeable `Effect` guards, and typed record checks, and export them as a human-readable permission map or `permissions.json`.
+
+> [!NOTE]
+> This is an unofficial, experimental package. Expect breaking changes between `0.x` versions.
+
+## Install
+
+```sh
+npm install @jpowersdev/effect-permission
+```
+
+Requires `effect` `4.1.2` or later.
+
+Each module can be imported from `@jpowersdev/effect-permission` or directly from its subpath (for example, `@jpowersdev/effect-permission/Principal`).
+
+## Modules at a glance
+
+| Module                                                              | Purpose                                                                                                                                                                |
+| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`Principal`](#principal)                                           | The caller — authenticated user/service, guest, or system — with app-defined attributes, lazy lookups, and credential limits                                           |
+| [`Condition`](#condition)                                           | Inspectable expressions rules are written in (comparisons, combinators, relations, and custom effectful checks)                                                        |
+| [`Permission`](#permission)                                         | Resource, scoped, and capability rules plus the typed `Permissions` object (`guard`, `require`, `authenticated`, `can`, `decide`, `canAny`, `filter`, `plan`, `limit`) |
+| [`Authorizer`](#authorizer)                                         | The decision service, relation stores, tracing spans, and test/custom engine layers                                                                                    |
+| [`PermissionError`](#permissionerror)                               | `Unauthenticated` (401), `PermissionDenied` (403), and `PermissionUnavailable` (503) schema errors                                                                     |
+| [`PermissionMap`](#printing-an-apps-permission-map-permissionsjson) | `Schema`-validated permission map introspection (`describe`, `format`) as text, Markdown, or `permissions.json`                                                        |
+| [`PermissionMiddleware`](#permissionmiddleware)                     | `HttpApi` and `Rpc` authorization middleware with startup coverage validation                                                                                          |
+
+---
+
+## `Principal`
+
+A principal is who is making the request: an `Authenticated` user or service, a `Guest`, or the `System`.
+
+Define a `Context.Service` for your application's principal with your own attribute shape (and optional branded subject id):
+
+```ts
+import { Principal } from "@jpowersdev/effect-permission"
+import { Context, Effect, Schema } from "effect"
+
+class Member extends Schema.Class<Member>("app/Member")({
+  orgId: Schema.String,
+  role: Schema.Literals(["owner", "member"]),
+  isAdmin: Schema.Boolean
+}) {}
+
+class CurrentPrincipal extends Context.Service<
+  CurrentPrincipal,
+  Principal.Principal<Member>
+>()("app/CurrentPrincipal") {}
+```
+
+Create principals in your authentication middleware or background jobs:
+
+```ts
+// Authenticated user (a string subject defaults to { kind: "user", id })
+const alice = Principal.make({
+  subject: "user_1",
+  attributes: Member.make({ orgId: "org_1", role: "member", isAdmin: false })
+})
+
+// Authenticated service
+const syncWorker = Principal.make({
+  subject: { kind: "service", id: "svc_sync" },
+  attributes: Member.make({ orgId: "org_1", role: "owner", isAdmin: true })
+})
+
+// Anonymous caller (denied every protected action with 401 Unauthenticated)
+const guest = Principal.guest
+
+// Internal job acting on the application's own authority (bypasses all rules,
+// limits, `Permission.scoped` checks, and `forbid` rules)
+const nightlyJob = Principal.system("nightly-cleanup")
+```
+
+### Lazy attributes
+
+Expensive lookups can be wrapped with `Principal.lazy`. The effect runs only if a rule or handler actually reaches that attribute, then caches the result for the life of the principal (so build a fresh principal per request):
+
+```ts
+declare const loadTeamIds: (userId: string) => Effect.Effect<ReadonlyArray<string>>
+
+const principal = Principal.make({
+  subject: "user_1",
+  attributes: {
+    orgId: "org_1",
+    isAdmin: false,
+    teamIds: Principal.lazy(loadTeamIds("user_1"))
+  }
+})
+
+// Handlers can read a lazy attribute directly with `yield*`
+const program = Effect.gen(function*() {
+  const teams = yield* principal.attributes.teamIds
+  return teams
+})
+```
+
+In a rule like `Condition.or(principal.attributes.isAdmin, Condition.oneOf(resource.teamId, principal.attributes.teamIds))`, admins short-circuit before `teamIds` is ever loaded. If a lazy load fails, it is logged and fails the check with `PermissionUnavailable` (503).
+
+### Credential limits
+
+Use `Principal.withLimit` (or the compile-time typed `Permissions.limit`) to narrow a credential like a read-only API key or single-purpose token:
+
+```ts
+import { pipe } from "effect"
+
+// Limits intersect: adding another limit can only narrow access further
+const readOnly = pipe(alice, Principal.withLimit(["documents:read"]))
+```
+
+Type guards `Principal.isAuthenticated`, `Principal.isGuest`, and `Principal.isSystem` narrow a `Principal` when handlers need to inspect it. If your app supports impersonation, model it directly in your `Principal` attributes (for example `isImpersonating: boolean` or `impersonation?: { readonly accountId: AccountId }`) so you keep your own ID types and can attach audit metadata like reason or ticket IDs.
+
+---
+
+## `Condition`
+
+Rules are written with inspectable `Condition` expressions rather than opaque predicates. Inside `Permission.resource` and `Permission.actions`, `principal` and `resource` are typed `Refs` whose properties record field paths instead of reading values immediately.
+
+Conditions follow SQL three-valued logic so in-memory checks and query compilers agree: comparing `null` or `undefined` produces unknown, `not(unknown)` is unknown, and unknown never passes (including `forbid` rules, which fail closed when unknown). Comparisons reject mismatched branded IDs at compile time while still accepting plain literals.
+
+### Comparisons and combinators
+
+```ts
+import { Condition } from "@jpowersdev/effect-permission"
+
+// Built-in operators:
+//   eq, notEq, lt, lte, gt, gte, oneOf, isNull, isNotNull
+//   and, or, not, always, never
+// Boolean Refs can be passed directly without wrapping in `eq(..., true)`.
+const canEdit = ({ principal, resource }: {
+  readonly principal: Condition.Refs<{ readonly id: string; readonly isAdmin: boolean; readonly orgId: string }>
+  readonly resource: Condition.Refs<{
+    readonly ownerId: string
+    readonly orgId: string
+    readonly status: "draft" | "published" | "archived"
+    readonly deletedAt: Date | null
+  }>
+}) =>
+  Condition.and(
+    Condition.eq(resource.orgId, principal.orgId),
+    Condition.isNull(resource.deletedAt),
+    Condition.or(
+      principal.isAdmin,
+      Condition.and(
+        Condition.eq(resource.ownerId, principal.id),
+        Condition.oneOf(resource.status, ["draft", "published"])
+      )
+    )
+  )
+```
+
+### Relations
+
+Declare named subject-to-object relationships with `Condition.relation` and check them in rules with `Condition.related`:
+
+```ts
+const WorkspaceMember = Condition.relation<string, string>("workspace:member")
+
+// Inside a rule:
+// Condition.related(WorkspaceMember, principal.subject.id, resource.workspaceId)
+```
+
+Relations decouple rule definitions from where membership facts live — provide the facts in memory for tests or via a custom `Authorizer.Relations` store in production. Using `Condition.related` adds `Authorizer.Relations` to the condition's required services (`R`), so `Permissions.layer` requires a relation store at compile time whenever any rule uses a relation.
+
+### Custom effectful conditions
+
+When a rule needs an Effect service or logic that cannot be expressed as data, use the contextually typed `custom` helper passed into `Permission.resource`, `Permission.scoped`, and `Permission.actions` callbacks (or `Condition.custom` directly):
+
+```ts
+class FeatureFlags extends Context.Service<
+  FeatureFlags,
+  { readonly isEnabled: (flag: string, orgId: string) => Effect.Effect<boolean> }
+>()("app/FeatureFlags") {}
+
+// Inside Permission.resource(CurrentPrincipal, "documents", Document, ({ custom }) => ({ ... }))
+const betaEnabled = custom(
+  "beta-enabled",
+  ({ principal }) =>
+    Effect.gen(function*() {
+      const flags = yield* FeatureFlags
+      return yield* flags.isEnabled("beta", principal.attributes.orgId)
+    })
+)
+```
+
+Services required by custom conditions and `Condition.related` propagate automatically to `Permissions.layer`. If a custom condition fails, it becomes a `CustomConditionError` (which `Authorizer` logs and turns into `PermissionUnavailable`).
+
+### Evaluating, simplifying, and inspecting directly
+
+`Condition.evaluate` and `Condition.simplify` are dual functions (usable data-first or in `pipe`):
+
+```ts
+const { principal, resource } = Condition.refs<{ readonly orgId: string }, { readonly orgId: string }>()
+const sameOrg = Condition.eq(resource.orgId, principal.orgId)
+
+// Evaluate against real values (runs cheap checks first, then relations, then custom)
+const allowed = yield * sameOrg.pipe(
+  Condition.evaluate({
+    principal: { orgId: "org_1" },
+    resource: { orgId: "org_1" }
+  })
+)
+
+// Partially evaluate once the principal is known, leaving a condition over resource fields only
+const residual = yield * sameOrg.pipe(Condition.simplify({ orgId: "org_1" }))
+```
+
+External query compilers can traverse a simplified `Condition` AST using `Condition.isRef`, `Condition.refPath`, `Condition.isAlways`, `Condition.isNever`, and `Condition.hasCustom`. Use `Condition.format` to print a condition as a readable expression, and `Condition.explain` + `Condition.formatExplanation` to trace which clauses held, failed, were unknown, or were skipped by short-circuiting.
+
+---
+
+## `Permission`
+
+`Permission.resource` declares namespaced actions for a resource schema (`"documents:read"`, `"documents:edit"`), `Permission.scoped` builds a reusable `resource` helper with a shared base scope (such as tenant isolation), and `Permission.actions` declares namespaced resource-less capability grants (`"ops:diagnostics"`). `Permission.make` combines rule sets into the application's typed `Permissions` object. Action keys are arbitrary strings — nothing is special-cased.
+
+### Declaring rules
+
+```ts
+import { Condition, Permission, Principal } from "@jpowersdev/effect-permission"
+import { Context, Effect, Schema } from "effect"
+
+class Document extends Schema.Class<Document, { readonly brand: unique symbol }>("Document")({
+  id: Schema.String,
+  orgId: Schema.String,
+  ownerId: Schema.String,
+  archived: Schema.Boolean
+}) {}
+
+class CurrentPrincipal extends Context.Service<
+  CurrentPrincipal,
+  Principal.Principal<{ readonly orgId: string; readonly isAdmin: boolean; readonly isImpersonating: boolean }>
+>()("app/CurrentPrincipal") {}
+
+// Resource-bound rules: keys become "documents:read", "documents:edit", "documents:delete"
+const DocumentRules = Permission.resource(
+  CurrentPrincipal,
+  "documents",
+  Document,
+  ({ principal, resource: doc }) => {
+    const read = Condition.eq(doc.orgId, principal.attributes.orgId)
+    const isOwner = Condition.eq(doc.ownerId, principal.subject.id)
+
+    return {
+      read,
+      edit: Condition.and(
+        read,
+        Condition.eq(doc.archived, false),
+        Condition.or(principal.attributes.isAdmin, isOwner)
+      ),
+      // Use `{ check, forbid }` when an action also has an override denial rule
+      delete: {
+        check: Condition.and(read, principal.attributes.isAdmin),
+        forbid: principal.attributes.isImpersonating
+      }
+    }
+  }
+)
+
+// Resource-less capability rules (no schema required): key becomes "ops:diagnostics"
+const OpsRules = Permission.actions(CurrentPrincipal, "ops", ({ principal }) => ({
+  diagnostics: principal.attributes.isAdmin
+}))
+
+const Permissions = Permission.make(CurrentPrincipal, {
+  rules: [DocumentRules, OpsRules],
+  aliases: {
+    "documents:readonly": ["documents:read"]
+  }
+})
+```
+
+### Enforcing rules in functions and handlers
+
+`Permissions` gives you compile-time checked methods for every enforcement pattern:
+
+```ts
+// 1. Pipeable Effect guard — runs the effect only when allowed
+const renameDocument = (doc: Document, title: string) =>
+  Effect.log(`Renaming ${doc.id} to ${title}`).pipe(
+    Permissions.guard("documents:edit", doc)
+  )
+
+// Works for resource-less capabilities too
+const runDiagnostics = Effect.succeed({ status: "ok" as const }).pipe(
+  Permissions.guard("ops:diagnostics")
+)
+
+// 2. Explicit check returning a type-branded `Authorized<Action, Resource>`
+const deleteFromRepo = (doc: Permission.Authorized<"documents:delete", Document>) => Effect.log(`Deleting ${doc.id}`)
+
+const deleteDocument = Effect.fn("deleteDocument")(function*(doc: Document) {
+  const authorized = yield* Permissions.require("documents:delete", doc)
+  yield* deleteFromRepo(authorized)
+})
+
+// Data-last `require` pipes cleanly after a fetch
+const getAuthorizedDocument = (id: string) =>
+  fetchDocument(id).pipe(Effect.flatMap(Permissions.require("documents:read")))
+
+// Resolve the signed-in principal in a handler (rejects guests & system with Unauthenticated)
+const caller = yield * Permissions.authenticated("documents:read")
+
+// 3. Boolean / decision / explanation checks (never fail on deny)
+const mayEdit = yield * Permissions.can("documents:edit", doc)
+const decision = yield * Permissions.decide("documents:delete", doc) // Allow | Deny (with reason)
+const explanation = yield * Permissions.explain("documents:delete", doc) // per-clause trace
+console.log(Authorizer.formatExplanation(explanation))
+// Conservative for resource rules: returns true unless the rule is provably never satisfiable
+const showAdminNav = yield * Permissions.canAny("ops:diagnostics")
+
+// 4. Filter an in-memory collection using the same rule (sequential by default; pass { concurrency } to fan out)
+const visibleDocs = yield * Permissions.filter("documents:read", allDocs)
+
+// 5. Inspect the simplified Condition AST for custom query compilers
+const readFilter = yield * Permissions.plan("documents:read")
+
+// 6. Narrow a principal's credential with compile-time checked action/alias names
+const scopedPrincipal = pipe(alice, Permissions.limit(["documents:readonly"]))
+```
+
+---
+
+## `Authorizer`
+
+`Authorizer` is the service that actually makes decisions (`check`, `plan`, and optional `explain`). Handlers call `Permissions.*` rather than `Authorizer` directly, which keeps the engine swappable via Effect layers.
+
+### Default in-process authorizer
+
+`Permissions.layer` (shorthand for `Authorizer.layer(Permissions)`) evaluates your rules in process and records tracing spans (`Authorizer.check`, `Authorizer.plan`, `Authorizer.explain`) with `permission.action`, `permission.decision`, and `permission.reason` attributes:
+
+```ts
+const AppLive = Permissions.layer
+```
+
+### Opt-in server-side denial logging and audit hooks
+
+To log per-clause denial traces on the server without leaking rule details over the wire (`PermissionDenied` stays strictly `{ action, reason }`), wrap your authorizer layer with `Authorizer.logDenials` or `Authorizer.tap`:
+
+```ts
+// Logs formatted denial trees at "Debug" (zero explanation overhead when Debug is disabled)
+const LoggedAuthorizer = Permissions.layer.pipe(Authorizer.logDenials())
+
+// Or log at another level, or forward structured explanations to a custom audit sink
+const AuditedAuthorizer = Permissions.layer.pipe(
+  Authorizer.tap((explanation) =>
+    explanation.decision._tag === "Deny"
+      ? Effect.logWarning(Authorizer.formatExplanation(explanation))
+      : Effect.void
+  )
+)
+```
+
+Both wrappers delegate `check` to `explain` once when active, so relations and custom conditions are never evaluated twice.
+
+### Relation stores
+
+If your rules use `Condition.related`, provide an `Authorizer.Relations` store. Use `Authorizer.layerRelationsMemory` for tests and small apps, or provide a custom `RelationStore` layer backed by your database or cache:
+
+```ts
+import { Authorizer } from "@jpowersdev/effect-permission"
+import { Effect, Layer } from "effect"
+
+// In-memory store for tests
+const TestRelations = Authorizer.layerRelationsMemory([
+  WorkspaceMember.of("user_1", "ws_1")
+])
+
+// Custom store backed by your own service
+const CustomRelations = Layer.succeed(Authorizer.Relations, {
+  has: (relation, subject, object) =>
+    Effect.succeed(relation.name === "workspace:member" && subject === "user_1" && object === "ws_1")
+})
+```
+
+Rules that do not use `Condition.related` do not require `Authorizer.Relations`. When any rule does use `Condition.related`, `Authorizer.Relations` is tracked in `Permissions.layer`'s service requirements (`R`) so forgetting to provide it is a compile-time error.
+
+### Test layers and custom engines
+
+```ts
+// Built-in test layers
+const DenyEverything = Authorizer.layerDenyAll
+const AllowEverything = Authorizer.layerUnsafeAllowAll // tests & prototypes only
+
+// Swap in a remote or custom authorization engine
+const RemoteAuthorizer = Layer.succeed(Authorizer.Authorizer, {
+  check: ({ action, principal }) =>
+    Effect.succeed(
+      principal._tag === "Authenticated"
+        ? Authorizer.allow(action)
+        : Authorizer.deny(action, "Unauthenticated")
+    ),
+  plan: ({ action }) => Effect.succeed(Authorizer.allow(action))
+})
+```
+
+---
+
+## `PermissionError`
+
+Permission failures are `Schema.TaggedError` classes with HTTP status codes and OpenAPI identifiers:
+
+| Error                                   | Status | Fields               | Meaning                                                                            |
+| --------------------------------------- | ------ | -------------------- | ---------------------------------------------------------------------------------- |
+| `PermissionError.Unauthenticated`       | `401`  | `{ action }`         | Caller is `Principal.guest`                                                        |
+| `PermissionError.PermissionDenied`      | `403`  | `{ action, reason }` | Caller is signed in, denied by `"NoPermission"`, `"Forbidden"`, or `"Limit"`       |
+| `PermissionError.PermissionUnavailable` | `503`  | `{}`                 | Decision could not be made (lazy load, relation store, or custom condition failed) |
+
+Two ready-to-use error exports are provided for middleware declarations:
+
+- `PermissionError.errors` — tuple `[Unauthenticated, PermissionDenied, PermissionUnavailable]` for `HttpApiMiddleware` so each error preserves its HTTP status (`401`, `403`, `503`).
+- `PermissionError.PermissionError` — `Schema.Union(...)` for `RpcMiddleware`, which accepts a single error schema.
+
+Handle permission failures cleanly with `Effect.catchTags`:
+
+```ts
+const handled = Permissions.require("documents:delete", doc).pipe(
+  Effect.catchTags({
+    Unauthenticated: () => Effect.succeed("redirect to sign-in"),
+    PermissionDenied: (err) => Effect.succeed(`denied (${err.reason}) for ${err.action}`),
+    PermissionUnavailable: () => Effect.succeed("authorization temporarily unavailable")
+  })
+)
+```
+
+---
+
+## `PermissionMiddleware`
+
+`PermissionMiddleware` gates `HttpApi` endpoints and `Rpc` procedures before handlers run, provides `Authorizer` to handlers so `Permissions.require` and `Permissions.guard` work inside them, and can validate at startup that every endpoint or RPC is explicitly annotated.
+
+For resource-bound actions, the middleware checks whether the principal could perform the action at all (via `Authorizer.plan`); handlers then perform the entity-specific check once a record is loaded. For resource-less capability actions, the middleware evaluates the rule completely.
+
+### HttpApi middleware
+
+```ts
+import { type Authorizer, Permission, PermissionError, PermissionMiddleware } from "@jpowersdev/effect-permission"
+import { Layer, Schema } from "effect"
+import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware } from "effect/http-api"
+
+// 1. Declare auth + authorization middleware
+class SessionMiddleware extends HttpApiMiddleware.Service<
+  SessionMiddleware,
+  { provides: CurrentPrincipal }
+>()("app/SessionMiddleware") {}
+
+class AuthorizeMiddleware extends HttpApiMiddleware.Service<
+  AuthorizeMiddleware,
+  {
+    requires: CurrentPrincipal
+    provides: Authorizer.Authorizer
+  }
+>()("app/AuthorizeMiddleware", {
+  // Pass the list so 401 / 403 / 503 status codes are preserved
+  error: PermissionError.errors
+}) {}
+
+// 2. Annotate endpoints or entire groups with `Permissions.Required` (or `Permission.Public`)
+const HealthGroup = HttpApiGroup.make("Health")
+  .add(
+    HttpApiEndpoint.get("check", "/health", { success: Schema.String })
+      .annotate(Permissions.Required, Permission.Public)
+  )
+  .middleware(AuthorizeMiddleware)
+  .middleware(SessionMiddleware)
+
+const DocumentsGroup = HttpApiGroup.make("Documents")
+  .add(
+    HttpApiEndpoint.get("get", "/documents/:id", {
+      params: { id: Schema.String },
+      success: Document
+    }).annotate(Permissions.Required, "documents:read")
+  )
+  .middleware(AuthorizeMiddleware)
+  .middleware(SessionMiddleware)
+
+// Group-level capability: every endpoint in OpsGroup inherits "ops:diagnostics"
+const OpsGroup = HttpApiGroup.make("Ops")
+  .add(
+    HttpApiEndpoint.get("diagnostics", "/ops/diagnostics", { success: Schema.String })
+  )
+  .annotate(Permissions.Required, "ops:diagnostics")
+  .middleware(AuthorizeMiddleware)
+  .middleware(SessionMiddleware)
+
+const Api = HttpApi.make("Api").add(HealthGroup).add(DocumentsGroup).add(OpsGroup)
+
+// 3. Implement the middleware and validate every endpoint at startup
+const AuthorizeLive = PermissionMiddleware.layerHttpApi(AuthorizeMiddleware, Permissions, {
+  api: Api // accepts a single HttpApi or an array of HttpApis
+}).pipe(Layer.provide(Permissions.layer))
+
+// You can also run validation directly in unit tests:
+const problems = PermissionMiddleware.validateHttpApi(AuthorizeMiddleware, Permissions, Api)
+```
+
+### Rpc middleware
+
+```ts
+import { type Authorizer, Permission, PermissionError, PermissionMiddleware } from "@jpowersdev/effect-permission"
+import { Layer, Schema } from "effect"
+import { Rpc, RpcGroup, RpcMiddleware } from "effect/rpc"
+
+class SessionRpcMiddleware extends RpcMiddleware.Service<
+  SessionRpcMiddleware,
+  { provides: CurrentPrincipal }
+>()("app/SessionRpcMiddleware") {}
+
+class AuthorizeRpcMiddleware extends RpcMiddleware.Service<
+  AuthorizeRpcMiddleware,
+  {
+    requires: CurrentPrincipal
+    provides: Authorizer.Authorizer
+  }
+>()("app/AuthorizeRpcMiddleware", {
+  // RPC middleware accepts a single error schema
+  error: PermissionError.PermissionError
+}) {}
+
+const DocumentRpcs = RpcGroup.make(
+  Rpc.make("Ping", { success: Schema.Literal("pong") })
+    .annotate(Permissions.Required, Permission.Public),
+  Rpc.make("GetDocument", {
+    payload: { id: Schema.String },
+    success: Document,
+    error: PermissionError.PermissionError
+  }).annotate(Permissions.Required, "documents:read")
+)
+  .middleware(AuthorizeRpcMiddleware)
+  .middleware(SessionRpcMiddleware)
+
+// Push a single group-level capability down to every RPC in the group
+const OpsRpcs = RpcGroup.make(
+  Rpc.make("Diagnostics", { success: Schema.String })
+)
+  .annotateRpcs(Permissions.Required, "ops:diagnostics")
+  .middleware(AuthorizeRpcMiddleware)
+  .middleware(SessionRpcMiddleware)
+
+const AuthorizeRpcLive = PermissionMiddleware.layerRpc(AuthorizeRpcMiddleware, Permissions, {
+  group: [DocumentRpcs, OpsRpcs] // accepts a single RpcGroup or an array of RpcGroups
+}).pipe(Layer.provide(Permissions.layer))
+
+// Or check coverage directly in tests:
+const rpcProblems = PermissionMiddleware.validateRpc(AuthorizeRpcMiddleware, Permissions, [DocumentRpcs, OpsRpcs])
+```
+
+> [!TIP]
+> On `effect` `4.1.2`, an RPC whose handler calls `Permissions.require` or `Permissions.guard` must also include `PermissionError.PermissionError` in its `error` schema. From `effect` `4.1.3` onward, handlers may fail with their middleware's errors automatically ([Effect-TS/effect#10418](https://github.com/Effect-TS/effect/pull/10418)).
+
+---
+
+## RBAC and tenant-scoped RBAC
+
+`Principal` leaves attribute shapes to your application so you can model global roles, multi-role sets, or multi-tenant memberships with the same primitives.
+
+### Global RBAC (single or multiple roles)
+
+For plain RBAC, put `role` or `roles` on your principal attributes and check them with `Condition.eq` or `Condition.oneOf`:
+
+```ts
+// Single role per caller
+type Role = "viewer" | "editor" | "admin"
+// Inside Permission.resource / Permission.actions:
+const read = Condition.oneOf(principal.attributes.role, ["viewer", "editor", "admin"])
+const edit = Condition.oneOf(principal.attributes.role, ["editor", "admin"])
+const remove = Condition.eq(principal.attributes.role, "admin")
+
+// Multiple roles per caller (`roles: ReadonlyArray<Role>` or `ReadonlySet<Role>`)
+const isAdmin = Condition.oneOf("admin", principal.attributes.roles)
+```
+
+For multi-tenant applications, three lightweight strategies fit cleanly on top of the core primitives:
+
+### 1. Active tenant per request (`Permission.scoped`)
+
+When each request targets a single tenant (from a header, subdomain, route param, or session) and auth middleware resolves the caller's role for that tenant, use `Permission.scoped` so no resource action can accidentally omit tenant isolation:
+
+```ts
+const TenantOwned = Schema.Struct({ tenantId: TenantId })
+
+const TenantPermission = Permission.scoped(
+  CurrentPrincipal,
+  TenantOwned,
+  ({ principal, resource }) => Condition.eq(resource.tenantId, principal.attributes.tenantId)
+)
+
+// Compile-time error if a schema lacks `tenantId: TenantId`.
+// Every action inherits the tenant check via `Condition.and`.
+const ConnectionRules = TenantPermission.resource("connections", Connection, ({ principal }) => ({
+  read: Condition.oneOf(principal.attributes.role, ["viewer", "operator", "tenant_admin"]),
+  update: Condition.eq(principal.attributes.role, "tenant_admin")
+}))
+```
+
+### 2. Different roles per tenant in one request (`Principal.lazy` + `Condition.oneOf`)
+
+When a single caller can hold different roles across multiple tenants or connections (for example, `admin` on connection A and `viewer` on connection B) and a request may touch records across them, bucket tenant IDs by role in a `Principal.lazy` attribute:
+
+```ts
+interface StaffMember {
+  readonly isSuperAdmin: boolean
+  readonly rolesByConnection: Principal.Lazy<{
+    readonly admin: ReadonlyArray<ConnectionId>
+    readonly viewer: ReadonlyArray<ConnectionId>
+  }>
+}
+
+const ConnectionRules = Permission.resource(
+  CurrentPrincipal,
+  "connections",
+  Connection,
+  ({ principal, resource: conn }) => ({
+    read: Condition.or(
+      principal.attributes.isSuperAdmin,
+      Condition.oneOf(conn.id, principal.attributes.rolesByConnection.viewer),
+      Condition.oneOf(conn.id, principal.attributes.rolesByConnection.admin)
+    ),
+    update: Condition.or(
+      principal.attributes.isSuperAdmin,
+      Condition.oneOf(conn.id, principal.attributes.rolesByConnection.admin)
+    )
+  })
+)
+```
+
+Because `Condition.simplify` folds `Condition.oneOf(conn.id, [])` to `Condition.never`, `PermissionMiddleware` automatically rejects a viewer-only caller (`admin: []`) at the endpoint boundary with `403` before the handler loads anything, while super-admins short-circuit before `rolesByConnection` is ever loaded.
+
+### 3. Large or dynamic tenant memberships (`Condition.relation`)
+
+If a user can belong to too many tenants to load into an array on `Principal`, declare per-role relations instead and answer lookups through `Authorizer.Relations`:
+
+```ts
+const ConnectionAdmin = Condition.relation<UserId, ConnectionId>("connection:admin")
+const ConnectionViewer = Condition.relation<UserId, ConnectionId>("connection:viewer")
+
+// Inside `Permission.resource`:
+// update: Condition.related(ConnectionAdmin, principal.subject.id, conn.id)
+```
+
+---
+
+## Printing an app's permission map (`permissions.json`)
+
+Because rules are inspectable data and endpoints/RPCs carry `Permissions.Required` annotations, `PermissionMap` can export or print your declared rules and middleware boundary annotations as natural-language **text**, **Markdown**, or a versioned, `Schema`-validated **JSON** (`permissions.json`) that gives agents and reviewers a single reference:
+
+```ts
+import { PermissionMap, PermissionMiddleware } from "@jpowersdev/effect-permission"
+import { Schema } from "effect"
+
+// 1. Print rules and aliases as natural-language trees, Markdown, or JSON
+console.log(PermissionMap.format(Permissions))
+console.log(PermissionMap.format(Permissions, { format: "markdown" }))
+console.log(PermissionMap.format(Permissions, { format: "json" }))
+
+// 2. Include HttpApi endpoints (with optional app metadata & middleware coverage)
+const httpMap = PermissionMiddleware.describeHttpApi(Permissions, Api, {
+  app: "my-api",
+  description: "Multi-tenant HTTP API.",
+  middleware: AuthorizeMiddleware
+})
+console.log(PermissionMap.format(httpMap, { format: "markdown" }))
+
+// 3. Include RPC groups
+const rpcMap = PermissionMiddleware.describeRpc(Permissions, [DocumentRpcs, OpsRpcs], {
+  app: "my-rpc",
+  middleware: AuthorizeRpcMiddleware
+})
+
+// 4. Keep a checked-in `permissions.json` zero-drift in Vitest / CI
+await expect(`${PermissionMap.format(httpMap, { format: "json" })}\n`).toMatchFileSnapshot("../permissions.json")
+
+// 5. Generate a JSON Schema for `permissions.json`
+const jsonSchema = Schema.toJsonSchemaDocument(PermissionMap.PermissionMap)
+```
+
+For the `Document` and `Ops` example above, `PermissionMap.format(httpMap)` prints:
+
+```text
+my-api
+Multi-tenant HTTP API.
+
+Endpoints
+  GET  /health           Health.check     -> Public
+  GET  /documents/:id    Documents.get    -> documents:read
+  GET  /ops/diagnostics  Ops.diagnostics  -> ops:diagnostics
+
+Actions
+  documents:read (Document)
+    allow when document.orgId is attributes.orgId
+
+  documents:edit (Document)
+    allow when all of:
+      document.orgId is attributes.orgId
+      document.archived is false
+      any of:
+        attributes.isAdmin
+        document.ownerId is subject.id
+
+  documents:delete (Document)
+    allow when all of:
+      document.orgId is attributes.orgId
+      attributes.isAdmin
+    forbid when attributes.isImpersonating
+
+  ops:diagnostics
+    allow when attributes.isAdmin
+
+Aliases
+  documents:readonly  -> documents:read
+```
+
+Because this is rendered directly from the same `Condition` AST and middleware annotations the `Authorizer` evaluates at runtime, generated docs (`PERMISSIONS.md`) and `permissions.json` snapshots stay in sync with declared rules and endpoint/RPC boundaries (handler-level `Permissions.require` calls and custom condition implementations still live in code).
+
+---
+
+## Examples
+
+Runnable examples (single-file quick start, multi-group `Rpc` app, and multi-group `HttpApi` service) live in [`examples/`](https://github.com/jpowersdev/effect-permission/tree/main/examples).
+
+## License
+
+MIT
