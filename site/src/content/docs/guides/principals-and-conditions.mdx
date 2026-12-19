@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-Most authorization bugs start with either fetching too much up front on every request or letting ad-hoc checks drift apart across handlers. `Principal` and `Condition` keep caller data lazy and rules declarative.
+`Principal` describes who is making the request with app-defined (and optionally lazy) attributes. `Condition` expresses rules as inspectable data trees rather than inline checks.
 
 ## Modeling the caller
 
@@ -57,6 +57,11 @@ interface AccountAttributes {
   readonly allowedProjectIds: Principal.Lazy<ReadonlyArray<string>>
 }
 
+class AccountPrincipal extends Context.Service<
+  AccountPrincipal,
+  Principal.Principal<AccountAttributes>
+>()("app/AccountPrincipal") {}
+
 const makePrincipal = (userId: string, isSuperAdmin: boolean) =>
   Principal.make({
     subject: userId,
@@ -67,7 +72,7 @@ const makePrincipal = (userId: string, isSuperAdmin: boolean) =>
   })
 
 const ProjectRules = Permission.resource(
-  CurrentPrincipal,
+  AccountPrincipal,
   "projects",
   Project,
   ({ principal, resource: project }) => ({
@@ -79,7 +84,7 @@ const ProjectRules = Permission.resource(
 )
 ```
 
-Because `Condition.or` short-circuits, super-admins never trigger `projectStore.listForUser`. When a lazy attribute is loaded, its result is memoized per principal for the rest of the request. If the lookup fails, the check fails with `PermissionUnavailable` (503) rather than silently allowing or denying.
+Because `Condition.or` short-circuits, super-admins never execute the lookup. When a lazy attribute is loaded, its result is memoized per principal for the rest of the request. If the lookup fails, the check fails with `PermissionUnavailable` (503) rather than silently allowing or denying.
 
 ## Narrowing API keys and scoped tokens with `limit`
 
@@ -102,17 +107,29 @@ A caller blocked by a limit fails with `PermissionDenied` (`reason: "Limit"`), e
 
 ## Writing conditions and `forbid` overrides
 
-`Condition` supports `eq`, `notEq`, `lt`, `lte`, `gt`, `gte`, `oneOf`, `isNull`, `isNotNull`, `and`, `or`, `not`, `always`, and `never`. Boolean field refs can be passed directly without wrapping in `eq(..., true)`.
+`Condition` provides comparison constructors (`eq`, `notEq`, `lt`, `lte`, `gt`, `gte`, `oneOf`, `isNull`, `isNotNull`), constants (`always`, `never`), and logical combinators:
+
+- `Condition.and` and `Condition.or` are binary dual combinators, usable inline (`Condition.and(a, b)`) or chained via `.pipe(Condition.and(b))`.
+- `Condition.all` and `Condition.any` accept any iterable of conditions (arrays, `Set`s, or generators).
+- `Condition.not` negates a condition or boolean `Ref`; conditions can also be piped into it (`cond.pipe(Condition.not)`).
+
+`a.pipe(Condition.and(b), Condition.and(c))` flattens direct same-tag children into the same tree as `Condition.all([a, b, c])`. Boolean field refs can be passed directly without wrapping in `eq(..., true)`.
 
 Use `{ check, forbid }` when a condition must override every allow path (such as blocking destructive actions while support is impersonating a customer, or on locked records):
 
 ```ts
-delete: {
-  check: Condition.and(
-    Condition.eq(doc.orgId, principal.attributes.orgId),
-    principal.attributes.isAdmin
-  ),
-  forbid: Condition.or(doc.locked, principal.attributes.isImpersonating)
+const sameOrg = Condition.eq(doc.orgId, principal.attributes.orgId)
+
+const rules = {
+  edit: Condition.all([
+    sameOrg,
+    Condition.eq(doc.archived, false),
+    Condition.or(principal.attributes.isAdmin, Condition.eq(doc.ownerId, principal.subject.id))
+  ]),
+  delete: {
+    check: sameOrg.pipe(Condition.and(principal.attributes.isAdmin)),
+    forbid: Condition.or(doc.locked, principal.attributes.isImpersonating)
+  }
 }
 ```
 

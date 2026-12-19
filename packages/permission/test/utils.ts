@@ -31,14 +31,14 @@ export class CurrentPrincipal extends Context.Service<
 export const UnitMembership = Condition.relation<string, string>("unit:member")
 
 export const UnitRules = Permission.resource(CurrentPrincipal, "units", Unit, ({ principal, resource: unit }) => {
-  const read = Condition.or(
+  const read = Condition.any([
     principal.attributes.isSuperAdmin,
     Condition.eq(unit.hospitalId, principal.attributes.homeHospitalId),
     Condition.related(UnitMembership, principal.subject.id, unit.id)
-  )
+  ])
   return {
     read,
-    update: Condition.and(read, principal.attributes.managesUnits)
+    update: read.pipe(Condition.and(principal.attributes.managesUnits))
   }
 })
 
@@ -47,25 +47,25 @@ export const SwapRules = Permission.resource(
   "swaps",
   SwapRequest,
   ({ principal, resource: swap }) => ({
-    read: Condition.or(
+    read: Condition.any([
       Condition.eq(swap.requesterId, principal.subject.id),
       Condition.eq(swap.recipientId, principal.subject.id),
       Condition.and(
         principal.attributes.managesSwaps,
         Condition.related(UnitMembership, principal.subject.id, swap.unitId)
       )
-    ),
+    ]),
     accept: Condition.and(
       Condition.eq(swap.recipientId, principal.subject.id),
       Condition.eq(swap.status, "pending")
     ),
     approve: {
-      check: Condition.and(
+      check: Condition.all([
         Condition.eq(swap.status, "accepted"),
         Condition.notEq(swap.requesterId, principal.subject.id),
         principal.attributes.managesSwaps,
         Condition.related(UnitMembership, principal.subject.id, swap.unitId)
-      ),
+      ]),
       // Support staff can look while impersonating, but not approve
       forbid: principal.attributes.isImpersonating
     }

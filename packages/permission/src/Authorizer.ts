@@ -290,9 +290,8 @@ export type RelationStore = Condition.RelationStore
  *
  * **Details**
  *
- * Provide one with {@link layerRelationsMemory} or a backend store such as
- * `@jpowersdev/effect-permission-sql`. Rules that do not use
- * `Condition.related` do not require this service.
+ * Provide one with {@link layerRelationsMemory} or your own database-backed
+ * store. Rules that do not use `Condition.related` do not require this service.
  *
  * @stability experimental
  * @category services
@@ -306,9 +305,8 @@ export type Relations = Condition.Relations
  *
  * **Details**
  *
- * Provide one with {@link layerRelationsMemory} or a backend store such as
- * `@jpowersdev/effect-permission-sql`. Rules that do not use
- * `Condition.related` do not require this service.
+ * Provide one with {@link layerRelationsMemory} or your own database-backed
+ * store. Rules that do not use `Condition.related` do not require this service.
  *
  * @stability experimental
  * @category services

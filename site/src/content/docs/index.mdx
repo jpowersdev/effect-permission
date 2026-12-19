@@ -48,7 +48,7 @@ editUrl: false
 
 <section class="home-block">
   <div class="home-block-header">
-    <h2>Declare once, enforce everywhere</h2>
+    <h2>Define and enforce a policy</h2>
     <p>Rules are typed data, not scattered conditionals. The same definition drives runtime checks, endpoint middleware, printed permission maps, and denial traces.</p>
   </div>
 
@@ -73,7 +73,7 @@ const DocumentRules = Permission.resource(
     return {
       read: sameOrg,
       delete: {
-        check: Condition.and(sameOrg, isAdmin),
+        check: sameOrg.pipe(Condition.and(isAdmin)),
         forbid: doc.locked
       }
     }
@@ -95,7 +95,7 @@ const removeDocument = (doc: Document) =>
     <div class="ep-code-window not-content">
       <div class="ep-code-bar">
         <span class="ep-code-bar-label">PermissionMap.format</span>
-        <span class="ep-code-bar-tag">Rendered from AST</span>
+        <span class="ep-code-bar-tag">Annotated HttpApi + Policy</span>
       </div>
       <div class="ep-map-body">
         <div class="ep-map-section">
@@ -228,7 +228,7 @@ const removeDocument = (doc: Document) =>
     <span class="home-pillar-body">Preflight middleware at the route boundary, record-level <code>require</code> in handlers, and startup coverage validation.</span>
   </a>
   <a class="home-pillar" href="/effect-permission/guides/maps-and-debugging/">
-    <span class="home-pillar-title">Auditable by construction</span>
-    <span class="home-pillar-body">Snapshot <code>permissions.json</code> in CI and trace any denial down to the exact clause that failed or short-circuited.</span>
+    <span class="home-pillar-title">Permission maps and denial traces</span>
+    <span class="home-pillar-body">Snapshot <code>permissions.json</code> in CI and inspect per-clause traces for rule checks.</span>
   </a>
 </section>

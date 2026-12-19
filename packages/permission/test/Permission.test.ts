@@ -562,11 +562,11 @@ describe("Permission", () => {
           "connections",
           Connection,
           ({ principal, resource: conn }) => ({
-            read: Condition.or(
+            read: Condition.any([
               principal.attributes.isSuperAdmin,
               Condition.oneOf(conn.id, principal.attributes.rolesByConnection.viewer),
               Condition.oneOf(conn.id, principal.attributes.rolesByConnection.admin)
-            ),
+            ]),
             update: Condition.or(
               principal.attributes.isSuperAdmin,
               Condition.oneOf(conn.id, principal.attributes.rolesByConnection.admin)

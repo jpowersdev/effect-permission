@@ -28,11 +28,11 @@ const UnitMembership = Condition.relation<string, string>("unit:member")
 const Policy = Permission.policy(CurrentPrincipal, {
   rules: [
     Permission.resource(CurrentPrincipal, "units", Unit, ({ principal, resource: unit }) => ({
-      read: Condition.or(
+      read: Condition.any([
         principal.attributes.isSuperAdmin,
         Condition.eq(unit.hospitalId, principal.attributes.homeHospitalId),
         Condition.related(UnitMembership, principal.subject.id, unit.id)
-      )
+      ])
     }))
   ]
 })

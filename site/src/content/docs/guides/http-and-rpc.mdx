@@ -5,10 +5,24 @@ sidebar:
   order: 3
 ---
 
-`PermissionMiddleware` splits authorization cleanly across two boundaries:
+`PermissionMiddleware` splits authorization into two steps:
 
-1. **At the route or RPC boundary**, the middleware runs `Authorizer.plan` before the handler executes. Guests fail immediately with `401`, disallowed capabilities or provably unsatisfiable rules fail with `403`, and the `Authorizer` service is provided into the handler.
+1. **At the route or RPC boundary**, for protected routes (anything not annotated `Permission.Public`), the middleware runs `Authorizer.plan` before the handler executes. Guests fail immediately with `401`, disallowed capabilities or provably unsatisfiable rules fail with `403`, and the `Authorizer` service is provided into the handler. `Permission.Public` routes bypass `Authorizer.plan` and allow guests.
 2. **Inside the handler**, once a record is fetched from your database, `Policy.require` checks the record-specific rule and returns a branded `Authorized<Action, T>` value.
+
+The examples below assume `Policy` includes both `DocumentRules` and a resource-less `OpsRules` capability (`ops:diagnostics`):
+
+```ts
+import { Condition, Permission } from "@jpowersdev/effect-permission"
+
+const OpsRules = Permission.actions(CurrentPrincipal, "ops", ({ principal }) => ({
+  diagnostics: Condition.oneOf("admin", principal.attributes.roles)
+}))
+
+const Policy = Permission.policy(CurrentPrincipal, {
+  rules: [DocumentRules, OpsRules]
+})
+```
 
 ## Guarding an `HttpApi`
 
@@ -140,9 +154,11 @@ const AuthorizeRpcLive = PermissionMiddleware.layerRpc(AuthorizeRpcMiddleware, P
 }).pipe(Layer.provide(Policy.layer))
 ```
 
+On `effect` `4.1.2`, an RPC whose handler calls `Policy.require` or `Policy.guard` must also declare `error: PermissionError.PermissionError` (as on `GetDocument` above). From `effect` `4.1.3` onward, handlers inherit their middleware errors automatically.
+
 ## Checking route coverage in unit tests
 
-You can also assert zero coverage gaps directly in your test suite so adding an unannotated endpoint fails CI immediately:
+Assert coverage in a test so an unannotated endpoint fails CI:
 
 ```ts
 const httpProblems = PermissionMiddleware.validateHttpApi(AuthorizeMiddleware, Policy, Api)

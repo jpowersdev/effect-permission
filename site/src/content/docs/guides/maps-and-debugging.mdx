@@ -5,7 +5,7 @@ sidebar:
   order: 4
 ---
 
-When rules live as data instead of inline `if` statements, you get two things for free: a single generated map of everything your app enforces, and per-clause explanations whenever a request is denied.
+Because rules are inspectable data rather than inline `if` statements, the same definitions generate a complete permission map and clause-by-clause denial explanations.
 
 ## Exporting a permission map (`permissions.json`)
 
@@ -30,7 +30,7 @@ console.log(PermissionMap.format(httpMap, { format: "json" }))
 const jsonSchema = Schema.toJsonSchemaDocument(PermissionMap.PermissionMap)
 ```
 
-Keep a checked-in `permissions.json` snapshot in sync with a one-line Vitest test so policy changes show up cleanly in code review and coding agents have one file to read:
+Snapshot `permissions.json` in Vitest so policy changes appear in code review:
 
 ```ts
 it("matches checked-in permissions.json", async () => {
@@ -39,7 +39,7 @@ it("matches checked-in permissions.json", async () => {
 })
 ```
 
-`PermissionMap.format(httpMap)` prints the routes, actions, and aliases from the same AST that runs in production:
+For the `DocumentRules`/`OpsRules` policy and `HttpApi` routes from the previous guides, `PermissionMap.format(httpMap)` prints:
 
 ```text
 my-api
@@ -55,11 +55,19 @@ Actions
   documents:read (Document)
     allow when document.orgId is attributes.orgId
 
+  documents:edit (Document)
+    allow when all of:
+      document.orgId is attributes.orgId
+      document.archived is false
+      any of:
+        "admin" is in attributes.roles
+        document.ownerId is subject.id
+
   documents:delete (Document)
     allow when all of:
       document.orgId is attributes.orgId
       "admin" is in attributes.roles
-    forbid when document.locked
+    forbid when document.archived
 
   ops:diagnostics
     allow when "admin" is in attributes.roles
@@ -80,23 +88,23 @@ const trace = Effect.gen(function*() {
 })
 ```
 
-Output:
+Output for a non-admin caller in the same org on an unarchived document:
 
 ```text
 DENY documents:delete (NoPermission)
   forbid:
-    [false] document.locked
+    [false] document.archived
   check:
     [false] all of:
       [true] document.orgId is attributes.orgId
       [false] "admin" is in attributes.roles
 ```
 
-`explanation` is plain JSON (`{ decision, source, forbid?, check? }`) containing only field paths and rule literals, never raw principal secrets or resource values. Short-circuited clauses are marked `"skipped"` without loading lazy attributes or calling custom checks.
+Check traces are plain JSON (`{ decision, source, forbid?, check? }`) containing field paths, rule literals, and clause outcomes rather than raw record values. Short-circuited clauses are marked `"skipped"` without loading lazy attributes or calling custom checks.
 
 ## Server-side denial logging without wire leaks
 
-`PermissionDenied` only sends `{ action, reason }` over HTTP and RPC, so clients never see internal rule structure. To get the full clause trace in your server logs automatically, wrap your authorizer layer with `Authorizer.logDenials`:
+`PermissionDenied` exposes the action and denial reason (`{ _tag, action, reason }`) without the rule tree, so clients never see internal rule structure. To log the full clause trace on the server automatically, wrap your authorizer layer with `Authorizer.logDenials`:
 
 ```ts
 import { Authorizer } from "@jpowersdev/effect-permission"
@@ -127,4 +135,4 @@ const AuditedAuthorizer = Policy.layer.pipe(
 )
 ```
 
-Services required inside the callback (`AuditLog` above) propagate into the wrapped layer's requirements automatically, and direct `Policy.explain` calls do not re-trigger `tap`.
+Services required inside the callback (`AuditLog` above) propagate into the wrapped layer's requirements, and direct `Policy.explain` calls do not re-trigger `tap`. `tap` receives both `check` and `plan` calls along with the raw request; allowed plans can contain resolved principal values in their residual condition, and plan denials have no clause tree, so redact request data and residual conditions before forwarding audit events.
