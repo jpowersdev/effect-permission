@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="24 26 112 112" fill="none" role="img" aria-label="effect-permission logo">
+  <defs>
+    <linearGradient id="ep-top" x1="-38" y1="-38" x2="38" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#E4E4E7" />
+    </linearGradient>
+    <linearGradient id="ep-mid" x1="-38" y1="-38" x2="38" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399" />
+      <stop offset="55%" stop-color="#10B981" />
+      <stop offset="100%" stop-color="#059669" />
+    </linearGradient>
+    <linearGradient id="ep-bore" x1="-14" y1="-18" x2="14" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399" />
+      <stop offset="100%" stop-color="#059669" />
+    </linearGradient>
+
+    <path id="ep-keyhole" d="M0 -18 A11.5 11.5 0 1 1 -6.0 3.2 L-9.0 19.5 C-9.4 21.7 -7.8 23.6 -5.5 23.6 L5.5 23.6 C7.8 23.6 9.4 21.7 9.0 19.5 L6.0 3.2 A11.5 11.5 0 0 1 0 -18 Z" />
+    <clipPath id="ep-keyhole-clip">
+      <use href="#ep-keyhole" />
+    </clipPath>
+
+    <!-- Transparent knockout masks so gaps work on any background -->
+    <mask id="ep-mask-bot" maskUnits="userSpaceOnUse" x="24" y="26" width="112" height="112">
+      <rect x="24" y="26" width="112" height="112" fill="#FFFFFF" />
+      <g transform="translate(80,82) scale(1,0.56) rotate(45)">
+        <rect x="-41.5" y="-41.5" width="83" height="83" rx="17" fill="#000000" />
+      </g>
+    </mask>
+    <mask id="ep-mask-mid" maskUnits="userSpaceOnUse" x="24" y="26" width="112" height="112">
+      <rect x="24" y="26" width="112" height="112" fill="#FFFFFF" />
+      <g transform="translate(80,60) scale(1,0.56) rotate(45)">
+        <rect x="-41.5" y="-41.5" width="83" height="83" rx="17" fill="#000000" />
+      </g>
+    </mask>
+  </defs>
+
+  <!-- Bottom layer -->
+  <g mask="url(#ep-mask-bot)">
+    <g transform="translate(80,104) scale(1,0.56) rotate(45)">
+      <rect x="-38" y="-38" width="76" height="76" rx="14" fill="#3F3F46" />
+    </g>
+  </g>
+
+  <!-- Middle emerald layer -->
+  <g mask="url(#ep-mask-mid)">
+    <g transform="translate(80,82) scale(1,0.56) rotate(45)">
+      <rect x="-38" y="-38" width="76" height="76" rx="14" fill="url(#ep-mid)" />
+    </g>
+  </g>
+
+  <!-- Top layer with recessed parallel keyhole -->
+  <g transform="translate(80,60) scale(1,0.56) rotate(45)">
+    <rect x="-38" y="-38" width="76" height="76" rx="14" fill="url(#ep-top)" />
+    <g clip-path="url(#ep-keyhole-clip)">
+      <rect x="-26" y="-26" width="52" height="56" fill="#064E3B" />
+      <use href="#ep-keyhole" transform="translate(4.8, 4.8)" fill="url(#ep-bore)" />
+    </g>
+  </g>
+</svg>

@@ -1,4 +1,12 @@
-# @jpowersdev/effect-permission
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/jpowersdev/effect-permission/main/assets/logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/jpowersdev/effect-permission/main/assets/logo.svg" />
+    <img src="https://raw.githubusercontent.com/jpowersdev/effect-permission/main/assets/logo.svg" alt="effect-permission logo" width="128" height="128" />
+  </picture>
+</p>
+
+<h1 align="center">@jpowersdev/effect-permission</h1>
 
 Authorization rules for [Effect](https://effect.website), declared once over a standard `Principal`, enforced with `HttpApi` / `Rpc` middleware, pipeable `Effect` guards, and typed record checks, and printable as a human-readable permission map or `permissions.json`.
 
