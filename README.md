@@ -346,6 +346,26 @@ const scopedPrincipal = pipe(alice, Permissions.limit(["documents:readonly"]))
 const AppLive = Permissions.layer
 ```
 
+### Opt-in server-side denial logging and audit hooks
+
+To log per-clause denial traces on the server without leaking rule details over the wire (`PermissionDenied` stays strictly `{ action, reason }`), wrap your authorizer layer with `Authorizer.logDenials` or `Authorizer.tap`:
+
+```ts
+// Logs formatted denial trees at "Debug" (zero explanation overhead when Debug is disabled)
+const LoggedAuthorizer = Permissions.layer.pipe(Authorizer.logDenials())
+
+// Or log at another level, or forward structured explanations to a custom audit sink
+const AuditedAuthorizer = Permissions.layer.pipe(
+  Authorizer.tap((explanation) =>
+    explanation.decision._tag === "Deny"
+      ? Effect.logWarning(Authorizer.formatExplanation(explanation))
+      : Effect.void
+  )
+)
+```
+
+Both wrappers delegate `check` to `explain` once when active, so relations and custom conditions are never evaluated twice.
+
 ### Relation stores
 
 If your rules use `Condition.related`, provide an `Authorizer.Relations` store. Use `Authorizer.layerRelationsMemory` for tests and small apps, or provide a custom `RelationStore` layer backed by your database or cache:

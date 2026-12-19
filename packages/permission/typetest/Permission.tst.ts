@@ -1,4 +1,4 @@
-import { type Authorizer, Condition, Permission, type PermissionError, Principal } from "@jpowersdev/effect-permission"
+import { Authorizer, Condition, Permission, type PermissionError, Principal } from "@jpowersdev/effect-permission"
 import { Context, Effect, type Layer, Schema } from "effect"
 import { describe, expect, it } from "tstyche"
 
@@ -377,5 +377,24 @@ describe("Permissions", () => {
     >()
     // @ts-expect-error Argument of type 'string' is not assignable to parameter of type 'HasNoResource<"ops:diagnostics">'
     Permissions.plan("ops:diagnostics")
+  })
+
+  it("types Authorizer.logDenials and Authorizer.tap layer combinators", () => {
+    class AuditSink extends Context.Service<
+      AuditSink,
+      { readonly record: (entry: Authorizer.Explanation) => Effect.Effect<void> }
+    >()("@jpowersdev/effect-permission/typetest/Permission.tst/AuditSink") {}
+
+    expect(Permissions.layer.pipe(Authorizer.logDenials())).type.toBe<Layer.Layer<Authorizer.Authorizer>>()
+    expect(Permissions.layer.pipe(Authorizer.logDenials({ level: "Warn" }))).type.toBe<
+      Layer.Layer<Authorizer.Authorizer>
+    >()
+    expect(Authorizer.logDenials(Permissions.layer)).type.toBe<Layer.Layer<Authorizer.Authorizer>>()
+    expect(Authorizer.logDenials(Permissions.layer, { level: "Warn" })).type.toBe<Layer.Layer<Authorizer.Authorizer>>()
+    expect(
+      Permissions.layer.pipe(
+        Authorizer.tap((explanation) => Effect.flatMap(AuditSink, (sink) => sink.record(explanation)))
+      )
+    ).type.toBe<Layer.Layer<Authorizer.Authorizer, never, AuditSink>>()
   })
 })

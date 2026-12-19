@@ -7,7 +7,7 @@ import {
   PermissionMap,
   Principal
 } from "@jpowersdev/effect-permission"
-import { Context, Effect, Layer, pipe, Schema } from "effect"
+import { Context, Effect, Layer, Logger, pipe, References, Schema } from "effect"
 import {
   admin,
   CurrentPrincipal,
@@ -799,6 +799,129 @@ describe("Permission", () => {
         assert.strictEqual(fallback.source, "authorizer")
         assert.deepStrictEqual(fallback.decision, Authorizer.deny("units:read", "NoPermission"))
         assert.include(Authorizer.formatExplanation(fallback), "no rule breakdown available")
+      }))
+
+    it.effect("logs denial explanations via Authorizer.logDenials without changing wire errors or double-evaluating", () =>
+      Effect.gen(function*() {
+        let customRuns = 0
+        const CustomRules = Permission.resource(CurrentPrincipal, "units", Unit, ({ custom }) => ({
+          check: custom("expensive", () =>
+            Effect.sync(() => {
+              customRuns++
+              return false
+            })),
+          read: Condition.always
+        }))
+        const CustomPermissions = Permission.make(CurrentPrincipal, { rules: [CustomRules] })
+
+        const logs: Array<{
+          readonly level: string
+          readonly text: string
+          readonly annotations: Record<string, unknown>
+        }> = []
+        const captureLogger = Logger.make((options) => {
+          logs.push({
+            level: options.logLevel,
+            text: Array.isArray(options.message) ? String(options.message[0]) : String(options.message),
+            annotations: options.fiber.getRef(References.CurrentLogAnnotations)
+          })
+        })
+
+        const LoggedLayer = Layer.merge(
+          CustomPermissions.layer.pipe(Authorizer.logDenials()),
+          Logger.layer([captureLogger])
+        )
+        const runWithLevel =
+          (level: "Debug" | "Info") => <A, E>(effect: Effect.Effect<A, E, CurrentPrincipal | Authorizer.Authorizer>) =>
+            effect.pipe(
+              Effect.provideService(CurrentPrincipal, nurse),
+              Effect.provide(LoggedLayer),
+              Effect.provideService(References.MinimumLogLevel, level)
+            )
+
+        // When Debug is enabled: logs formatted denial with annotations, runs custom check once, wire error unchanged
+        const error = yield* Effect.flip(CustomPermissions.require("units:check", units[0])).pipe(
+          runWithLevel("Debug")
+        )
+        assert.strictEqual(error._tag, "PermissionDenied")
+        assert.strictEqual(customRuns, 1)
+        assert.strictEqual(logs.length, 1)
+        assert.strictEqual(logs[0].level, "Debug")
+        assert.include(logs[0].text, "DENY units:check (NoPermission)")
+        assert.include(logs[0].text, `[false] custom check "expensive"`)
+        assert.deepStrictEqual(logs[0].annotations, {
+          "permission.action": "units:check",
+          "permission.reason": "NoPermission",
+          "permission.source": "check"
+        })
+
+        // Allowed checks do not log
+        yield* CustomPermissions.require("units:read", units[0]).pipe(runWithLevel("Debug"))
+        assert.strictEqual(logs.length, 1)
+
+        // When MinimumLogLevel disables Debug: fast path runs, nothing is logged, custom check runs once
+        yield* Effect.flip(CustomPermissions.require("units:check", units[0])).pipe(runWithLevel("Info"))
+        assert.strictEqual(customRuns, 2)
+        assert.strictEqual(logs.length, 1)
+
+        // Custom level + plan denial (e.g. guest hitting preflight plan)
+        const WarnLayer = Layer.merge(
+          CustomPermissions.layer.pipe(Authorizer.logDenials({ level: "Warn" })),
+          Logger.layer([captureLogger])
+        )
+        const canAny = yield* CustomPermissions.canAny("units:read").pipe(
+          Effect.provideService(CurrentPrincipal, Principal.guest),
+          Effect.provide(WarnLayer),
+          Effect.provideService(References.MinimumLogLevel, "Info")
+        )
+        assert.isFalse(canAny)
+        assert.strictEqual(logs.length, 2)
+        assert.strictEqual(logs[1].level, "Warn")
+        assert.include(logs[1].text, "DENY units:read (Unauthenticated)")
+        assert.include(logs[1].text, "caller is a guest")
+        assert.strictEqual(logs[1].annotations["permission.source"], "guest")
+      }))
+
+    it.effect("forwards explanations to Authorizer.tap with Effect service access and skips direct explain calls", () =>
+      Effect.gen(function*() {
+        class AuditSink extends Context.Service<
+          AuditSink,
+          { readonly record: (entry: Authorizer.Explanation) => Effect.Effect<void> }
+        >()("@jpowersdev/effect-permission/test/Permission.test/AuditSink") {}
+
+        const recorded: Array<Authorizer.Explanation> = []
+        const sinkLayer = Layer.succeed(AuditSink, {
+          record: (entry) =>
+            Effect.sync(() => {
+              recorded.push(entry)
+            })
+        })
+
+        const TappedLayer = TestLayer.pipe(
+          Authorizer.tap((explanation) => Effect.flatMap(AuditSink, (sink) => sink.record(explanation))),
+          Layer.provide(sinkLayer)
+        )
+        const run =
+          (principal: Principal.Principal<Member>) =>
+          <A, E>(effect: Effect.Effect<A, E, CurrentPrincipal | Authorizer.Authorizer>) =>
+            effect.pipe(Effect.provideService(CurrentPrincipal, principal), Effect.provide(TappedLayer))
+
+        // Check invokes tap once with full explanation
+        const decision = yield* Permissions.decide("swaps:approve", swap({ status: "accepted" })).pipe(run(nurse))
+        assert.strictEqual(decision._tag, "Deny")
+        assert.strictEqual(recorded.length, 1)
+        assert.strictEqual(recorded[0].source, "check")
+        assert.strictEqual(recorded[0].check?.outcome, "false")
+
+        // Plan invokes tap once
+        const canUpdate = yield* Permissions.canAny("units:update").pipe(run(nurse))
+        assert.isFalse(canUpdate)
+        assert.strictEqual(recorded.length, 2)
+        assert.strictEqual(recorded[1].source, "plan")
+
+        // Direct Permissions.explain does not re-trigger tap
+        yield* Permissions.explain("swaps:approve", swap({ status: "accepted" })).pipe(run(nurse))
+        assert.strictEqual(recorded.length, 2)
       }))
   })
 })

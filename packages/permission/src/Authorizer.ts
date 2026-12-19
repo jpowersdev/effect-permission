@@ -16,7 +16,9 @@
 import * as Arr from "effect/Array"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
+import { dual } from "effect/Function"
 import * as Layer from "effect/Layer"
+import * as LogLevel from "effect/LogLevel"
 import type * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import * as Condition from "./Condition.ts"
@@ -144,6 +146,8 @@ export interface Request {
  * - `"forbid"`: the action's `forbid` rule matched or evaluated to `"unknown"`
  *   (fail-closed).
  * - `"check"`: the action's `check` rule decided the outcome.
+ * - `"plan"`: decided during a preflight `plan` check (before loading a
+ *   resource).
  * - `"authorizer"`: produced by an authorizer that does not expose a
  *   clause-level `explain` method.
  *
@@ -158,6 +162,7 @@ export type ExplanationSource =
   | "limit"
   | "forbid"
   | "check"
+  | "plan"
   | "authorizer"
 
 /**
@@ -214,6 +219,13 @@ export const formatExplanation = (self: Explanation): string => {
         break
       case "limit":
         lines.push("  action is excluded by principal limits")
+        break
+      case "plan":
+        lines.push(
+          self.decision._tag === "Allow"
+            ? "  allowed during preflight plan (no resource loaded)"
+            : "  denied during preflight plan (no resource loaded)"
+        )
         break
       case "authorizer":
         lines.push("  decided by authorizer (no rule breakdown available)")
@@ -589,3 +601,169 @@ export const layerUnsafeAllowAll: Layer.Layer<Authorizer> = Layer.succeed(Author
   check: (request) => Effect.succeed(allow(request.action)),
   plan: (request) => Effect.succeed(allow(request.action))
 })
+
+const planExplanation = (decision: Decision): Explanation => {
+  if (decision._tag === "Allow") {
+    return { decision, source: "plan" }
+  }
+  const source: ExplanationSource = decision.reason === "Unauthenticated"
+    ? "guest"
+    : decision.reason === "Limit"
+    ? "limit"
+    : "plan"
+  return { decision, source }
+}
+
+/**
+ * Wraps an {@link Authorizer} layer so every `check` and `plan` decision
+ * invokes `onExplanation` with a structured {@link Explanation}, without
+ * changing the returned `Decision` or wire errors.
+ *
+ * **When to use**
+ *
+ * Use to forward decision traces to an audit sink, metrics, or custom logger
+ * without double-evaluating rules.
+ *
+ * **Details**
+ *
+ * When the underlying authorizer implements `explain`, `check` delegates to
+ * `explain` once and returns `explanation.decision`, so relations and custom
+ * conditions are never evaluated twice. Calling `explain` directly does not
+ * invoke `onExplanation`.
+ *
+ * @see {@link logDenials}
+ * @stability experimental
+ * @category combinators
+ * @since 0.1.0
+ */
+export const tap: {
+  <R2 = never>(
+    onExplanation: (explanation: Explanation, request: Request) => Effect.Effect<void, never, R2>
+  ): <E, R>(self: Layer.Layer<Authorizer, E, R>) => Layer.Layer<Authorizer, E, R | R2>
+  <E, R, R2 = never>(
+    self: Layer.Layer<Authorizer, E, R>,
+    onExplanation: (explanation: Explanation, request: Request) => Effect.Effect<void, never, R2>
+  ): Layer.Layer<Authorizer, E, R | R2>
+} = dual(
+  2,
+  <E, R, R2 = never>(
+    self: Layer.Layer<Authorizer, E, R>,
+    onExplanation: (explanation: Explanation, request: Request) => Effect.Effect<void, never, R2>
+  ): Layer.Layer<Authorizer, E, R | R2> =>
+    Layer.effect(
+      Authorizer,
+      Effect.gen(function*() {
+        const base = yield* Authorizer
+        const context = yield* Effect.context<R2>()
+        const notify = (explanation: Explanation, request: Request) =>
+          onExplanation(explanation, request).pipe(Effect.provideContext(context))
+
+        return Authorizer.of({
+          check: (request) =>
+            Effect.gen(function*() {
+              const explanation: Explanation = base.explain !== undefined
+                ? yield* base.explain(request)
+                : { decision: yield* base.check(request), source: "authorizer" }
+              yield* notify(explanation, request)
+              return explanation.decision
+            }),
+          plan: (request) =>
+            Effect.gen(function*() {
+              const decision = yield* base.plan(request)
+              yield* notify(planExplanation(decision), {
+                principal: request.principal,
+                action: request.action,
+                resource: undefined
+              })
+              return decision
+            }),
+          ...(base.explain !== undefined ? { explain: base.explain } : {})
+        })
+      })
+    ).pipe(Layer.provide(self))
+)
+
+/**
+ * Wraps an {@link Authorizer} layer so denied checks and plans are logged on
+ * the server with their formatted {@link Explanation}, while wire errors
+ * (`PermissionDenied`, `Unauthenticated`) remain unchanged.
+ *
+ * **When to use**
+ *
+ * Use to surface per-clause denial traces in server logs during development or
+ * debugging without exposing rule details to clients.
+ *
+ * **Details**
+ *
+ * Defaults to log level `"Debug"`. Checks `LogLevel.isEnabled(level)` before
+ * running `explain`, so when the configured level is disabled on the current
+ * fiber, `check` runs the fast path with zero explanation overhead. Each
+ * logged denial is annotated with `permission.action`, `permission.reason`,
+ * and `permission.source`.
+ *
+ * @see {@link tap}
+ * @see {@link formatExplanation}
+ * @stability experimental
+ * @category combinators
+ * @since 0.1.0
+ */
+export const logDenials: {
+  (options?: { readonly level?: LogLevel.Severity | undefined }): <E, R>(
+    self: Layer.Layer<Authorizer, E, R>
+  ) => Layer.Layer<Authorizer, E, R>
+  <E, R>(
+    self: Layer.Layer<Authorizer, E, R>,
+    options?: { readonly level?: LogLevel.Severity | undefined }
+  ): Layer.Layer<Authorizer, E, R>
+} = dual(
+  (args) => Layer.isLayer(args[0]),
+  <E, R>(
+    self: Layer.Layer<Authorizer, E, R>,
+    options?: { readonly level?: LogLevel.Severity | undefined }
+  ): Layer.Layer<Authorizer, E, R> => {
+    const level: LogLevel.Severity = options?.level ?? "Debug"
+    const log = (explanation: Explanation) =>
+      explanation.decision._tag === "Deny"
+        ? Effect.logWithLevel(level)(formatExplanation(explanation)).pipe(
+          Effect.annotateLogs({
+            "permission.action": explanation.decision.action,
+            "permission.reason": explanation.decision.reason,
+            "permission.source": explanation.source
+          })
+        )
+        : Effect.void
+
+    return Layer.effect(
+      Authorizer,
+      Effect.gen(function*() {
+        const base = yield* Authorizer
+        return Authorizer.of({
+          check: (request) =>
+            Effect.gen(function*() {
+              const enabled = yield* LogLevel.isEnabled(level)
+              if (!enabled) {
+                return yield* base.check(request)
+              }
+              const explanation: Explanation = base.explain !== undefined
+                ? yield* base.explain(request)
+                : { decision: yield* base.check(request), source: "authorizer" }
+              yield* log(explanation)
+              return explanation.decision
+            }),
+          plan: (request) =>
+            Effect.gen(function*() {
+              const decision = yield* base.plan(request)
+              if (decision._tag === "Deny") {
+                const enabled = yield* LogLevel.isEnabled(level)
+                if (enabled) {
+                  yield* log(planExplanation(decision))
+                }
+              }
+              return decision
+            }),
+          ...(base.explain !== undefined ? { explain: base.explain } : {})
+        })
+      })
+    ).pipe(Layer.provide(self))
+  }
+)
