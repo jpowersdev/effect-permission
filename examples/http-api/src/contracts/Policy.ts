@@ -49,7 +49,7 @@ export const ConnectionRules = TenantPermission.resource(
     return {
       read,
       create: isAdmin,
-      update: Condition.and(read, isAdmin)
+      update: read.pipe(Condition.and(isAdmin))
     }
   }
 )
@@ -62,7 +62,7 @@ export const SyncJobRules = TenantPermission.resource(
       principal.attributes.isSuperAdmin,
       Condition.oneOf(principal.attributes.role, ["viewer", "operator", "tenant_admin"])
     ),
-    trigger: Condition.or(
+    trigger: Condition.any([
       principal.attributes.isSuperAdmin,
       Condition.eq(principal.attributes.role, "tenant_admin"),
       // Regular operators may run incremental syncs, never full backfills
@@ -70,7 +70,7 @@ export const SyncJobRules = TenantPermission.resource(
         Condition.eq(principal.attributes.role, "operator"),
         Condition.eq(job.mode, "incremental")
       )
-    )
+    ])
   })
 )
 
@@ -82,11 +82,11 @@ export const WebhookRules = TenantPermission.resource(
       principal.attributes.isSuperAdmin,
       Condition.oneOf(principal.attributes.role, ["operator", "tenant_admin"])
     ),
-    ingest: Condition.and(
+    ingest: Condition.all([
       Condition.eq(principal.subject.kind, "service"),
       Condition.eq(principal.attributes.role, "webhook_ingestor"),
       Condition.oneOf(event.provider, principal.attributes.allowedProviders)
-    )
+    ])
   })
 )
 

@@ -197,7 +197,10 @@ const renderApi = (api: Api): string => {
     parts.push(`:::caution[Deprecated]\n${link(api.tags.deprecated, api.moduleName)}\n:::`)
   }
   const signature = formattedSignatures.get(api) ?? api.signature
-  if (signature !== null) parts.push("```ts wrap\n" + signature + "\n```")
+  if (signature !== null) {
+    const spaced = signature.replace(/\n+(?=declare function )/g, "\n\n")
+    parts.push("```ts wrap\n" + spaced + "\n```")
+  }
   parts.push(link(api.description.short, api.moduleName))
   const sections: ReadonlyArray<[string, string | null]> = [
     ["When to use", api.description.whenToUse],

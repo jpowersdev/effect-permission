@@ -23,11 +23,11 @@ class CurrentPrincipal extends Context.Service<
 const UnitMembership = Condition.relation<string, string>("unit:member")
 
 const UnitRules = Permission.resource(CurrentPrincipal, "units", Unit, ({ principal, resource: unit }) => ({
-  read: Condition.or(
+  read: Condition.any([
     principal.attributes.isSuperAdmin,
     Condition.eq(unit.hospitalId, principal.attributes.homeHospitalId),
     Condition.related(UnitMembership, principal.subject.id, unit.id)
-  )
+  ])
 }))
 
 const Policy = Permission.policy(CurrentPrincipal, {
@@ -80,7 +80,7 @@ describe("PermissionSql", () => {
   it.effect("denies by default when nothing can match", () =>
     Effect.gen(function*() {
       const neverFrag = yield* PermissionSql.where(Condition.never, UnitTable)
-      const emptyOrFrag = yield* PermissionSql.where(Condition.or(), UnitTable)
+      const emptyOrFrag = yield* PermissionSql.where(Condition.any([]), UnitTable)
       assert.deepStrictEqual(compile(neverFrag), ["1=0", []])
       assert.deepStrictEqual(compile(emptyOrFrag), ["1=0", []])
       const { resource } = Condition.refs<unknown, Unit>()
@@ -88,6 +88,20 @@ describe("PermissionSql", () => {
       assert.deepStrictEqual(compile(emptyOneOfFrag), [
         "1=0",
         []
+      ])
+    }))
+
+  it.effect("compiles a piped chain as a single flat SQL conjunction", () =>
+    Effect.gen(function*() {
+      const { resource } = Condition.refs<unknown, Unit>()
+      const piped = Condition.eq(resource.hospitalId, "h-1").pipe(
+        Condition.and(Condition.eq(resource.name, "ICU")),
+        Condition.and(Condition.notEq(resource.id, "u-0"))
+      )
+      const fragment = yield* PermissionSql.where(piped, UnitTable)
+      assert.deepStrictEqual(compile(fragment), [
+        `("unit"."hospital_id" = ? AND "unit"."name" = ? AND "unit"."id" <> ?)`,
+        ["h-1", "ICU", "u-0"]
       ])
     }))
 

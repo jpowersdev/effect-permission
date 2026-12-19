@@ -1,5 +1,5 @@
 import { Authorizer, Condition, Permission, type PermissionError, Principal } from "@jpowersdev/effect-permission"
-import { Context, Effect, type Layer, Schema } from "effect"
+import { Context, Effect, type Layer, pipe, Schema } from "effect"
 import { describe, expect, it } from "tstyche"
 
 const ProfileId = Schema.String.pipe(Schema.brand("ProfileId"))
@@ -396,5 +396,88 @@ describe("Policy", () => {
         Authorizer.tap((explanation) => Effect.flatMap(AuditSink, (sink) => sink.record(explanation)))
       )
     ).type.toBe<Layer.Layer<Authorizer.Authorizer, never, AuditSink>>()
+  })
+})
+
+describe("Condition combinators", () => {
+  it("infers services accurately for dual and/or, iterable all/any, and Ref<boolean> inputs", () => {
+    class SvcA extends Context.Service<SvcA, { readonly ok: Effect.Effect<boolean> }>()(
+      "@jpowersdev/effect-permission/typetest/Permission.tst/SvcA"
+    ) {}
+    class SvcB extends Context.Service<SvcB, { readonly ok: Effect.Effect<boolean> }>()(
+      "@jpowersdev/effect-permission/typetest/Permission.tst/SvcB"
+    ) {}
+
+    const { principal, resource } = Condition.refs<
+      { readonly isAdmin: boolean; readonly isActive: boolean | null },
+      { readonly status: string }
+    >()
+    const condPure = Condition.eq(resource.status, "live")
+    const condA = Condition.custom("a", () => Effect.flatMap(SvcA, (s) => s.ok))
+    const condB = Condition.custom("b", () => Effect.flatMap(SvcB, (s) => s.ok))
+
+    // Data-first binary and/or with Ref<boolean> never widens R to unknown
+    expect(Condition.and(principal.isAdmin, principal.isActive)).type.toBe<Condition.Condition<never>>()
+    expect(Condition.and(principal.isAdmin, condA)).type.toBe<Condition.Condition<SvcA>>()
+    expect(Condition.and(condA, principal.isAdmin)).type.toBe<Condition.Condition<SvcA>>()
+    expect(Condition.and(condA, condB)).type.toBe<Condition.Condition<SvcA | SvcB>>()
+    expect(Condition.or(principal.isAdmin, condA)).type.toBe<Condition.Condition<SvcA>>()
+    expect(Condition.or(condA, condB)).type.toBe<Condition.Condition<SvcA | SvcB>>()
+
+    // Data-last .pipe and pipe() propagate R cleanly
+    expect(condA.pipe(Condition.and(condB))).type.toBe<Condition.Condition<SvcA | SvcB>>()
+    expect(condA.pipe(Condition.and(principal.isAdmin))).type.toBe<Condition.Condition<SvcA>>()
+    expect(condA.pipe(Condition.or(condB))).type.toBe<Condition.Condition<SvcA | SvcB>>()
+    expect(pipe(principal.isAdmin, Condition.and(condA))).type.toBe<Condition.Condition<SvcA>>()
+    expect(pipe(principal.isAdmin, Condition.or(condB))).type.toBe<Condition.Condition<SvcB>>()
+    expect(Condition.not(principal.isAdmin)).type.toBe<Condition.Condition<never>>()
+    expect(condA.pipe(Condition.not)).type.toBe<Condition.Condition<SvcA>>()
+
+    // Iterable all/any accept tuples, empty arrays, dynamic arrays, generators, Sets, and narrowed members
+    expect(Condition.all([])).type.toBe<Condition.Condition<never>>()
+    expect(Condition.any([])).type.toBe<Condition.Condition<never>>()
+    expect(Condition.all([principal.isAdmin, condPure])).type.toBe<Condition.Condition<never>>()
+    expect(Condition.all([condA, condB, principal.isAdmin])).type.toBe<Condition.Condition<SvcA | SvcB>>()
+    expect(Condition.any([principal.isAdmin, condA, condB])).type.toBe<Condition.Condition<SvcA | SvcB>>()
+    expect(Condition.all(new Set<Condition.Input<SvcA | SvcB>>([condA, condB]))).type.toBe<
+      Condition.Condition<SvcA | SvcB>
+    >()
+    const dynamicConditions: ReadonlyArray<Condition.Condition<SvcA>> = [condA]
+    expect(Condition.any(dynamicConditions)).type.toBe<Condition.Condition<SvcA>>()
+    const dynamicInputs: Array<Condition.Input<SvcA>> = [condA, principal.isAdmin]
+    expect(Condition.all(dynamicInputs)).type.toBe<Condition.Condition<SvcA>>()
+    function* inputGenerator(): Generator<Condition.Input<SvcA>> {
+      yield condA
+      yield principal.isAdmin
+    }
+    expect(Condition.all(inputGenerator())).type.toBe<Condition.Condition<SvcA>>()
+    const compareNode = condPure as Condition.Compare
+    expect(Condition.and(compareNode, condA)).type.toBe<Condition.Condition<SvcA>>()
+
+    // Permission.scoped object rules do not leak `any` into services when mixing Ref<boolean>
+    const Authored = Schema.Struct({ authorId: ProfileId })
+    const PureScoped = Permission.scoped(CurrentPrincipal, Authored, ({ principal: p, resource: r }) => ({
+      check: Condition.and(Condition.eq(r.authorId, p.subject.id), p.attributes.editor),
+      forbid: Condition.not(p.attributes.editor)
+    }))
+    const PureScopedPosts = PureScoped.resource("posts", Post, () => ({ edit: Condition.always }))
+    expect<Permission.ServicesOf<typeof PureScopedPosts>>().type.toBe<never>()
+
+    const ServiceScoped = Permission.scoped(CurrentPrincipal, Authored, ({ principal: p }) => ({
+      check: Condition.and(condA, p.attributes.editor),
+      forbid: Condition.or(p.attributes.editor, Condition.not(p.attributes.editor))
+    }))
+    const ServiceScopedPosts = ServiceScoped.resource("posts", Post, () => ({ edit: Condition.always }))
+    expect<Permission.ServicesOf<typeof ServiceScopedPosts>>().type.toBe<SvcA>()
+
+    // Arity errors: and/or are strictly binary
+    // @ts-expect-error Expected 1-2 arguments, but got 0
+    Condition.and()
+    // @ts-expect-error Expected 1-2 arguments, but got 3
+    Condition.and(condPure, condA, condB)
+    // @ts-expect-error Expected 1-2 arguments, but got 0
+    Condition.or()
+    // @ts-expect-error Expected 1-2 arguments, but got 3
+    Condition.or(condPure, condA, condB)
   })
 })

@@ -5,8 +5,6 @@ sidebar:
   order: 2
 ---
 
-Because `Principal` does not lock you into a fixed user or organization schema, the same rule primitives handle plain RBAC, strict tenant isolation, and multi-tenant role matrices. Pick the simplest shape that matches how requests work in your app.
-
 ## 1. Global RBAC (single or multiple roles)
 
 If roles apply globally across your application, put `role` or `roles` on your principal attributes and match them with `Condition.eq` or `Condition.oneOf`:
@@ -40,7 +38,7 @@ const OpsRules = Permission.actions(CurrentPrincipal, "ops", ({ principal }) => 
 
 Most multi-tenant APIs resolve one active tenant per request (from a subdomain, header, JWT claim, or route param) alongside the caller's role in that tenant.
 
-Use `Permission.scoped` to enforce tenant isolation across every resource and action automatically. Any resource schema passed to the scoped builder must include the base fields at compile time:
+Use `Permission.scoped` to enforce tenant isolation on every resource and action declared through it. Any resource schema passed to the scoped builder must include the base fields at compile time:
 
 ```ts
 import { Condition, Permission } from "@jpowersdev/effect-permission"
@@ -58,7 +56,7 @@ const TenantPermission = Permission.scoped(
 )
 
 // Compile-time error if `Connection` lacks `tenantId: TenantId`.
-// Every action inherits the tenant check and base forbid automatically.
+// Every action declared through `TenantPermission` inherits the tenant check and base forbid.
 const ConnectionRules = TenantPermission.resource(
   "connections",
   Connection,
@@ -69,7 +67,7 @@ const ConnectionRules = TenantPermission.resource(
 )
 ```
 
-No single action can accidentally forget the `tenantId` predicate, and every `Condition.simplify` / `Policy.plan` output carries the tenant filter automatically.
+No action declared through the scoped builder can omit the `tenantId` predicate, and every allowed `Policy.plan` carries the tenant filter (`Principal.system` bypasses scoped rules, and denied plans return `Condition.never`).
 
 ## 3. Different roles per tenant in one request (`Principal.lazy` + `Condition.oneOf`)
 
@@ -91,11 +89,11 @@ const WorkspaceRules = Permission.resource(
   "workspaces",
   Workspace,
   ({ principal, resource: ws }) => ({
-    read: Condition.or(
+    read: Condition.any([
       principal.attributes.isSuperAdmin,
       Condition.oneOf(ws.id, principal.attributes.rolesByWorkspace.viewer),
       Condition.oneOf(ws.id, principal.attributes.rolesByWorkspace.admin)
-    ),
+    ]),
     update: Condition.or(
       principal.attributes.isSuperAdmin,
       Condition.oneOf(ws.id, principal.attributes.rolesByWorkspace.admin)
@@ -104,10 +102,8 @@ const WorkspaceRules = Permission.resource(
 )
 ```
 
-Two nice properties fall out of this automatically:
-
 - Super-admins short-circuit on `principal.attributes.isSuperAdmin` before `rolesByWorkspace` is ever loaded.
-- When `admin` is empty (`[]`), `Condition.simplify` folds `Condition.oneOf(ws.id, [])` to `Condition.never`, so `PermissionMiddleware` rejects viewer-only callers at the route boundary with 403 before the handler queries the database.
+- When `admin` is empty (`[]`), `Condition.simplify` folds `Condition.oneOf(ws.id, [])` to `Condition.never`, so `PermissionMiddleware` rejects a viewer-only caller's `update` requests at the route boundary with 403 before the handler queries the database.
 
 ## 4. Large or dynamic tenant memberships (`Condition.relation`)
 

@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Authorizer, Condition, Principal } from "@jpowersdev/effect-permission"
-import { Deferred, Effect, Exit, Fiber, pipe } from "effect"
+import { Array as Arr, Deferred, Effect, Exit, Fiber, pipe } from "effect"
 
 interface Caller {
   readonly id: string
@@ -121,10 +121,10 @@ describe("Condition", () => {
       Effect.gen(function*() {
         let runs = 0
         const expensive = Condition.custom("expensive", () => Effect.sync(() => (runs++, true)))
-        const shortCircuited = yield* evaluate(Condition.and(expensive, Condition.eq(resource.ownerId, "nobody")))
+        const shortCircuited = yield* expensive.pipe(Condition.and(Condition.eq(resource.ownerId, "nobody")), evaluate)
         assert.isFalse(shortCircuited)
         assert.strictEqual(runs, 0)
-        const evaluated = yield* evaluate(Condition.and(expensive, Condition.eq(resource.ownerId, "u1")))
+        const evaluated = yield* expensive.pipe(Condition.and(Condition.eq(resource.ownerId, "u1")), evaluate)
         assert.isTrue(evaluated)
         assert.strictEqual(runs, 1)
       }))
@@ -145,9 +145,9 @@ describe("Condition", () => {
   describe("simplify", () => {
     it.effect("fills in the principal and leaves resource fields", () =>
       Effect.gen(function*() {
-        const simplified = yield* Condition.simplify(
-          Condition.and(Condition.not(principal.admin), Condition.eq(resource.ownerId, principal.id)),
-          caller
+        const simplified = yield* Condition.not(principal.admin).pipe(
+          Condition.and(Condition.eq(resource.ownerId, principal.id)),
+          Condition.simplify(caller)
         )
         assert.strictEqual(simplified._tag, "Compare")
         if (simplified._tag === "Compare") {
@@ -163,8 +163,8 @@ describe("Condition", () => {
           Condition.and(principal.admin, resource.published),
           { admin: false }
         )
-        const emptyOr = yield* Condition.simplify(Condition.or(), caller)
-        const emptyAnd = yield* Condition.simplify(Condition.and(), caller)
+        const emptyOr = yield* Condition.simplify(Condition.any([]), caller)
+        const emptyAnd = yield* Condition.simplify(Condition.all([]), caller)
         assert.isTrue(Condition.isAlways(alwaysTrue))
         assert.isTrue(Condition.isNever(alwaysFalse))
         assert.isTrue(Condition.isNever(emptyOr))
@@ -188,12 +188,9 @@ describe("Condition", () => {
         assert.isTrue(Condition.isNever(simplified))
 
         // Top-level unknown AND residual folds to never
-        const unknownAndResidual = yield* Condition.simplify(
-          Condition.and(
-            Condition.eq(principal.hospitalId, "h1"),
-            Condition.eq(resource.ownerId, "u1")
-          ),
-          { ...caller, hospitalId: undefined }
+        const unknownAndResidual = yield* Condition.eq(principal.hospitalId, "h1").pipe(
+          Condition.and(Condition.eq(resource.ownerId, "u1")),
+          Condition.simplify({ ...caller, hospitalId: undefined })
         )
         assert.isTrue(Condition.isNever(unknownAndResidual))
 
@@ -328,10 +325,34 @@ describe("Condition", () => {
     })
   })
 
-  describe("pipeable duals", () => {
-    it.effect("supports data-last evaluate and simplify via pipe and method .pipe", () =>
+  describe("pipeable duals and combinators", () => {
+    it.effect("supports data-last and, or, not, evaluate, and simplify via pipe and method .pipe", () =>
       Effect.gen(function*() {
         const isOwner = Condition.eq(resource.ownerId, principal.id)
+        const isPublished = resource.published
+        const ownerAndPublished = isOwner.pipe(Condition.and(isPublished))
+        assert.deepStrictEqual(ownerAndPublished, Condition.and(isOwner, isPublished))
+        const ownerAndUnpublishedAllowed = yield* ownerAndPublished.pipe(
+          Condition.evaluate({ principal: caller, resource: doc })
+        )
+        const ownerAndPublishedAllowed = yield* ownerAndPublished.pipe(
+          Condition.evaluate({ principal: caller, resource: { ...doc, published: true } })
+        )
+        assert.isFalse(ownerAndUnpublishedAllowed)
+        assert.isTrue(ownerAndPublishedAllowed)
+
+        const adminOrOwner = pipe(principal.admin, Condition.or(isOwner))
+        assert.deepStrictEqual(adminOrOwner, Condition.or(principal.admin, isOwner))
+        const adminOrOwnerAllowed = yield* adminOrOwner.pipe(
+          Condition.evaluate({ principal: caller, resource: doc })
+        )
+        assert.isTrue(adminOrOwnerAllowed)
+
+        const notOwner = isOwner.pipe(Condition.not)
+        assert.deepStrictEqual(notOwner, Condition.not(isOwner))
+        const notOwnerAllowed = yield* notOwner.pipe(Condition.evaluate({ principal: caller, resource: doc }))
+        assert.isFalse(notOwnerAllowed)
+
         const simplified = yield* pipe(isOwner, Condition.simplify(caller))
         const allowed = yield* pipe(simplified, Condition.evaluate({ principal: undefined, resource: doc }))
         assert.isTrue(allowed)
@@ -339,6 +360,163 @@ describe("Condition", () => {
         const viaMethod = yield* isOwner.pipe(Condition.simplify(caller))
         const viaMethodAllowed = yield* viaMethod.pipe(Condition.evaluate({ principal: undefined, resource: doc }))
         assert.isTrue(viaMethodAllowed)
+      }))
+
+    it.effect("flattens chained and nested same-tag combinators while keeping opposite tags nested", () =>
+      Effect.gen(function*() {
+        const a = Condition.eq(resource.ownerId, principal.id)
+        const b = Condition.eq(resource.hospitalId, principal.hospitalId)
+        const c = resource.published
+        const d = principal.admin
+
+        const pipedAnd = a.pipe(Condition.and(b), Condition.and(c))
+        const rightNestedAnd = Condition.and(a, Condition.and(b, c))
+        const allAnd = Condition.all([a, b, c])
+        assert.strictEqual(pipedAnd._tag, "And")
+        if (pipedAnd._tag === "And") {
+          assert.strictEqual(pipedAnd.conditions.length, 3)
+        }
+        assert.deepStrictEqual(pipedAnd, allAnd)
+        assert.deepStrictEqual(rightNestedAnd, allAnd)
+        assert.strictEqual(Condition.format(pipedAnd), Condition.format(allAnd))
+
+        const leftAnd = Condition.and(a, b)
+        const rightAnd = Condition.and(c, d)
+        const bothNestedAnd = Condition.and(leftAnd, rightAnd)
+        assert.deepStrictEqual(bothNestedAnd, Condition.all([a, b, c, d]))
+
+        const pipedOr = a.pipe(Condition.or(b), Condition.or(c))
+        const rightNestedOr = Condition.or(a, Condition.or(b, c))
+        const anyOr = Condition.any([a, b, c])
+        assert.strictEqual(pipedOr._tag, "Or")
+        if (pipedOr._tag === "Or") {
+          assert.strictEqual(pipedOr.conditions.length, 3)
+        }
+        assert.deepStrictEqual(pipedOr, anyOr)
+        assert.deepStrictEqual(rightNestedOr, anyOr)
+
+        const mixed = Condition.and(a, Condition.or(b, c))
+        assert.strictEqual(mixed._tag, "And")
+        if (mixed._tag === "And") {
+          assert.strictEqual(mixed.conditions.length, 2)
+          assert.strictEqual(mixed.conditions[1]._tag, "Or")
+        }
+
+        const pipedAndUnpublished = yield* Condition.evaluate(pipedAnd, { principal: caller, resource: doc })
+        const pipedAndPublished = yield* Condition.evaluate(pipedAnd, {
+          principal: caller,
+          resource: { ...doc, published: true }
+        })
+        const pipedOrResult = yield* Condition.evaluate(pipedOr, { principal: caller, resource: doc })
+        assert.isFalse(pipedAndUnpublished)
+        assert.isTrue(pipedAndPublished)
+        assert.isTrue(pipedOrResult)
+      }))
+
+    it.effect("returns always/never for empty iterables and preserves identity for single-element iterables", () =>
+      Effect.gen(function*() {
+        const a = Condition.eq(resource.ownerId, principal.id)
+        const b = Condition.eq(resource.hospitalId, principal.hospitalId)
+        const existingAnd = Condition.and(a, b)
+        const existingOr = Condition.or(a, b)
+
+        assert.isTrue(Condition.isAlways(Condition.all([])))
+        assert.isTrue(Condition.isNever(Condition.any([])))
+        assert.strictEqual(Condition.all([a]), a)
+        assert.strictEqual(Condition.any([a]), a)
+        assert.strictEqual(Condition.all([existingAnd]), existingAnd)
+        assert.strictEqual(Condition.any([existingOr]), existingOr)
+        assert.strictEqual(Condition.all([principal.admin])._tag, "Truthy")
+
+        const emptyAllResult = yield* Condition.evaluate(Condition.all([]), { principal: caller, resource: doc })
+        const emptyAnyResult = yield* Condition.evaluate(Condition.any([]), { principal: caller, resource: doc })
+        assert.isTrue(emptyAllResult)
+        assert.isFalse(emptyAnyResult)
+      }))
+
+    it("consumes Set and single-use generator iterables in one pass", () => {
+      const a = Condition.eq(resource.ownerId, principal.id)
+      const b = Condition.eq(resource.hospitalId, principal.hospitalId)
+      const c = resource.published
+      function* gen() {
+        yield a
+        yield b
+        yield c
+      }
+
+      assert.deepStrictEqual(Condition.all(new Set([a, b, c])), Condition.all([a, b, c]))
+      assert.deepStrictEqual(Condition.any(new Set([a, b, c])), Condition.any([a, b, c]))
+      assert.deepStrictEqual(Condition.all(gen()), Condition.all([a, b, c]))
+      assert.deepStrictEqual(Condition.any(gen()), Condition.any([a, b, c]))
+    })
+
+    it("rejects 0-arg and 3+-condition calls on and/or while allowing point-free reduce", () => {
+      const andAny = Condition.and as (...args: ReadonlyArray<Condition.Input<any>>) => unknown
+      const orAny = Condition.or as (...args: ReadonlyArray<Condition.Input<any>>) => unknown
+
+      assert.throws(() => andAny(), RangeError)
+      assert.throws(() => andAny(Condition.always, Condition.always, Condition.never), RangeError)
+      assert.throws(() => andAny(Condition.always, Condition.always, principal.admin), RangeError)
+      assert.throws(() => orAny(), RangeError)
+      assert.throws(() => orAny(Condition.never, Condition.never, Condition.always), RangeError)
+      assert.throws(() => orAny(Condition.never, Condition.never, principal.admin), RangeError)
+
+      const clauses = [
+        Condition.eq(resource.ownerId, principal.id),
+        Condition.eq(resource.hospitalId, principal.hospitalId)
+      ]
+      assert.deepStrictEqual(
+        Arr.reduce(clauses, Condition.always, Condition.and),
+        Condition.all([Condition.always, ...clauses])
+      )
+      assert.deepStrictEqual(
+        Arr.reduce(clauses, Condition.never, Condition.or),
+        Condition.any([Condition.never, ...clauses])
+      )
+      assert.deepStrictEqual(
+        clauses.reduce(Condition.or, Condition.never),
+        Condition.any([Condition.never, ...clauses])
+      )
+    })
+
+    it.effect("flattens and evaluates large condition trees without overflowing the call stack", () =>
+      Effect.gen(function*() {
+        const big = Condition.all(Array.from({ length: 150_000 }, () => Condition.always))
+        const combined = Condition.and(big, Condition.never)
+        assert.strictEqual(combined._tag, "And")
+        if (combined._tag === "And") {
+          assert.strictEqual(combined.conditions.length, 150_001)
+        }
+        const evaluated = yield* Condition.evaluate(combined, { principal: caller, resource: doc })
+        const simplified = yield* Condition.simplify(combined, caller)
+        assert.isFalse(evaluated)
+        assert.isTrue(Condition.isNever(simplified))
+      }))
+
+    it.effect("explains piped chains as one flat tree with cost-based short-circuiting", () =>
+      Effect.gen(function*() {
+        let customRuns = 0
+        const piped = Condition.custom("expensive", () =>
+          Effect.sync(() => {
+            customRuns++
+            return true
+          })).pipe(
+            Condition.and(Condition.eq(resource.ownerId, "nobody")),
+            Condition.and(Condition.eq(resource.hospitalId, principal.hospitalId))
+          )
+        const explanation = yield* piped.pipe(
+          Condition.explain({ principal: caller, resource: doc, resourceLabel: "doc" })
+        )
+        assert.strictEqual(explanation.outcome, "false")
+        assert.strictEqual(customRuns, 0)
+        assert.deepStrictEqual(
+          explanation.children?.map((child) => [child.expression, child.outcome]),
+          [
+            [`doc.ownerId is "nobody"`, "false"],
+            ["doc.hospitalId is principal.hospitalId", "skipped"],
+            [`custom check "expensive"`, "skipped"]
+          ]
+        )
       }))
   })
 
@@ -401,7 +579,7 @@ describe("Condition", () => {
           { readonly id: string; readonly admin: boolean; readonly orgId: Principal.Lazy<string> },
           { readonly ownerId: string; readonly orgId: string | null }
         >()
-        const rule = Condition.and(
+        const rule = Condition.all([
           Condition.eq(r.ownerId, p.id),
           Condition.custom("expensive", () =>
             Effect.sync(() => {
@@ -409,7 +587,7 @@ describe("Condition", () => {
               return true
             })),
           Condition.eq(r.orgId, p.orgId)
-        )
+        ])
         const lazyPrincipal = {
           id: "u-1",
           admin: false,

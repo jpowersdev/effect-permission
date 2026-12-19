@@ -362,7 +362,7 @@ export type ServicesOf<U> = U extends { readonly [RulesTypeId]: { readonly _R: T
   : never
 
 const toCondition = (input: Condition.Input<any>): Condition.Condition<any> =>
-  Condition.isRef(input) ? Condition.and(input) : input
+  Condition.isRef(input) ? Condition.all([input]) : input
 
 const normalizeRule = (
   actionName: string,

@@ -5,7 +5,7 @@ description: "Install @jpowersdev/effect-permission, declare your first resource
 
 import { Tabs, TabItem } from "@astrojs/starlight/components"
 
-Typed authorization for Effect 4 (`>= 4.2.0`). Zero runtime dependencies beyond `effect`.
+Typed authorization for Effect 4 (`>= 4.1.2`). Zero runtime dependencies beyond `effect`.
 
 ## Install
 
@@ -62,18 +62,17 @@ const DocumentRules = Permission.resource(
   Document,
   ({ principal, resource: doc }) => {
     const sameOrg = Condition.eq(doc.orgId, principal.attributes.orgId)
+    const isAdmin = Condition.oneOf("admin", principal.attributes.roles)
     return {
       read: sameOrg,
-      edit: Condition.and(
-        sameOrg,
-        Condition.eq(doc.archived, false),
-        Condition.or(
-          Condition.oneOf("admin", principal.attributes.roles),
-          Condition.eq(doc.ownerId, principal.subject.id)
+      edit: sameOrg.pipe(
+        Condition.and(Condition.eq(doc.archived, false)),
+        Condition.and(
+          Condition.or(isAdmin, Condition.eq(doc.ownerId, principal.subject.id))
         )
       ),
       delete: {
-        check: Condition.and(sameOrg, Condition.oneOf("admin", principal.attributes.roles)),
+        check: sameOrg.pipe(Condition.and(isAdmin)),
         forbid: doc.archived
       }
     }
@@ -90,6 +89,16 @@ const Policy = Permission.policy(CurrentPrincipal, {
 Provide `CurrentPrincipal` (from your auth layer) and `Policy.layer` (the in-process `Authorizer`), then call `require`, `guard`, `filter`, or `can`:
 
 ```ts
+const doc = Document.make({
+  id: "doc-1",
+  orgId: "org-1",
+  ownerId: "user-1",
+  archived: false
+})
+const allDocs = [doc]
+const fetchDocument = (id: string) =>
+  Effect.succeed(Document.make({ id, orgId: "org-1", ownerId: "user-1", archived: false }))
+
 const deleteFromRepo = (doc: Permission.Authorized<"documents:delete", Document>) =>
   Effect.log(`Deleted ${doc.id}`)
 
@@ -115,7 +124,7 @@ const program = Effect.gen(function*() {
 
 const alice = Principal.make({
   subject: "user-1",
-  attributes: { orgId: "org-1", roles: ["admin"] }
+  attributes: { orgId: "org-1", roles: ["admin"] as const }
 })
 
 Effect.runPromise(
@@ -129,8 +138,8 @@ Effect.runPromise(
 ## Core model
 
 - **No imposed user model.** `Principal` carries whatever attributes and branded subject IDs your app already uses.
-- **Rules are inspectable data.** `Condition` builds an expression tree using SQL three-valued logic, so the same rule runs in memory, simplifies for query plans, and formats cleanly.
-- **Typed failures, never silent booleans.** `require` and `guard` fail with `Unauthenticated` (401), `PermissionDenied` (403), or `PermissionUnavailable` (503).
+- **Rules are inspectable data.** `Condition` builds an expression tree using SQL three-valued logic, so the same rule runs in memory, simplifies for query plans, and prints as text.
+- **Typed failures.** `require` and `guard` fail with `Unauthenticated` (401), `PermissionDenied` (403), or `PermissionUnavailable` (503).
 - **Swappable engine.** Handlers call `Policy.*`, which delegates to the `Authorizer` service. Swap `Policy.layer` for test doubles or a remote engine without touching handlers.
 
 ## Next steps

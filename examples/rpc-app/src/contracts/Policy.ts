@@ -52,7 +52,10 @@ export const ProjectRules = Permission.resource(
         forbid: Condition.isNotNull(principal.attributes.impersonation)
       },
       update: {
-        check: Condition.and(read, Condition.eq(project.archived, false), isWorkspaceManager),
+        check: read.pipe(
+          Condition.and(Condition.eq(project.archived, false)),
+          Condition.and(isWorkspaceManager)
+        ),
         // Support staff impersonating a customer may inspect projects, never mutate them
         forbid: Condition.isNotNull(principal.attributes.impersonation)
       }
@@ -85,7 +88,7 @@ export const ReleaseRules = Permission.resource(
         forbid: Condition.isNotNull(principal.attributes.impersonation)
       },
       approve: {
-        check: Condition.and(
+        check: Condition.all([
           read,
           Condition.eq(release.status, "pending_review"),
           Condition.notEq(release.authorId, principal.subject.id),
@@ -94,7 +97,7 @@ export const ReleaseRules = Permission.resource(
             principal.attributes.isOrgAdmin,
             Condition.oneOf(release.workspaceId, principal.attributes.managedWorkspaceIds)
           )
-        ),
+        ]),
         // Approval requires a direct user action, never an impersonated session
         forbid: Condition.isNotNull(principal.attributes.impersonation)
       }

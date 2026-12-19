@@ -5,8 +5,7 @@
  * principal.attributes.homeHospitalId)` records which fields are compared
  * instead of comparing them. That is what lets the same condition be checked
  * against one record in memory, simplified once the principal is known, and
- * compiled into a backend filter such as a SQL `WHERE` clause (for example via
- * `@jpowersdev/effect-permission-sql`).
+ * compiled into a backend filter such as a SQL `WHERE` clause.
  *
  * Fields are referenced through {@link Refs}, typed views of the principal and
  * the resource whose properties are references rather than values. A
@@ -205,8 +204,7 @@ export const refs = <Principal, Resource>(): {
  * **Details**
  *
  * A relation says nothing about where its facts are stored. The relation store
- * provided to the authorizer answers lookups, for example from a SQL table via
- * `@jpowersdev/effect-permission-sql`.
+ * provided to the authorizer answers lookups, for example from a SQL table.
  *
  * @stability experimental
  * @category models
@@ -669,29 +667,242 @@ export const isNull = (value: Operand<unknown>): Condition => make<IsNull>({ _ta
  */
 export const isNotNull = (value: Operand<unknown>): Condition => not(isNull(value))
 
-/**
- * Creates a condition that holds when every input holds. With no inputs it
- * always holds.
- *
- * @stability experimental
- * @category combinators
- * @since 0.1.0
- */
-export const and = <const Inputs extends ReadonlyArray<Input<any>>>(
-  ...inputs: Inputs
-): Condition<Services<Inputs[number]>> => make<And<any>>({ _tag: "And", conditions: Arr.map(inputs, normalize) })
+const appendFlattened = (
+  target: Array<Condition<any>>,
+  tag: "And" | "Or",
+  condition: Condition<any>
+): void => {
+  if (condition._tag === tag) {
+    for (const child of condition.conditions) {
+      target.push(child)
+    }
+  } else {
+    target.push(condition)
+  }
+}
+
+const combine = <I extends Input<any>>(tag: "And" | "Or", inputs: Iterable<I>): Condition<Services<I>> => {
+  let first: Condition<any> | undefined = undefined
+  let conditions: Array<Condition<any>> | undefined = undefined
+  for (const input of inputs) {
+    const normalized = normalize(input)
+    if (conditions !== undefined) {
+      appendFlattened(conditions, tag, normalized)
+    } else if (first === undefined) {
+      first = normalized
+    } else {
+      conditions = []
+      appendFlattened(conditions, tag, first)
+      appendFlattened(conditions, tag, normalized)
+    }
+  }
+  if (conditions !== undefined) {
+    if (conditions.length === 0) return tag === "And" ? always : never
+    if (conditions.length === 1) return conditions[0]
+    return make<And<any> | Or<any>>({ _tag: tag, conditions })
+  }
+  if (first !== undefined) return first
+  return tag === "And" ? always : never
+}
+
+const makeBinary = (
+  name: "and" | "or",
+  tag: "And" | "Or",
+  collectionName: "all" | "any"
+) =>
+  function(...args: ReadonlyArray<Input<any>>): any {
+    if (args.length === 1) {
+      const right = args[0]
+      return (self: Input<any>) => combine(tag, [self, right])
+    }
+    if (args.length >= 2 && !(args.length > 2 && (isCondition(args[2]) || isRef(args[2])))) {
+      return combine(tag, [args[0], args[1]])
+    }
+    throw new RangeError(
+      `Condition.${name} expects 1 or 2 arguments (got ${args.length}); use Condition.${collectionName}([...]) to combine multiple conditions`
+    )
+  }
 
 /**
- * Creates a condition that holds when at least one input holds. With no inputs
- * it never holds.
+ * Combines two conditions so both must hold.
  *
+ * **When to use**
+ *
+ * Use to extend an existing condition with `.pipe(Condition.and(...))` or to
+ * combine two conditions inline.
+ *
+ * **Details**
+ *
+ * Direct `and` children are flattened into a single conjunction, so chaining
+ * `.pipe(Condition.and(b), Condition.and(c))` produces the same condition tree
+ * as {@link all}.
+ *
+ * **Gotchas**
+ *
+ * Passing zero arguments or more than two conditions throws a `RangeError` at
+ * runtime; use {@link all} for an iterable of conditions.
+ *
+ * **Example** (Refining a rule with `.pipe`)
+ *
+ * ```ts
+ * import { Condition } from "@jpowersdev/effect-permission"
+ *
+ * const { principal, resource } = Condition.refs<
+ *   { readonly id: string; readonly orgId: string },
+ *   { readonly ownerId: string; readonly orgId: string }
+ * >()
+ *
+ * const sameOrg = Condition.eq(resource.orgId, principal.orgId)
+ * const canEdit = sameOrg.pipe(
+ *   Condition.and(Condition.eq(resource.ownerId, principal.id))
+ * )
+ * ```
+ *
+ * @see {@link all} for combining an iterable of conditions.
+ * @see {@link or}
  * @stability experimental
  * @category combinators
  * @since 0.1.0
  */
-export const or = <const Inputs extends ReadonlyArray<Input<any>>>(
-  ...inputs: Inputs
-): Condition<Services<Inputs[number]>> => make<Or<any>>({ _tag: "Or", conditions: Arr.map(inputs, normalize) })
+export const and: {
+  <Right extends Input<any>>(
+    right: Right
+  ): <Self extends Input<any>>(self: Self) => Condition<Services<Self> | Services<Right>>
+  <Self extends Input<any>, Right extends Input<any>>(
+    self: Self,
+    right: Right
+  ): Condition<Services<Self> | Services<Right>>
+} = makeBinary("and", "And", "all")
+
+/**
+ * Combines two conditions so at least one must hold.
+ *
+ * **When to use**
+ *
+ * Use to add an alternative branch with `.pipe(Condition.or(...))` or to
+ * combine two conditions inline.
+ *
+ * **Details**
+ *
+ * Direct `or` children are flattened into a single disjunction, so chaining
+ * `.pipe(Condition.or(b), Condition.or(c))` produces the same condition tree as
+ * {@link any}.
+ *
+ * **Gotchas**
+ *
+ * Passing zero arguments or more than two conditions throws a `RangeError` at
+ * runtime; use {@link any} for an iterable of conditions.
+ *
+ * **Example** (Adding an admin override with `.pipe`)
+ *
+ * ```ts
+ * import { Condition } from "@jpowersdev/effect-permission"
+ *
+ * const { principal, resource } = Condition.refs<
+ *   { readonly id: string; readonly isAdmin: boolean },
+ *   { readonly ownerId: string }
+ * >()
+ *
+ * const canEdit = Condition.eq(resource.ownerId, principal.id).pipe(
+ *   Condition.or(principal.isAdmin)
+ * )
+ * ```
+ *
+ * @see {@link any} for combining an iterable of conditions.
+ * @see {@link and}
+ * @stability experimental
+ * @category combinators
+ * @since 0.1.0
+ */
+export const or: {
+  <Right extends Input<any>>(
+    right: Right
+  ): <Self extends Input<any>>(self: Self) => Condition<Services<Self> | Services<Right>>
+  <Self extends Input<any>, Right extends Input<any>>(
+    self: Self,
+    right: Right
+  ): Condition<Services<Self> | Services<Right>>
+} = makeBinary("or", "Or", "any")
+
+/**
+ * Creates a condition that holds when every input holds. With an empty iterable
+ * it always holds.
+ *
+ * **When to use**
+ *
+ * Use when combining three or more conditions or a dynamic collection of
+ * conditions.
+ *
+ * **Details**
+ *
+ * Direct `and` children are flattened into one conjunction. An empty iterable
+ * returns {@link always}, and a single-element iterable returns that condition
+ * (normalizing a boolean {@link Ref}).
+ *
+ * **Example** (Combining multiple conditions)
+ *
+ * ```ts
+ * import { Condition } from "@jpowersdev/effect-permission"
+ *
+ * const { principal, resource } = Condition.refs<
+ *   { readonly id: string; readonly orgId: string; readonly isActive: boolean },
+ *   { readonly ownerId: string; readonly orgId: string }
+ * >()
+ *
+ * const canEdit = Condition.all([
+ *   principal.isActive,
+ *   Condition.eq(resource.orgId, principal.orgId),
+ *   Condition.eq(resource.ownerId, principal.id)
+ * ])
+ * ```
+ *
+ * @see {@link and} for combining two conditions or piping.
+ * @see {@link any}
+ * @stability experimental
+ * @category combinators
+ * @since 0.2.0
+ */
+export const all = <I extends Input<any>>(inputs: Iterable<I>): Condition<Services<I>> => combine("And", inputs)
+
+/**
+ * Creates a condition that holds when at least one input holds. With an empty
+ * iterable it never holds.
+ *
+ * **When to use**
+ *
+ * Use when combining three or more alternatives or a dynamic collection of
+ * conditions.
+ *
+ * **Details**
+ *
+ * Direct `or` children are flattened into one disjunction. An empty iterable
+ * returns {@link never}, and a single-element iterable returns that condition
+ * (normalizing a boolean {@link Ref}).
+ *
+ * **Example** (Allowing any matching role or owner)
+ *
+ * ```ts
+ * import { Condition } from "@jpowersdev/effect-permission"
+ *
+ * const { principal, resource } = Condition.refs<
+ *   { readonly id: string; readonly isAdmin: boolean; readonly isAuditor: boolean },
+ *   { readonly ownerId: string }
+ * >()
+ *
+ * const canRead = Condition.any([
+ *   principal.isAdmin,
+ *   principal.isAuditor,
+ *   Condition.eq(resource.ownerId, principal.id)
+ * ])
+ * ```
+ *
+ * @see {@link or} for combining two conditions or piping.
+ * @see {@link all}
+ * @stability experimental
+ * @category combinators
+ * @since 0.2.0
+ */
+export const any = <I extends Input<any>>(inputs: Iterable<I>): Condition<Services<I>> => combine("Or", inputs)
 
 /**
  * Creates a condition that holds when the input is false.
@@ -704,7 +915,8 @@ export const or = <const Inputs extends ReadonlyArray<Input<any>>>(
  * @category combinators
  * @since 0.1.0
  */
-export const not = <R>(input: Input<R>): Condition<R> => make<Not<R>>({ _tag: "Not", condition: normalize(input) })
+export const not = <I extends Input<any>>(input: I): Condition<Services<I>> =>
+  make<Not<any>>({ _tag: "Not", condition: normalize(input) })
 
 /**
  * Creates a condition that holds when a relation fact exists between a subject
@@ -1084,7 +1296,7 @@ const cost = (self: Condition<any>): number => {
       return 1
     case "And":
     case "Or":
-      return Math.max(0, ...Arr.map(self.conditions, cost))
+      return Arr.reduce(self.conditions, 0, (max, child) => Math.max(max, cost(child)))
     case "Not":
       return cost(self.condition)
     default:
@@ -1738,10 +1950,10 @@ export const simplify: {
                   const nonNull = Arr.filter(rest, (part) => !(part._tag === "Literal" && part.value === null))
                   if (nonNull.length === 0) return Effect.succeed(unknown)
                   if (nonNull.length === 1) return Effect.succeed(nonNull[0])
-                  return Effect.succeed(or(...nonNull))
+                  return Effect.succeed(any(nonNull))
                 }
                 if (rest.length === 1) return Effect.succeed(rest[0])
-                return Effect.succeed(isAnd ? and(...rest) : or(...rest))
+                return Effect.succeed(isAnd ? all(rest) : any(rest))
               }
               return Effect.flatMap(go(condition.conditions[index], negated), (simplified) => {
                 if (simplified._tag === "Literal" && simplified.value === !isAnd) return Effect.succeed(decided)
@@ -1749,7 +1961,9 @@ export const simplify: {
                   return Effect.succeed(unknown)
                 }
                 if (simplified._tag === condition._tag) {
-                  parts.push(...simplified.conditions)
+                  for (const child of simplified.conditions) {
+                    parts.push(child)
+                  }
                 } else {
                   parts.push(simplified)
                 }

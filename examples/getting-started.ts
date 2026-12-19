@@ -35,7 +35,7 @@ const DocumentRules = Permission.resource(
     )
     return {
       read,
-      edit: Condition.and(read, Condition.eq(document.archived, false))
+      edit: read.pipe(Condition.and(Condition.eq(document.archived, false)))
     }
   }
 )
