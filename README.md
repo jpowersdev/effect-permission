@@ -1,8 +1,8 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/jpowersdev/effect-permission/main/assets/logo-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/jpowersdev/effect-permission/main/assets/logo.svg" />
-    <img src="https://raw.githubusercontent.com/jpowersdev/effect-permission/main/assets/logo.svg" alt="effect-permission logo" width="128" height="128" />
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./assets/logo.svg" />
+    <img src="./assets/logo.svg" alt="effect-permission logo" width="128" height="128" />
   </picture>
 </p>
 
