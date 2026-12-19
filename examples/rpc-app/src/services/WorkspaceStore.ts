@@ -11,7 +11,7 @@ import {
   UserId,
   WorkspaceId
 } from "../contracts/Domain.ts"
-import { WorkspaceMembership } from "../contracts/Permissions.ts"
+import { WorkspaceMembership } from "../contracts/Policy.ts"
 
 export const initialMemberships: ReadonlyArray<Condition.RelationTuple> = [
   WorkspaceMembership.of(UserId.make("user-dev"), WorkspaceId.make("ws-core")),

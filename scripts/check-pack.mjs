@@ -95,20 +95,20 @@ const OpsRules = Permission.actions(CurrentPrincipal, "ops", ({ principal }) => 
   diagnostics: principal.attributes.isAdmin
 }))
 
-const Permissions = Permission.make(CurrentPrincipal, { rules: [DocumentRules, OpsRules] })
-const mapJson = PermissionMap.format(PermissionMapSubpath.describe(Permissions), { format: "json" })
+const Policy = Permission.policy(CurrentPrincipal, { rules: [DocumentRules, OpsRules] })
+const mapJson = PermissionMap.format(PermissionMapSubpath.describe(Policy), { format: "json" })
 if (!mapJson.includes("documents:read")) throw new Error(\`unexpected mapJson: \${mapJson}\`)
 
 const program = Effect.gen(function*() {
-  const own = yield* Permissions.can("documents:read", new Document({ id: "d-1", ownerId: "u-1" }))
-  const other = yield* Permissions.can("documents:read", new Document({ id: "d-2", ownerId: "u-2" }))
-  const diag = yield* Permissions.can("ops:diagnostics")
-  const decision = yield* Permissions.decide("documents:read", new Document({ id: "d-1", ownerId: "u-1" }))
-  const denied = yield* Effect.flip(Permissions.require("documents:read", new Document({ id: "d-2", ownerId: "u-2" })))
+  const own = yield* Policy.can("documents:read", new Document({ id: "d-1", ownerId: "u-1" }))
+  const other = yield* Policy.can("documents:read", new Document({ id: "d-2", ownerId: "u-2" }))
+  const diag = yield* Policy.can("ops:diagnostics")
+  const decision = yield* Policy.decide("documents:read", new Document({ id: "d-1", ownerId: "u-1" }))
+  const denied = yield* Effect.flip(Policy.require("documents:read", new Document({ id: "d-2", ownerId: "u-2" })))
   return [own, other, diag, denied instanceof PermissionError.PermissionDenied, Authorizer.isAllow(decision)].join(" ")
 }).pipe(
   Effect.provideService(CurrentPrincipal, Principal.make({ subject: "u-1", attributes: { isAdmin: false } })),
-  Effect.provide(Permissions.layer)
+  Effect.provide(Policy.layer)
 )
 
 const result = await Effect.runPromise(program)
@@ -165,10 +165,10 @@ const DocumentRules = Permission.resource(CurrentPrincipal, "documents", Documen
   read: Condition.or(principal.attributes.isAdmin, Condition.eq(document.ownerId, principal.subject.id))
 }))
 
-const Permissions = Permission.make(CurrentPrincipal, { rules: [DocumentRules] })
+const Policy = Permission.policy(CurrentPrincipal, { rules: [DocumentRules] })
 
 class PermissionsSql extends PermissionSql.Service<PermissionsSql>()("consumer/PermissionsSql", {
-  permissions: Permissions,
+  policy: Policy,
   tables: [PermissionSqlSubpath.table(Document, "documents", { ownerId: "owner_id" })]
 }) {}
 
@@ -181,7 +181,7 @@ const program = Effect.gen(function*() {
   return rows.map((row) => row.title).join(",")
 }).pipe(
   Effect.provideService(CurrentPrincipal, Principal.make({ subject: "u-1", attributes: { isAdmin: false } })),
-  Effect.provide(Permissions.layer.pipe(Layer.provideMerge(PermissionsSql.layer))),
+  Effect.provide(Policy.layer.pipe(Layer.provideMerge(PermissionsSql.layer))),
   Effect.provide(SqliteClient.layer({ filename: ":memory:" }))
 )
 

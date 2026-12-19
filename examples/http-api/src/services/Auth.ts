@@ -3,7 +3,7 @@ import { Effect, Layer, pipe, String as Str } from "effect"
 import { HttpServerRequest } from "effect/http"
 import { type Provider, TenantId } from "../contracts/Domain.ts"
 import { SessionHttpMiddleware } from "../contracts/Middleware.ts"
-import { type Caller, CurrentPrincipal } from "../contracts/Permissions.ts"
+import { type Caller, CurrentPrincipal } from "../contracts/Policy.ts"
 
 interface Credential {
   readonly subject: Principal.Subject

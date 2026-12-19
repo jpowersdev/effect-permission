@@ -30,7 +30,7 @@ const UnitRules = Permission.resource(CurrentPrincipal, "units", Unit, ({ princi
   )
 }))
 
-const Permissions = Permission.make(CurrentPrincipal, {
+const Policy = Permission.policy(CurrentPrincipal, {
   rules: [UnitRules]
 })
 
@@ -50,14 +50,14 @@ const Memberships = PermissionSql.relation(UnitMembership, {
   object: "unit_id"
 })
 
-const TestLayer = Permissions.layer.pipe(
+const TestLayer = Policy.layer.pipe(
   Layer.provide(Authorizer.layerRelationsMemory([UnitMembership.of("p-nurse", "u-1")]))
 )
 
 const compile = (fragment: Statement.Fragment) => Statement.makeCompilerSqlite().compile(fragment, false)
 
 const plan = (principal: typeof nurse) =>
-  Permissions.plan("units:read").pipe(Effect.provideService(CurrentPrincipal, principal))
+  Policy.plan("units:read").pipe(Effect.provideService(CurrentPrincipal, principal))
 
 describe("PermissionSql", () => {
   it.effect("compiles a plan into a qualified, parameterized fragment", () =>

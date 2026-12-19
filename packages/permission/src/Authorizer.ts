@@ -4,7 +4,7 @@
  * `Authorizer` is the swap point of the permission modules: {@link layer}
  * evaluates an application's rules in process, and an adapter for a remote
  * engine is just another layer for the same service. Handlers never call it
- * directly; they go through the typed object built by `Permission.make`.
+ * directly; they go through the typed policy built by `Permission.policy`.
  *
  * A decision is {@link Allow} or {@link Deny}. Failing to decide, for example
  * because a relation lookup failed, is a `PermissionUnavailable` failure and
@@ -378,7 +378,7 @@ const schemaVarName = (schema: Schema.Top | undefined): string => {
 }
 
 /**
- * Creates an authorizer that evaluates the rules of a `Permission.make`
+ * Creates an authorizer that evaluates the rules of a `Permission.policy`
  * object in process.
  *
  * **Details**
@@ -395,7 +395,7 @@ const schemaVarName = (schema: Schema.Top | undefined): string => {
  * @since 0.1.0
  */
 export const make = <I, A, Id extends string, U extends Permission.Any, Aliases extends string>(
-  permissions: Permission.Permissions<I, A, Id, U, Aliases>
+  policy: Permission.Policy<I, A, Id, U, Aliases>
 ): Effect.Effect<Authorizer["Service"], never, Permission.ServicesOf<U>> =>
   Effect.gen(function*() {
     const context = yield* Effect.context<Permission.ServicesOf<U>>()
@@ -443,12 +443,12 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
         case "System":
           return { decision: allow(action), source: "system" }
       }
-      const entry = permissions.actions.get(action)
+      const entry = policy.actions.get(action)
       if (entry === undefined) {
         return { decision: deny(action, "NoPermission"), source: "unknown-action" }
       }
       for (const limit of principal.limits) {
-        if (!expand(permissions.aliases, limit).has(action)) {
+        if (!expand(policy.aliases, limit).has(action)) {
           return { decision: deny(action, "Limit"), source: "limit" }
         }
       }
@@ -563,16 +563,16 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
   })
 
 /**
- * Provides an authorizer that evaluates the rules of a `Permission.make`
- * object in process. `Permissions.layer` is a shorthand for this.
+ * Provides an authorizer that evaluates the rules of a `Permission.policy`
+ * object in process. `Policy.layer` is a shorthand for this.
  *
  * @stability experimental
  * @category layers
  * @since 0.1.0
  */
 export const layer = <I, A, Id extends string, U extends Permission.Any, Aliases extends string>(
-  permissions: Permission.Permissions<I, A, Id, U, Aliases>
-): Layer.Layer<Authorizer, never, Permission.ServicesOf<U>> => Layer.effect(Authorizer, make(permissions))
+  policy: Permission.Policy<I, A, Id, U, Aliases>
+): Layer.Layer<Authorizer, never, Permission.ServicesOf<U>> => Layer.effect(Authorizer, make(policy))
 
 /**
  * Provides an authorizer that denies every request.

@@ -1,6 +1,6 @@
 import { type Authorizer, PermissionError } from "@jpowersdev/effect-permission"
 import { HttpApiMiddleware } from "effect/http-api"
-import type { CurrentPrincipal } from "./Permissions.ts"
+import type { CurrentPrincipal } from "./Policy.ts"
 
 /**
  * Resolves HTTP `Authorization` and optional `x-tenant-id` headers into a
@@ -12,7 +12,7 @@ export class SessionHttpMiddleware extends HttpApiMiddleware.Service<
 >()("http-api/SessionHttpMiddleware") {}
 
 /**
- * Enforces the endpoint or group's `Permissions.Required` annotation before
+ * Enforces the endpoint or group's `Policy.Required` annotation before
  * the handler executes and provides `Authorizer` to the handler.
  *
  * Declares `error: PermissionError.errors` (the list, not the union) so each

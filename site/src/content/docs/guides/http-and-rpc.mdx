@@ -8,7 +8,7 @@ sidebar:
 `PermissionMiddleware` splits authorization cleanly across two boundaries:
 
 1. **At the route or RPC boundary**, the middleware runs `Authorizer.plan` before the handler executes. Guests fail immediately with `401`, disallowed capabilities or provably unsatisfiable rules fail with `403`, and the `Authorizer` service is provided into the handler.
-2. **Inside the handler**, once a record is fetched from your database, `Permissions.require` checks the record-specific rule and returns a branded `Authorized<Action, T>` value.
+2. **Inside the handler**, once a record is fetched from your database, `Policy.require` checks the record-specific rule and returns a branded `Authorized<Action, T>` value.
 
 ## Guarding an `HttpApi`
 
@@ -41,13 +41,13 @@ class AuthorizeMiddleware extends HttpApiMiddleware.Service<
 }) {}
 ```
 
-Annotate every endpoint or group with `Permissions.Required` (an action name or `Permission.Public`):
+Annotate every endpoint or group with `Policy.Required` (an action name or `Permission.Public`):
 
 ```ts
 const HealthGroup = HttpApiGroup.make("Health")
   .add(
     HttpApiEndpoint.get("check", "/health", { success: Schema.String })
-      .annotate(Permissions.Required, Permission.Public)
+      .annotate(Policy.Required, Permission.Public)
   )
   .middleware(AuthorizeMiddleware)
   .middleware(SessionMiddleware)
@@ -57,11 +57,11 @@ const DocumentsGroup = HttpApiGroup.make("Documents")
     HttpApiEndpoint.get("get", "/documents/:id", {
       params: { id: Schema.String },
       success: Document
-    }).annotate(Permissions.Required, "documents:read"),
+    }).annotate(Policy.Required, "documents:read"),
     HttpApiEndpoint.delete("remove", "/documents/:id", {
       params: { id: Schema.String },
       success: Schema.Void
-    }).annotate(Permissions.Required, "documents:delete")
+    }).annotate(Policy.Required, "documents:delete")
   )
   .middleware(AuthorizeMiddleware)
   .middleware(SessionMiddleware)
@@ -69,7 +69,7 @@ const DocumentsGroup = HttpApiGroup.make("Documents")
 // Group-level capability: every endpoint in OpsGroup inherits "ops:diagnostics"
 const OpsGroup = HttpApiGroup.make("Ops")
   .add(HttpApiEndpoint.get("diagnostics", "/ops/diagnostics", { success: Schema.String }))
-  .annotate(Permissions.Required, "ops:diagnostics")
+  .annotate(Policy.Required, "ops:diagnostics")
   .middleware(AuthorizeMiddleware)
   .middleware(SessionMiddleware)
 
@@ -79,9 +79,9 @@ const Api = HttpApi.make("Api").add(HealthGroup).add(DocumentsGroup).add(OpsGrou
 Implement the middleware layer with `PermissionMiddleware.layerHttpApi`. Passing `api` validates at startup that every endpoint is either explicitly `Permission.Public` or annotated with a declared action and guarded by `AuthorizeMiddleware`:
 
 ```ts
-const AuthorizeLive = PermissionMiddleware.layerHttpApi(AuthorizeMiddleware, Permissions, {
+const AuthorizeLive = PermissionMiddleware.layerHttpApi(AuthorizeMiddleware, Policy, {
   api: Api
-}).pipe(Layer.provide(Permissions.layer))
+}).pipe(Layer.provide(Policy.layer))
 ```
 
 Inside the handler, `Authorizer` is already provided, so you enforce record-level checks directly:
@@ -89,7 +89,7 @@ Inside the handler, `Authorizer` is already provided, so you enforce record-leve
 ```ts
 const getDocument = (id: string) =>
   documentRepo.findById(id).pipe(
-    Effect.flatMap(Permissions.require("documents:read"))
+    Effect.flatMap(Policy.require("documents:read"))
   )
 ```
 
@@ -117,12 +117,12 @@ class AuthorizeRpcMiddleware extends RpcMiddleware.Service<
 
 const DocumentRpcs = RpcGroup.make(
   Rpc.make("Ping", { success: Schema.Literal("pong") })
-    .annotate(Permissions.Required, Permission.Public),
+    .annotate(Policy.Required, Permission.Public),
   Rpc.make("GetDocument", {
     payload: { id: Schema.String },
     success: Document,
     error: PermissionError.PermissionError
-  }).annotate(Permissions.Required, "documents:read")
+  }).annotate(Policy.Required, "documents:read")
 )
   .middleware(AuthorizeRpcMiddleware)
   .middleware(SessionRpcMiddleware)
@@ -131,13 +131,13 @@ const DocumentRpcs = RpcGroup.make(
 const OpsRpcs = RpcGroup.make(
   Rpc.make("Diagnostics", { success: Schema.String })
 )
-  .annotateRpcs(Permissions.Required, "ops:diagnostics")
+  .annotateRpcs(Policy.Required, "ops:diagnostics")
   .middleware(AuthorizeRpcMiddleware)
   .middleware(SessionRpcMiddleware)
 
-const AuthorizeRpcLive = PermissionMiddleware.layerRpc(AuthorizeRpcMiddleware, Permissions, {
+const AuthorizeRpcLive = PermissionMiddleware.layerRpc(AuthorizeRpcMiddleware, Policy, {
   group: [DocumentRpcs, OpsRpcs]
-}).pipe(Layer.provide(Permissions.layer))
+}).pipe(Layer.provide(Policy.layer))
 ```
 
 ## Checking route coverage in unit tests
@@ -145,10 +145,10 @@ const AuthorizeRpcLive = PermissionMiddleware.layerRpc(AuthorizeRpcMiddleware, P
 You can also assert zero coverage gaps directly in your test suite so adding an unannotated endpoint fails CI immediately:
 
 ```ts
-const httpProblems = PermissionMiddleware.validateHttpApi(AuthorizeMiddleware, Permissions, Api)
+const httpProblems = PermissionMiddleware.validateHttpApi(AuthorizeMiddleware, Policy, Api)
 expect(httpProblems).toEqual([])
 
-const rpcProblems = PermissionMiddleware.validateRpc(AuthorizeRpcMiddleware, Permissions, [DocumentRpcs, OpsRpcs])
+const rpcProblems = PermissionMiddleware.validateRpc(AuthorizeRpcMiddleware, Policy, [DocumentRpcs, OpsRpcs])
 expect(rpcProblems).toEqual([])
 ```
 
@@ -163,7 +163,7 @@ expect(rpcProblems).toEqual([])
 Handle denials with `Effect.catchTags`:
 
 ```ts
-const handled = Permissions.require("documents:delete", doc).pipe(
+const handled = Policy.require("documents:delete", doc).pipe(
   Effect.catchTags({
     Unauthenticated: () => Effect.succeed("sign in required"),
     PermissionDenied: (err) => Effect.succeed(`denied (${err.reason}) on ${err.action}`),

@@ -69,7 +69,7 @@ const ConnectionRules = TenantPermission.resource(
 )
 ```
 
-No single action can accidentally forget the `tenantId` predicate, and every `Condition.simplify` / `Permissions.plan` output carries the tenant filter automatically.
+No single action can accidentally forget the `tenantId` predicate, and every `Condition.simplify` / `Policy.plan` output carries the tenant filter automatically.
 
 ## 3. Different roles per tenant in one request (`Principal.lazy` + `Condition.oneOf`)
 

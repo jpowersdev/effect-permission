@@ -15,7 +15,7 @@ When rules live as data instead of inline `if` statements, you get two things fo
 import { PermissionMap, PermissionMiddleware } from "@jpowersdev/effect-permission"
 import { Schema } from "effect"
 
-const httpMap = PermissionMiddleware.describeHttpApi(Permissions, Api, {
+const httpMap = PermissionMiddleware.describeHttpApi(Policy, Api, {
   app: "my-api",
   description: "Multi-tenant HTTP API.",
   middleware: AuthorizeMiddleware
@@ -67,14 +67,14 @@ Actions
 
 ## Tracing a single decision with `explain`
 
-When a check returns `PermissionDenied` and you want to see which clause passed, failed, evaluated to `unknown`, or was short-circuited (`skipped`), call `Permissions.explain`:
+When a check returns `PermissionDenied` and you want to see which clause passed, failed, evaluated to `unknown`, or was short-circuited (`skipped`), call `Policy.explain`:
 
 ```ts
 import { Authorizer } from "@jpowersdev/effect-permission"
 import { Effect } from "effect"
 
 const trace = Effect.gen(function*() {
-  const explanation = yield* Permissions.explain("documents:delete", doc)
+  const explanation = yield* Policy.explain("documents:delete", doc)
   console.log(Authorizer.formatExplanation(explanation))
   return explanation
 })
@@ -102,10 +102,10 @@ DENY documents:delete (NoPermission)
 import { Authorizer } from "@jpowersdev/effect-permission"
 
 // Logs formatted denial trees at "Debug" (zero explanation overhead when Debug is disabled)
-const AppAuthorizer = Permissions.layer.pipe(Authorizer.logDenials())
+const AppAuthorizer = Policy.layer.pipe(Authorizer.logDenials())
 
 // Or log at a higher severity
-const WarnAuthorizer = Permissions.layer.pipe(Authorizer.logDenials({ level: "Warn" }))
+const WarnAuthorizer = Policy.layer.pipe(Authorizer.logDenials({ level: "Warn" }))
 ```
 
 `Authorizer.logDenials` checks `LogLevel.isEnabled(level)` before running `explain`:
@@ -118,7 +118,7 @@ const WarnAuthorizer = Permissions.layer.pipe(Authorizer.logDenials({ level: "Wa
 To route structured `Authorizer.Explanation` values to an audit log, queue, or metrics service instead of Effect's logger, use `Authorizer.tap`:
 
 ```ts
-const AuditedAuthorizer = Permissions.layer.pipe(
+const AuditedAuthorizer = Policy.layer.pipe(
   Authorizer.tap((explanation, request) =>
     explanation.decision._tag === "Deny"
       ? Effect.flatMap(AuditLog, (audit) => audit.recordDenial(request.action, explanation))
@@ -127,4 +127,4 @@ const AuditedAuthorizer = Permissions.layer.pipe(
 )
 ```
 
-Services required inside the callback (`AuditLog` above) propagate into the wrapped layer's requirements automatically, and direct `Permissions.explain` calls do not re-trigger `tap`.
+Services required inside the callback (`AuditLog` above) propagate into the wrapped layer's requirements automatically, and direct `Policy.explain` calls do not re-trigger `tap`.

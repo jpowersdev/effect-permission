@@ -72,7 +72,7 @@ export const SwapRules = Permission.resource(
   })
 )
 
-export const Permissions = Permission.make(CurrentPrincipal, {
+export const Policy = Permission.policy(CurrentPrincipal, {
   rules: [UnitRules, SwapRules],
   aliases: {
     "swaps:respond": ["swaps:read", "swaps:accept"]

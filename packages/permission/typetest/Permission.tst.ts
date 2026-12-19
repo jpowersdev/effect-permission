@@ -66,7 +66,7 @@ const OpsRules = Permission.actions(CurrentPrincipal, "ops", ({ principal }) => 
   }
 })
 
-const Permissions = Permission.make(CurrentPrincipal, {
+const Policy = Permission.policy(CurrentPrincipal, {
   rules: [PostRules, NoteRules, OpsRules],
   aliases: {
     "posts:manage": ["posts:read", "posts:update"]
@@ -157,7 +157,7 @@ describe("rules", () => {
       broken: "not a condition"
     }))
     expect<Permission.ActionsOf<typeof broken>>().type.toBe<"posts:read" | "posts:broken">()
-    expect(Permission.make(CurrentPrincipal, { rules: [broken] }).layer).type.toBe<
+    expect(Permission.policy(CurrentPrincipal, { rules: [broken] }).layer).type.toBe<
       Layer.Layer<Authorizer.Authorizer>
     >()
   })
@@ -172,7 +172,7 @@ describe("rules", () => {
       gated: Condition.custom("gated", () => Effect.flatMap(FeatureFlags, (flags) => flags.isEnabled("notes")))
     }))
     expect<Permission.ServicesOf<typeof rules>>().type.toBe<FeatureFlags>()
-    expect(Permission.make(CurrentPrincipal, { rules: [rules] }).layer).type.toBe<
+    expect(Permission.policy(CurrentPrincipal, { rules: [rules] }).layer).type.toBe<
       Layer.Layer<Authorizer.Authorizer, never, FeatureFlags>
     >()
   })
@@ -183,7 +183,7 @@ describe("rules", () => {
       edit: Condition.related(PostEditor, principal.subject.id, post.id)
     }))
     expect<Permission.ServicesOf<typeof relRules>>().type.toBe<Authorizer.Relations>()
-    expect(Permission.make(CurrentPrincipal, { rules: [relRules] }).layer).type.toBe<
+    expect(Permission.policy(CurrentPrincipal, { rules: [relRules] }).layer).type.toBe<
       Layer.Layer<Authorizer.Authorizer, never, Authorizer.Relations>
     >()
   })
@@ -216,14 +216,14 @@ describe("rules", () => {
   })
 
   it("rejects alias collisions with action names and unknown alias members", () => {
-    Permission.make(CurrentPrincipal, {
+    Permission.policy(CurrentPrincipal, {
       rules: [PostRules],
       aliases: {
         // @ts-expect-error Property '"alias name collides with action"' is missing
         "posts:read": ["posts:update"]
       }
     })
-    Permission.make(CurrentPrincipal, {
+    Permission.policy(CurrentPrincipal, {
       rules: [PostRules],
       aliases: {
         // @ts-expect-error Type '"posts:typo"' is not assignable to type '"posts:update" | "posts:read" | "posts:approve" | "posts:bad"'
@@ -232,11 +232,11 @@ describe("rules", () => {
     })
   })
 
-  it("rejects rule sets built for a different principal type in Permission.make", () => {
+  it("rejects rule sets built for a different principal type in Permission.policy", () => {
     const OtherRules = Permission.resource(UntypedPrincipal, "other", Note, () => ({
       read: Condition.always
     }))
-    Permission.make(CurrentPrincipal, {
+    Permission.policy(CurrentPrincipal, {
       // @ts-expect-error Type 'ResourceRules<Member, string, typeof Note, "other:read", never>' is not assignable to type 'RulesFor<Member, string & Brand<"ProfileId">>'
       rules: [OtherRules]
     })
@@ -271,43 +271,43 @@ describe("rules", () => {
   })
 })
 
-describe("Permissions", () => {
+describe("Policy", () => {
   it("types can, decide, canAny, require, guard, filter, plan, and limit", () => {
-    expect(Permissions.can("posts:read", post)).type.toBe<
+    expect(Policy.can("posts:read", post)).type.toBe<
       Effect.Effect<boolean, PermissionError.PermissionUnavailable, CurrentPrincipal | Authorizer.Authorizer>
     >()
-    expect(Permissions.decide("posts:read", post)).type.toBe<
+    expect(Policy.decide("posts:read", post)).type.toBe<
       Effect.Effect<
         Authorizer.Decision,
         PermissionError.PermissionUnavailable,
         CurrentPrincipal | Authorizer.Authorizer
       >
     >()
-    expect(Permissions.explain("posts:read", post)).type.toBe<
+    expect(Policy.explain("posts:read", post)).type.toBe<
       Effect.Effect<
         Authorizer.Explanation,
         PermissionError.PermissionUnavailable,
         CurrentPrincipal | Authorizer.Authorizer
       >
     >()
-    expect(Permissions.canAny("posts:read")).type.toBe<
+    expect(Policy.canAny("posts:read")).type.toBe<
       Effect.Effect<boolean, PermissionError.PermissionUnavailable, CurrentPrincipal | Authorizer.Authorizer>
     >()
-    expect(Permissions.require("posts:read", post)).type.toBe<
+    expect(Policy.require("posts:read", post)).type.toBe<
       Effect.Effect<
         Permission.Authorized<"posts:read", Post>,
         PermissionError.PermissionError,
         CurrentPrincipal | Authorizer.Authorizer
       >
     >()
-    expect(Effect.succeed(post).pipe(Effect.flatMap(Permissions.require("posts:read")))).type.toBe<
+    expect(Effect.succeed(post).pipe(Effect.flatMap(Policy.require("posts:read")))).type.toBe<
       Effect.Effect<
         Permission.Authorized<"posts:read", Post>,
         PermissionError.PermissionError,
         CurrentPrincipal | Authorizer.Authorizer
       >
     >()
-    expect(Permissions.authenticated("posts:read")).type.toBe<
+    expect(Policy.authenticated("posts:read")).type.toBe<
       Effect.Effect<
         Principal.Authenticated<Member, ProfileId>,
         PermissionError.Unauthenticated,
@@ -318,17 +318,17 @@ describe("Permissions", () => {
     const savePost = (_post: Permission.Authorized<"posts:update", Post>) => Effect.void
     const dynamicAction = "posts:read" as "posts:read" | "posts:update"
     Effect.gen(function*() {
-      const authorized = yield* Permissions.require(dynamicAction, post)
+      const authorized = yield* Policy.require(dynamicAction, post)
       // @ts-expect-error Property '"posts:update"' is missing in type '{ readonly "posts:read": true; }'
       return yield* savePost(authorized)
     })
-    expect(Effect.succeed(42).pipe(Permissions.guard("posts:read", post))).type.toBe<
+    expect(Effect.succeed(42).pipe(Policy.guard("posts:read", post))).type.toBe<
       Effect.Effect<number, PermissionError.PermissionError, CurrentPrincipal | Authorizer.Authorizer>
     >()
-    expect(Permissions.filter("posts:read", [post])).type.toBe<
+    expect(Policy.filter("posts:read", [post])).type.toBe<
       Effect.Effect<Array<Post>, PermissionError.PermissionUnavailable, CurrentPrincipal | Authorizer.Authorizer>
     >()
-    expect(Permissions.plan("posts:read")).type.toBe<
+    expect(Policy.plan("posts:read")).type.toBe<
       Effect.Effect<
         Condition.Condition,
         PermissionError.PermissionUnavailable,
@@ -337,38 +337,38 @@ describe("Permissions", () => {
     >()
 
     const authed = Principal.make({ subject: ProfileId.make("p-1"), attributes: { editor: true } })
-    expect(Permissions.limit(authed, ["posts:manage", "ops:diagnostics"])).type.toBe<
+    expect(Policy.limit(authed, ["posts:manage", "ops:diagnostics"])).type.toBe<
       Principal.Authenticated<Member, ProfileId>
     >()
     // @ts-expect-error Type '"posts:typo"' is not assignable to type '"posts:update" | "posts:read" | "posts:approve" | "notes:edit" | "ops:diagnostics" | "ops:bust-cache" | "posts:manage"'
-    Permissions.limit(authed, ["posts:typo"])
+    Policy.limit(authed, ["posts:typo"])
   })
 
   it("supports resource-less capability rules without a schema", () => {
-    expect(Permissions.can("ops:diagnostics")).type.toBe<
+    expect(Policy.can("ops:diagnostics")).type.toBe<
       Effect.Effect<boolean, PermissionError.PermissionUnavailable, CurrentPrincipal | Authorizer.Authorizer>
     >()
-    expect(Permissions.decide("ops:diagnostics")).type.toBe<
+    expect(Policy.decide("ops:diagnostics")).type.toBe<
       Effect.Effect<
         Authorizer.Decision,
         PermissionError.PermissionUnavailable,
         CurrentPrincipal | Authorizer.Authorizer
       >
     >()
-    expect(Permissions.explain("ops:diagnostics")).type.toBe<
+    expect(Policy.explain("ops:diagnostics")).type.toBe<
       Effect.Effect<
         Authorizer.Explanation,
         PermissionError.PermissionUnavailable,
         CurrentPrincipal | Authorizer.Authorizer
       >
     >()
-    expect(Permissions.require("ops:bust-cache")).type.toBe<
+    expect(Policy.require("ops:bust-cache")).type.toBe<
       Effect.Effect<void, PermissionError.PermissionError, CurrentPrincipal | Authorizer.Authorizer>
     >()
-    expect(Effect.succeed("ok").pipe(Permissions.guard("ops:bust-cache"))).type.toBe<
+    expect(Effect.succeed("ok").pipe(Policy.guard("ops:bust-cache"))).type.toBe<
       Effect.Effect<string, PermissionError.PermissionError, CurrentPrincipal | Authorizer.Authorizer>
     >()
-    expect(Permissions.require("notes:edit", note)).type.toBe<
+    expect(Policy.require("notes:edit", note)).type.toBe<
       Effect.Effect<
         Permission.Authorized<"notes:edit", Note>,
         PermissionError.PermissionError,
@@ -376,7 +376,7 @@ describe("Permissions", () => {
       >
     >()
     // @ts-expect-error Argument of type 'string' is not assignable to parameter of type 'HasNoResource<"ops:diagnostics">'
-    Permissions.plan("ops:diagnostics")
+    Policy.plan("ops:diagnostics")
   })
 
   it("types Authorizer.logDenials and Authorizer.tap layer combinators", () => {
@@ -385,14 +385,14 @@ describe("Permissions", () => {
       { readonly record: (entry: Authorizer.Explanation) => Effect.Effect<void> }
     >()("@jpowersdev/effect-permission/typetest/Permission.tst/AuditSink") {}
 
-    expect(Permissions.layer.pipe(Authorizer.logDenials())).type.toBe<Layer.Layer<Authorizer.Authorizer>>()
-    expect(Permissions.layer.pipe(Authorizer.logDenials({ level: "Warn" }))).type.toBe<
+    expect(Policy.layer.pipe(Authorizer.logDenials())).type.toBe<Layer.Layer<Authorizer.Authorizer>>()
+    expect(Policy.layer.pipe(Authorizer.logDenials({ level: "Warn" }))).type.toBe<
       Layer.Layer<Authorizer.Authorizer>
     >()
-    expect(Authorizer.logDenials(Permissions.layer)).type.toBe<Layer.Layer<Authorizer.Authorizer>>()
-    expect(Authorizer.logDenials(Permissions.layer, { level: "Warn" })).type.toBe<Layer.Layer<Authorizer.Authorizer>>()
+    expect(Authorizer.logDenials(Policy.layer)).type.toBe<Layer.Layer<Authorizer.Authorizer>>()
+    expect(Authorizer.logDenials(Policy.layer, { level: "Warn" })).type.toBe<Layer.Layer<Authorizer.Authorizer>>()
     expect(
-      Permissions.layer.pipe(
+      Policy.layer.pipe(
         Authorizer.tap((explanation) => Effect.flatMap(AuditSink, (sink) => sink.record(explanation)))
       )
     ).type.toBe<Layer.Layer<Authorizer.Authorizer, never, AuditSink>>()

@@ -15,13 +15,13 @@ import {
   type Member,
   memberships,
   nurse,
-  Permissions,
+  Policy,
   swap,
   Unit,
   units
 } from "./utils.ts"
 
-const TestLayer = Permissions.layer.pipe(Layer.provide(Authorizer.layerRelationsMemory(memberships)))
+const TestLayer = Policy.layer.pipe(Layer.provide(Authorizer.layerRelationsMemory(memberships)))
 
 const as =
   (principal: Principal.Principal<Member>) =>
@@ -38,10 +38,10 @@ describe("Permission", () => {
     it.effect("allows through attributes, relations, or a super-admin flag", () =>
       Effect.gen(function*() {
         const [u1, u2, u3] = units
-        const r1 = yield* Permissions.require("units:read", u1).pipe(as(nurse))
-        const r2 = yield* Permissions.require("units:read", u2).pipe(as(nurse))
-        const d3 = yield* denial(Permissions.require("units:read", u3).pipe(as(nurse)))
-        const r3 = yield* Permissions.require("units:read", u3).pipe(as(admin))
+        const r1 = yield* Policy.require("units:read", u1).pipe(as(nurse))
+        const r2 = yield* Policy.require("units:read", u2).pipe(as(nurse))
+        const d3 = yield* denial(Policy.require("units:read", u3).pipe(as(nurse)))
+        const r3 = yield* Policy.require("units:read", u3).pipe(as(admin))
         assert.strictEqual(r1, u1) // home hospital
         assert.strictEqual(r2, u2) // unit membership
         assert.strictEqual(d3, "PermissionDenied:NoPermission")
@@ -51,8 +51,8 @@ describe("Permission", () => {
     it.effect("denies guests and allows the system", () =>
       Effect.gen(function*() {
         const [u1] = units
-        const guestDenial = yield* denial(Permissions.require("units:read", u1).pipe(as(Principal.guest)))
-        const systemAllowed = yield* Permissions.require("units:read", u1).pipe(as(Principal.system("nightly-sync")))
+        const guestDenial = yield* denial(Policy.require("units:read", u1).pipe(as(Principal.guest)))
+        const systemAllowed = yield* Policy.require("units:read", u1).pipe(as(Principal.system("nightly-sync")))
         assert.strictEqual(guestDenial, "Unauthenticated")
         assert.strictEqual(systemAllowed, u1)
       }))
@@ -60,24 +60,24 @@ describe("Permission", () => {
     it.effect("lets forbid override check", () =>
       Effect.gen(function*() {
         const accepted = swap({ status: "accepted" })
-        yield* Permissions.require("swaps:approve", accepted).pipe(as(manager))
+        yield* Policy.require("swaps:approve", accepted).pipe(as(manager))
         const impersonating = Principal.make({
           subject: manager.subject,
           attributes: { ...manager.attributes, isImpersonating: true }
         })
-        const result = yield* denial(Permissions.require("swaps:approve", accepted).pipe(as(impersonating)))
+        const result = yield* denial(Policy.require("swaps:approve", accepted).pipe(as(impersonating)))
         assert.strictEqual(result, "PermissionDenied:Forbidden")
       }))
 
     it.effect("applies typed limits, expanded through aliases", () =>
       Effect.gen(function*() {
-        const viaText = Permissions.limit(nurse, ["swaps:respond"])
-        yield* Permissions.require("swaps:accept", swap({})).pipe(as(viaText))
-        const nurseLimit = yield* denial(Permissions.require("units:read", units[0]).pipe(as(viaText)))
+        const viaText = Policy.limit(nurse, ["swaps:respond"])
+        yield* Policy.require("swaps:accept", swap({})).pipe(as(viaText))
+        const nurseLimit = yield* denial(Policy.require("units:read", units[0]).pipe(as(viaText)))
         assert.strictEqual(nurseLimit, "PermissionDenied:Limit")
-        const managerViaText = pipe(manager, Permissions.limit(["swaps:respond"]))
+        const managerViaText = pipe(manager, Policy.limit(["swaps:respond"]))
         const managerLimit = yield* denial(
-          Permissions.require("swaps:approve", swap({ status: "accepted" })).pipe(as(managerViaText))
+          Policy.require("swaps:approve", swap({ status: "accepted" })).pipe(as(managerViaText))
         )
         assert.strictEqual(managerLimit, "PermissionDenied:Limit")
       }))
@@ -86,27 +86,27 @@ describe("Permission", () => {
       Effect.gen(function*() {
         const [u1, , u3] = units
         const authorized = yield* Effect.succeed(u1).pipe(
-          Effect.flatMap(Permissions.require("units:read")),
+          Effect.flatMap(Policy.require("units:read")),
           as(nurse)
         )
         assert.strictEqual(authorized, u1)
         const denied = yield* denial(
-          Effect.succeed(u3).pipe(Effect.flatMap(Permissions.require("units:read")), as(nurse))
+          Effect.succeed(u3).pipe(Effect.flatMap(Policy.require("units:read")), as(nurse))
         )
         assert.strictEqual(denied, "PermissionDenied:NoPermission")
       }))
 
     it.effect("resolves the authenticated principal and rejects guests via authenticated", () =>
       Effect.gen(function*() {
-        const authed = yield* Permissions.authenticated().pipe(as(nurse))
+        const authed = yield* Policy.authenticated().pipe(as(nurse))
         assert.strictEqual(authed.subject.id, "p-nurse")
 
-        const guestErr = yield* Effect.flip(Permissions.authenticated("units:read").pipe(as(Principal.guest)))
+        const guestErr = yield* Effect.flip(Policy.authenticated("units:read").pipe(as(Principal.guest)))
         assert.strictEqual(guestErr._tag, "Unauthenticated")
         assert.strictEqual(guestErr.action, "units:read")
 
         const systemErr = yield* Effect.flip(
-          Permissions.authenticated("units:read").pipe(as(Principal.system("cron")))
+          Policy.authenticated("units:read").pipe(as(Principal.system("cron")))
         )
         assert.strictEqual(systemErr._tag, "Unauthenticated")
         assert.strictEqual(systemErr.action, "units:read")
@@ -125,7 +125,7 @@ describe("Permission", () => {
             )
           })
         )
-        const CustomPerms = Permission.make(CurrentPrincipal, { rules: [CustomUnitRules] })
+        const CustomPerms = Permission.policy(CurrentPrincipal, { rules: [CustomUnitRules] })
         const run =
           (principal: Principal.Principal<Member>) =>
           <A, E>(effect: Effect.Effect<A, E, CurrentPrincipal | Authorizer.Authorizer>) =>
@@ -141,9 +141,9 @@ describe("Permission", () => {
   describe("can, decide, and canAny", () => {
     it.effect("returns boolean from can and full Decision from decide", () =>
       Effect.gen(function*() {
-        const allowed = yield* Permissions.can("units:read", units[0]).pipe(as(nurse))
-        const denied = yield* Permissions.can("units:read", units[2]).pipe(as(nurse))
-        const decision = yield* Permissions.decide("units:read", units[2]).pipe(as(nurse))
+        const allowed = yield* Policy.can("units:read", units[0]).pipe(as(nurse))
+        const denied = yield* Policy.can("units:read", units[2]).pipe(as(nurse))
+        const decision = yield* Policy.decide("units:read", units[2]).pipe(as(nurse))
         assert.isTrue(allowed)
         assert.isFalse(denied)
         assert.deepStrictEqual(decision, Authorizer.deny("units:read", "NoPermission"))
@@ -151,9 +151,9 @@ describe("Permission", () => {
 
     it.effect("checks whether a principal could perform an action at all via canAny", () =>
       Effect.gen(function*() {
-        const nurseCanUpdate = yield* Permissions.canAny("units:update").pipe(as(nurse))
-        const managerCanUpdate = yield* Permissions.canAny("units:update").pipe(as(manager))
-        const guestCanRead = yield* Permissions.canAny("units:read").pipe(as(Principal.guest))
+        const nurseCanUpdate = yield* Policy.canAny("units:update").pipe(as(nurse))
+        const managerCanUpdate = yield* Policy.canAny("units:update").pipe(as(manager))
+        const guestCanRead = yield* Policy.canAny("units:read").pipe(as(Principal.guest))
         assert.isFalse(nurseCanUpdate)
         assert.isTrue(managerCanUpdate)
         assert.isFalse(guestCanRead)
@@ -169,11 +169,11 @@ describe("Permission", () => {
           return "ran"
         })
 
-        const allowed = yield* effect.pipe(Permissions.guard("units:read", units[0]), as(nurse))
+        const allowed = yield* effect.pipe(Policy.guard("units:read", units[0]), as(nurse))
         assert.strictEqual(allowed, "ran")
         assert.strictEqual(calls, 1)
 
-        const denied = yield* denial(effect.pipe(Permissions.guard("units:read", units[2]), as(nurse)))
+        const denied = yield* denial(effect.pipe(Policy.guard("units:read", units[2]), as(nurse)))
         assert.strictEqual(denied, "PermissionDenied:NoPermission")
         assert.strictEqual(calls, 1)
       }))
@@ -182,13 +182,13 @@ describe("Permission", () => {
   describe("filter and plan", () => {
     it.effect("filters an iterable of resources in memory", () =>
       Effect.gen(function*() {
-        const visible = yield* Permissions.filter("units:read", units).pipe(as(nurse))
+        const visible = yield* Policy.filter("units:read", units).pipe(as(nurse))
         assert.deepStrictEqual(visible.map((unit) => unit.id), ["u-1", "u-2"])
       }))
 
     it.effect("plans the simplified condition a resource must satisfy", () =>
       Effect.gen(function*() {
-        const condition = yield* Permissions.plan("units:read").pipe(as(nurse))
+        const condition = yield* Policy.plan("units:read").pipe(as(nurse))
         const visible = yield* Effect.filter(units, (unit) =>
           Condition.evaluate(condition, {
             principal: undefined,
@@ -197,14 +197,14 @@ describe("Permission", () => {
               Effect.succeed(memberships.some((m) => m.subject === subject && m.object === object))
           }))
         assert.deepStrictEqual(visible.map((unit) => unit.id), ["u-1", "u-2"])
-        const adminPlan = yield* Permissions.plan("units:read").pipe(as(admin))
+        const adminPlan = yield* Policy.plan("units:read").pipe(as(admin))
         assert.isTrue(Condition.isAlways(adminPlan))
       }))
 
     it.effect("returns never when the principal could never pass", () =>
       Effect.gen(function*() {
-        const nurseUpdate = yield* Permissions.plan("units:update").pipe(as(nurse))
-        const guestRead = yield* Permissions.plan("units:read").pipe(as(Principal.guest))
+        const nurseUpdate = yield* Policy.plan("units:update").pipe(as(nurse))
+        const guestRead = yield* Policy.plan("units:read").pipe(as(Principal.guest))
         assert.isTrue(Condition.isNever(nurseUpdate))
         assert.isTrue(Condition.isNever(guestRead))
       }))
@@ -237,7 +237,7 @@ describe("Permission", () => {
           },
           tag: Condition.not(Condition.oneOf(doc.tag, []))
         }))
-        const DocPerms = Permission.make(UserPrincipal, { rules: [DocRules] })
+        const DocPerms = Permission.policy(UserPrincipal, { rules: [DocRules] })
 
         const callers = [
           Principal.make({ subject: "u-true", attributes: { mfaVerified: true } }),
@@ -286,8 +286,8 @@ describe("Permission", () => {
         assert.deepStrictEqual(undefMfa, Authorizer.deny("docs:write", "Forbidden"))
       }))
 
-    it("memoizes Permissions.layer so repeated accesses return the same layer instance", () => {
-      assert.strictEqual(Permissions.layer, Permissions.layer)
+    it("memoizes Policy.layer so repeated accesses return the same layer instance", () => {
+      assert.strictEqual(Policy.layer, Policy.layer)
     })
   })
 
@@ -302,7 +302,7 @@ describe("Permission", () => {
       Principal.Principal<LazyMember>
     >()("@jpowersdev/effect-permission/test/Permission.test/LazyPrincipal") {}
 
-    const LazyPermissions = Permission.make(LazyPrincipal, {
+    const LazyPolicy = Permission.policy(LazyPrincipal, {
       rules: [
         Permission.resource(LazyPrincipal, "units", Unit, ({ principal, resource: unit }) => ({
           read: Condition.or(
@@ -326,7 +326,7 @@ describe("Permission", () => {
         }
       })
       const run = <A, E2>(effect: Effect.Effect<A, E2, LazyPrincipal | Authorizer.Authorizer>) =>
-        effect.pipe(Effect.provideService(LazyPrincipal, principal), Effect.provide(LazyPermissions.layer))
+        effect.pipe(Effect.provideService(LazyPrincipal, principal), Effect.provide(LazyPolicy.layer))
       return { principal, loads, run }
     }
 
@@ -334,16 +334,16 @@ describe("Permission", () => {
       Effect.gen(function*() {
         const [u1, u2] = units
         const admin = signIn(true, Effect.succeed("h-9"))
-        yield* admin.run(LazyPermissions.require("units:read", u2))
-        const adminPlan = yield* admin.run(LazyPermissions.plan("units:read"))
+        yield* admin.run(LazyPolicy.require("units:read", u2))
+        const adminPlan = yield* admin.run(LazyPolicy.plan("units:read"))
         assert.isTrue(Condition.isAlways(adminPlan))
         assert.strictEqual(admin.loads.count, 0)
 
         const nurse = signIn(false, Effect.succeed("h-1"))
-        yield* nurse.run(LazyPermissions.require("units:read", u1))
-        const nurseDenial = yield* denial(nurse.run(LazyPermissions.require("units:read", u2)))
+        yield* nurse.run(LazyPolicy.require("units:read", u1))
+        const nurseDenial = yield* denial(nurse.run(LazyPolicy.require("units:read", u2)))
         assert.strictEqual(nurseDenial, "PermissionDenied:NoPermission")
-        const plan = yield* nurse.run(LazyPermissions.plan("units:read"))
+        const plan = yield* nurse.run(LazyPolicy.plan("units:read"))
         assert.strictEqual(plan._tag === "Compare" && plan.right, "h-1")
         const homeHospitalId = yield* nurse.principal.attributes.homeHospitalId
         assert.strictEqual(homeHospitalId, "h-1")
@@ -353,9 +353,9 @@ describe("Permission", () => {
     it.effect("fails with PermissionUnavailable when an attribute can't load", () =>
       Effect.gen(function*() {
         const nurse = signIn(false, Effect.fail("database down"))
-        const requireDenial = yield* denial(nurse.run(LazyPermissions.require("units:read", units[0])))
+        const requireDenial = yield* denial(nurse.run(LazyPolicy.require("units:read", units[0])))
         assert.strictEqual(requireDenial, "PermissionUnavailable")
-        const planDenial = yield* denial(nurse.run(LazyPermissions.plan("units:read")))
+        const planDenial = yield* denial(nurse.run(LazyPolicy.plan("units:read")))
         assert.strictEqual(planDenial, "PermissionUnavailable")
         assert.strictEqual(nurse.loads.count, 1)
       }))
@@ -377,7 +377,7 @@ describe("Permission", () => {
       const a = Permission.resource(CurrentPrincipal, "units", Unit, () => ({ read: Condition.always }))
       const b = Permission.resource(CurrentPrincipal, "units", Unit, () => ({ read: Condition.always }))
       assert.throws(
-        () => Permission.make(CurrentPrincipal, { rules: [a, b] }),
+        () => Permission.policy(CurrentPrincipal, { rules: [a, b] }),
         /declared twice/
       )
     })
@@ -389,7 +389,7 @@ describe("Permission", () => {
       }))
       assert.throws(
         () =>
-          Permission.make(CurrentPrincipal, {
+          Permission.policy(CurrentPrincipal, {
             rules: [a],
             aliases: { "units:read": ["units:update"] } as any
           }),
@@ -397,7 +397,7 @@ describe("Permission", () => {
       )
       assert.throws(
         () =>
-          Permission.make(CurrentPrincipal, {
+          Permission.policy(CurrentPrincipal, {
             rules: [a],
             aliases: { "units:all": ["units:missing"] } as any
           }),
@@ -405,7 +405,7 @@ describe("Permission", () => {
       )
       assert.throws(
         () =>
-          Permission.make(CurrentPrincipal, {
+          Permission.policy(CurrentPrincipal, {
             rules: [a],
             aliases: {
               "units:a": ["units:b"],
@@ -432,14 +432,14 @@ describe("Permission", () => {
       }
     })
 
-    const OpsPermissions = Permission.make(CurrentPrincipal, {
+    const OpsPolicy = Permission.policy(CurrentPrincipal, {
       rules: [OpsRules],
       aliases: {
         "ops:readonly": ["ops:diagnostics"]
       }
     })
 
-    const OpsLayer = OpsPermissions.layer.pipe(
+    const OpsLayer = OpsPolicy.layer.pipe(
       Layer.provide(Authorizer.layerRelationsMemory([OpsGrant.of("p-manager", "prod")]))
     )
 
@@ -450,19 +450,19 @@ describe("Permission", () => {
 
     it.effect("checks and guards capabilities with a single action argument", () =>
       Effect.gen(function*() {
-        const adminCan = yield* OpsPermissions.can("ops:diagnostics").pipe(asOps(admin))
-        const nurseCan = yield* OpsPermissions.can("ops:diagnostics").pipe(asOps(nurse))
-        const nurseDecision = yield* OpsPermissions.decide("ops:diagnostics").pipe(asOps(nurse))
+        const adminCan = yield* OpsPolicy.can("ops:diagnostics").pipe(asOps(admin))
+        const nurseCan = yield* OpsPolicy.can("ops:diagnostics").pipe(asOps(nurse))
+        const nurseDecision = yield* OpsPolicy.decide("ops:diagnostics").pipe(asOps(nurse))
         assert.isTrue(adminCan)
         assert.isFalse(nurseCan)
         assert.deepStrictEqual(nurseDecision, Authorizer.deny("ops:diagnostics", "NoPermission"))
 
-        const allowed = yield* OpsPermissions.require("ops:bust-cache").pipe(asOps(admin))
+        const allowed = yield* OpsPolicy.require("ops:bust-cache").pipe(asOps(admin))
         assert.isUndefined(allowed)
-        const guarded = yield* Effect.succeed("busted").pipe(OpsPermissions.guard("ops:bust-cache"), asOps(admin))
+        const guarded = yield* Effect.succeed("busted").pipe(OpsPolicy.guard("ops:bust-cache"), asOps(admin))
         assert.strictEqual(guarded, "busted")
         const nurseDenial = yield* denial(
-          Effect.succeed("busted").pipe(OpsPermissions.guard("ops:bust-cache"), asOps(nurse))
+          Effect.succeed("busted").pipe(OpsPolicy.guard("ops:bust-cache"), asOps(nurse))
         )
         assert.strictEqual(nurseDenial, "PermissionDenied:NoPermission")
       }))
@@ -470,8 +470,8 @@ describe("Permission", () => {
     it.effect("evaluates relations during plan/canAny for resource-less actions", () =>
       Effect.gen(function*() {
         // Manager has the OpsGrant relation, nurse does not
-        const managerCanDeploy = yield* OpsPermissions.canAny("ops:deploy").pipe(asOps(manager))
-        const nurseCanDeploy = yield* OpsPermissions.canAny("ops:deploy").pipe(asOps(nurse))
+        const managerCanDeploy = yield* OpsPolicy.canAny("ops:deploy").pipe(asOps(manager))
+        const nurseCanDeploy = yield* OpsPolicy.canAny("ops:deploy").pipe(asOps(nurse))
         assert.isTrue(managerCanDeploy)
         assert.isFalse(nurseCanDeploy)
       }))
@@ -482,17 +482,17 @@ describe("Permission", () => {
           subject: admin.subject,
           attributes: { ...admin.attributes, isImpersonating: true }
         })
-        const forbidden = yield* denial(OpsPermissions.require("ops:bust-cache").pipe(asOps(impersonating)))
+        const forbidden = yield* denial(OpsPolicy.require("ops:bust-cache").pipe(asOps(impersonating)))
         assert.strictEqual(forbidden, "PermissionDenied:Forbidden")
 
-        const limited = OpsPermissions.limit(admin, ["ops:readonly"])
-        yield* OpsPermissions.require("ops:diagnostics").pipe(asOps(limited))
-        const limitDenial = yield* denial(OpsPermissions.require("ops:bust-cache").pipe(asOps(limited)))
+        const limited = OpsPolicy.limit(admin, ["ops:readonly"])
+        yield* OpsPolicy.require("ops:diagnostics").pipe(asOps(limited))
+        const limitDenial = yield* denial(OpsPolicy.require("ops:bust-cache").pipe(asOps(limited)))
         assert.strictEqual(limitDenial, "PermissionDenied:Limit")
 
-        const guestDenial = yield* denial(OpsPermissions.require("ops:diagnostics").pipe(asOps(Principal.guest)))
+        const guestDenial = yield* denial(OpsPolicy.require("ops:diagnostics").pipe(asOps(Principal.guest)))
         assert.strictEqual(guestDenial, "Unauthenticated")
-        yield* OpsPermissions.require("ops:bust-cache").pipe(asOps(Principal.system("cron")))
+        yield* OpsPolicy.require("ops:bust-cache").pipe(asOps(Principal.system("cron")))
       }))
   })
 
@@ -512,28 +512,28 @@ describe("Permission", () => {
           read: Condition.always,
           update: principal.attributes.managesUnits
         }))
-        const ScopedPermissions = Permission.make(CurrentPrincipal, { rules: [ScopedUnitRules] })
+        const ScopedPolicy = Permission.policy(CurrentPrincipal, { rules: [ScopedUnitRules] })
         const run =
           (principal: Principal.Principal<Member>) =>
           <A, E>(effect: Effect.Effect<A, E, CurrentPrincipal | Authorizer.Authorizer>) =>
-            effect.pipe(Effect.provideService(CurrentPrincipal, principal), Effect.provide(ScopedPermissions.layer))
+            effect.pipe(Effect.provideService(CurrentPrincipal, principal), Effect.provide(ScopedPolicy.layer))
 
         // Same hospital allowed, other hospital denied automatically
-        yield* ScopedPermissions.require("units:read", units[0]).pipe(run(nurse))
-        const crossTenant = yield* denial(ScopedPermissions.require("units:read", units[1]).pipe(run(nurse)))
+        yield* ScopedPolicy.require("units:read", units[0]).pipe(run(nurse))
+        const crossTenant = yield* denial(ScopedPolicy.require("units:read", units[1]).pipe(run(nurse)))
         assert.strictEqual(crossTenant, "PermissionDenied:NoPermission")
 
         // Action rule still applies on top of the scope
-        const nonManager = yield* denial(ScopedPermissions.require("units:update", units[0]).pipe(run(nurse)))
+        const nonManager = yield* denial(ScopedPolicy.require("units:update", units[0]).pipe(run(nurse)))
         assert.strictEqual(nonManager, "PermissionDenied:NoPermission")
-        yield* ScopedPermissions.require("units:update", units[0]).pipe(run(manager))
+        yield* ScopedPolicy.require("units:update", units[0]).pipe(run(manager))
 
         // Base forbid applies across actions
         const impersonating = Principal.make({
           subject: manager.subject,
           attributes: { ...manager.attributes, isImpersonating: true }
         })
-        const forbidden = yield* denial(ScopedPermissions.require("units:read", units[0]).pipe(run(impersonating)))
+        const forbidden = yield* denial(ScopedPolicy.require("units:read", units[0]).pipe(run(impersonating)))
         assert.strictEqual(forbidden, "PermissionDenied:Forbidden")
       }))
 
@@ -573,7 +573,7 @@ describe("Permission", () => {
             )
           })
         )
-        const StaffPermissions = Permission.make(StaffPrincipal, { rules: [ConnectionRules] })
+        const StaffPolicy = Permission.policy(StaffPrincipal, { rules: [ConnectionRules] })
 
         const connA = Connection.make({ id: "conn-a", name: "North EHR" })
         const connB = Connection.make({ id: "conn-b", name: "South EHR" })
@@ -582,7 +582,7 @@ describe("Permission", () => {
         const runAs =
           (principal: Principal.Principal<Staff>) =>
           <A, E>(effect: Effect.Effect<A, E, StaffPrincipal | Authorizer.Authorizer>) =>
-            effect.pipe(Effect.provideService(StaffPrincipal, principal), Effect.provide(StaffPermissions.layer))
+            effect.pipe(Effect.provideService(StaffPrincipal, principal), Effect.provide(StaffPolicy.layer))
 
         // Admin in conn-a, viewer in conn-b, no access to conn-c
         const mixedStaff = Principal.make({
@@ -594,15 +594,15 @@ describe("Permission", () => {
         })
 
         // Can read both A and B, denied on C
-        const readable = yield* StaffPermissions.filter("connections:read", [connA, connB, connC]).pipe(
+        const readable = yield* StaffPolicy.filter("connections:read", [connA, connB, connC]).pipe(
           runAs(mixedStaff)
         )
         assert.deepStrictEqual(readable.map((c) => c.id), ["conn-a", "conn-b"])
 
         // Can update A, denied on B (viewer only)
-        yield* StaffPermissions.require("connections:update", connA).pipe(runAs(mixedStaff))
+        yield* StaffPolicy.require("connections:update", connA).pipe(runAs(mixedStaff))
         const viewerUpdate = yield* denial(
-          StaffPermissions.require("connections:update", connB).pipe(runAs(mixedStaff))
+          StaffPolicy.require("connections:update", connB).pipe(runAs(mixedStaff))
         )
         assert.strictEqual(viewerUpdate, "PermissionDenied:NoPermission")
 
@@ -614,7 +614,7 @@ describe("Permission", () => {
             rolesByConnection: Principal.lazy(Effect.succeed({ admin: [], viewer: ["conn-b"] }))
           }
         })
-        const canUpdateAny = yield* StaffPermissions.canAny("connections:update").pipe(runAs(viewerOnly))
+        const canUpdateAny = yield* StaffPolicy.canAny("connections:update").pipe(runAs(viewerOnly))
         assert.isFalse(canUpdateAny)
 
         // Super-admin short-circuits before loading rolesByConnection
@@ -629,14 +629,14 @@ describe("Permission", () => {
             }))
           }
         })
-        yield* StaffPermissions.require("connections:update", connC).pipe(runAs(superAdmin))
+        yield* StaffPolicy.require("connections:update", connC).pipe(runAs(superAdmin))
         assert.strictEqual(loads, 0)
       }))
   })
 
   describe("introspection", () => {
     it("describes actions, relations, custom checks, and aliases as a Schema-validated PermissionMap", () => {
-      const map = PermissionMap.describe(Permissions, {
+      const map = PermissionMap.describe(Policy, {
         app: "hospital-api",
         description: "Shift swap and unit authorization rules."
       })
@@ -664,7 +664,7 @@ describe("Permission", () => {
     })
 
     it("escapes control characters cleanly in JSON output", () => {
-      const map = PermissionMap.describe(Permissions, {
+      const map = PermissionMap.describe(Policy, {
         app: "ctrl\b\f\u0001app",
         description: "Line 1\nLine 2\t\"quoted\""
       })
@@ -677,19 +677,19 @@ describe("Permission", () => {
       const CustomRules = Permission.resource(CurrentPrincipal, "units", Unit, () => ({
         audit: Condition.custom("audit-window", () => Effect.succeed(true))
       }))
-      const CustomPermissions = Permission.make(CurrentPrincipal, { rules: [CustomRules] })
-      const map = PermissionMap.describe(CustomPermissions)
+      const CustomPolicy = Permission.policy(CurrentPrincipal, { rules: [CustomRules] })
+      const map = PermissionMap.describe(CustomPolicy)
       assert.deepStrictEqual(map.actions[0].customChecks, ["audit-window"])
     })
 
     it("formats permission maps as indented trees in text and Markdown", () => {
-      const text = PermissionMap.format(Permissions)
+      const text = PermissionMap.format(Policy)
       assert.include(text, "Actions\n  units:read (Unit)")
       assert.include(text, "    allow when any of:\n      attributes.isSuperAdmin")
       assert.include(text, "    forbid when attributes.isImpersonating")
       assert.include(text, "Aliases\n  swaps:respond  -> swaps:read, swaps:accept")
 
-      const markdown = PermissionMap.format(Permissions, { format: "markdown" })
+      const markdown = PermissionMap.format(Policy, { format: "markdown" })
       assert.include(markdown, "## Actions\n\n```")
       assert.include(markdown, "units:read (Unit)\n  allow when any of:\n    attributes.isSuperAdmin")
       assert.include(markdown, "  forbid when attributes.isImpersonating")
@@ -704,7 +704,7 @@ describe("Permission", () => {
         const acceptedSwap = swap({ status: "accepted" })
 
         // Allowed swap approval (forbid clear, check passed)
-        const allowed = yield* Permissions.explain("swaps:approve", acceptedSwap).pipe(as(manager))
+        const allowed = yield* Policy.explain("swaps:approve", acceptedSwap).pipe(as(manager))
         assert.strictEqual(allowed.decision._tag, "Allow")
         assert.strictEqual(allowed.source, "check")
         assert.strictEqual(allowed.forbid?.outcome, "false")
@@ -713,7 +713,7 @@ describe("Permission", () => {
         assert.include(Authorizer.formatExplanation(allowed), "[false] attributes.isImpersonating")
 
         // Denied by check (NoPermission)
-        const noPerm = yield* Permissions.explain("swaps:approve", acceptedSwap).pipe(as(nurse))
+        const noPerm = yield* Policy.explain("swaps:approve", acceptedSwap).pipe(as(nurse))
         assert.deepStrictEqual(noPerm.decision, Authorizer.deny("swaps:approve", "NoPermission"))
         assert.strictEqual(noPerm.source, "check")
         assert.strictEqual(noPerm.forbid?.outcome, "false")
@@ -725,7 +725,7 @@ describe("Permission", () => {
           subject: manager.subject,
           attributes: { ...manager.attributes, isImpersonating: true }
         })
-        const forbidden = yield* Permissions.explain("swaps:approve", acceptedSwap).pipe(as(impersonating))
+        const forbidden = yield* Policy.explain("swaps:approve", acceptedSwap).pipe(as(impersonating))
         assert.deepStrictEqual(forbidden.decision, Authorizer.deny("swaps:approve", "Forbidden"))
         assert.strictEqual(forbidden.source, "forbid")
         assert.strictEqual(forbidden.forbid?.outcome, "true")
@@ -743,18 +743,18 @@ describe("Permission", () => {
     it.effect("explains fail-closed unknown forbid, prechecks, resource-less rules, and custom authorizer fallback", () =>
       Effect.gen(function*() {
         // Prechecks: guest, system, limit
-        const guest = yield* Permissions.explain("units:read", units[0]).pipe(as(Principal.guest))
+        const guest = yield* Policy.explain("units:read", units[0]).pipe(as(Principal.guest))
         assert.strictEqual(guest.source, "guest")
         assert.deepStrictEqual(guest.decision, Authorizer.deny("units:read", "Unauthenticated"))
         assert.include(Authorizer.formatExplanation(guest), "caller is a guest")
 
-        const sys = yield* Permissions.explain("units:update", units[0]).pipe(as(Principal.system("worker")))
+        const sys = yield* Policy.explain("units:update", units[0]).pipe(as(Principal.system("worker")))
         assert.strictEqual(sys.source, "system")
         assert.strictEqual(sys.decision._tag, "Allow")
         assert.include(Authorizer.formatExplanation(sys), "caller is a system principal")
 
-        const limited = Permissions.limit(manager, ["units:read"])
-        const limitDenied = yield* Permissions.explain("units:update", units[0]).pipe(as(limited))
+        const limited = Policy.limit(manager, ["units:read"])
+        const limitDenied = yield* Policy.explain("units:update", units[0]).pipe(as(limited))
         assert.strictEqual(limitDenied.source, "limit")
         assert.deepStrictEqual(limitDenied.decision, Authorizer.deny("units:update", "Limit"))
         assert.include(Authorizer.formatExplanation(limitDenied), "action is excluded by principal limits")
@@ -766,13 +766,13 @@ describe("Permission", () => {
         const FlaggedRules = Permission.resource(CurrentPrincipal, "docs", FlaggedDoc, ({ resource: doc }) => ({
           delete: { check: Condition.always, forbid: doc.locked }
         }))
-        const FlaggedPermissions = Permission.make(CurrentPrincipal, { rules: [FlaggedRules] })
-        const unknownForbid = yield* FlaggedPermissions.explain(
+        const FlaggedPolicy = Permission.policy(CurrentPrincipal, { rules: [FlaggedRules] })
+        const unknownForbid = yield* FlaggedPolicy.explain(
           "docs:delete",
           FlaggedDoc.make({ locked: null })
         ).pipe(
           Effect.provideService(CurrentPrincipal, admin),
-          Effect.provide(FlaggedPermissions.layer)
+          Effect.provide(FlaggedPolicy.layer)
         )
         assert.strictEqual(unknownForbid.source, "forbid")
         assert.deepStrictEqual(unknownForbid.decision, Authorizer.deny("docs:delete", "Forbidden"))
@@ -782,17 +782,17 @@ describe("Permission", () => {
         const OpsRules = Permission.actions(CurrentPrincipal, "ops", ({ principal }) => ({
           diagnostics: principal.attributes.isSuperAdmin
         }))
-        const OpsPermissions = Permission.make(CurrentPrincipal, { rules: [OpsRules] })
-        const opsExplanation = yield* OpsPermissions.explain("ops:diagnostics").pipe(
+        const OpsPolicy = Permission.policy(CurrentPrincipal, { rules: [OpsRules] })
+        const opsExplanation = yield* OpsPolicy.explain("ops:diagnostics").pipe(
           Effect.provideService(CurrentPrincipal, nurse),
-          Effect.provide(OpsPermissions.layer)
+          Effect.provide(OpsPolicy.layer)
         )
         assert.strictEqual(opsExplanation.source, "check")
         assert.strictEqual(opsExplanation.check?.outcome, "false")
         assert.strictEqual(opsExplanation.check?.expression, "attributes.isSuperAdmin")
 
         // Fallback when Authorizer implementation does not provide explain (e.g. layerDenyAll)
-        const fallback = yield* Permissions.explain("units:read", units[0]).pipe(
+        const fallback = yield* Policy.explain("units:read", units[0]).pipe(
           Effect.provideService(CurrentPrincipal, admin),
           Effect.provide(Authorizer.layerDenyAll)
         )
@@ -812,7 +812,7 @@ describe("Permission", () => {
             })),
           read: Condition.always
         }))
-        const CustomPermissions = Permission.make(CurrentPrincipal, { rules: [CustomRules] })
+        const CustomPolicy = Permission.policy(CurrentPrincipal, { rules: [CustomRules] })
 
         const logs: Array<{
           readonly level: string
@@ -828,7 +828,7 @@ describe("Permission", () => {
         })
 
         const LoggedLayer = Layer.merge(
-          CustomPermissions.layer.pipe(Authorizer.logDenials()),
+          CustomPolicy.layer.pipe(Authorizer.logDenials()),
           Logger.layer([captureLogger])
         )
         const runWithLevel =
@@ -840,7 +840,7 @@ describe("Permission", () => {
             )
 
         // When Debug is enabled: logs formatted denial with annotations, runs custom check once, wire error unchanged
-        const error = yield* Effect.flip(CustomPermissions.require("units:check", units[0])).pipe(
+        const error = yield* Effect.flip(CustomPolicy.require("units:check", units[0])).pipe(
           runWithLevel("Debug")
         )
         assert.strictEqual(error._tag, "PermissionDenied")
@@ -856,20 +856,20 @@ describe("Permission", () => {
         })
 
         // Allowed checks do not log
-        yield* CustomPermissions.require("units:read", units[0]).pipe(runWithLevel("Debug"))
+        yield* CustomPolicy.require("units:read", units[0]).pipe(runWithLevel("Debug"))
         assert.strictEqual(logs.length, 1)
 
         // When MinimumLogLevel disables Debug: fast path runs, nothing is logged, custom check runs once
-        yield* Effect.flip(CustomPermissions.require("units:check", units[0])).pipe(runWithLevel("Info"))
+        yield* Effect.flip(CustomPolicy.require("units:check", units[0])).pipe(runWithLevel("Info"))
         assert.strictEqual(customRuns, 2)
         assert.strictEqual(logs.length, 1)
 
         // Custom level + plan denial (e.g. guest hitting preflight plan)
         const WarnLayer = Layer.merge(
-          CustomPermissions.layer.pipe(Authorizer.logDenials({ level: "Warn" })),
+          CustomPolicy.layer.pipe(Authorizer.logDenials({ level: "Warn" })),
           Logger.layer([captureLogger])
         )
-        const canAny = yield* CustomPermissions.canAny("units:read").pipe(
+        const canAny = yield* CustomPolicy.canAny("units:read").pipe(
           Effect.provideService(CurrentPrincipal, Principal.guest),
           Effect.provide(WarnLayer),
           Effect.provideService(References.MinimumLogLevel, "Info")
@@ -907,20 +907,20 @@ describe("Permission", () => {
             effect.pipe(Effect.provideService(CurrentPrincipal, principal), Effect.provide(TappedLayer))
 
         // Check invokes tap once with full explanation
-        const decision = yield* Permissions.decide("swaps:approve", swap({ status: "accepted" })).pipe(run(nurse))
+        const decision = yield* Policy.decide("swaps:approve", swap({ status: "accepted" })).pipe(run(nurse))
         assert.strictEqual(decision._tag, "Deny")
         assert.strictEqual(recorded.length, 1)
         assert.strictEqual(recorded[0].source, "check")
         assert.strictEqual(recorded[0].check?.outcome, "false")
 
         // Plan invokes tap once
-        const canUpdate = yield* Permissions.canAny("units:update").pipe(run(nurse))
+        const canUpdate = yield* Policy.canAny("units:update").pipe(run(nurse))
         assert.isFalse(canUpdate)
         assert.strictEqual(recorded.length, 2)
         assert.strictEqual(recorded[1].source, "plan")
 
-        // Direct Permissions.explain does not re-trigger tap
-        yield* Permissions.explain("swaps:approve", swap({ status: "accepted" })).pipe(run(nurse))
+        // Direct Policy.explain does not re-trigger tap
+        yield* Policy.explain("swaps:approve", swap({ status: "accepted" })).pipe(run(nurse))
         assert.strictEqual(recorded.length, 2)
       }))
   })

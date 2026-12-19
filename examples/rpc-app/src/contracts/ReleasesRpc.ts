@@ -3,7 +3,7 @@ import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { ProjectId, ProjectNotFound, ReleaseId, ReleaseNotFound, ReleaseRequest } from "./Domain.ts"
 import { AuthorizeRpcMiddleware, SessionRpcMiddleware } from "./Middleware.ts"
-import { Permissions } from "./Permissions.ts"
+import { Policy } from "./Policy.ts"
 
 const ReleaseError = Schema.Union([ReleaseNotFound, ProjectNotFound, PermissionError.PermissionError])
 
@@ -11,7 +11,7 @@ export class ReleasesRpcs extends RpcGroup.make(
   Rpc.make("ListReleases", {
     success: Schema.Array(ReleaseRequest),
     error: PermissionError.PermissionError
-  }).annotate(Permissions.Required, "releases:read"),
+  }).annotate(Policy.Required, "releases:read"),
   Rpc.make("CreateRelease", {
     payload: {
       projectId: ProjectId,
@@ -19,14 +19,14 @@ export class ReleasesRpcs extends RpcGroup.make(
     },
     success: ReleaseRequest,
     error: ReleaseError
-  }).annotate(Permissions.Required, "releases:create"),
+  }).annotate(Policy.Required, "releases:create"),
   Rpc.make("ApproveRelease", {
     payload: {
       releaseId: ReleaseId
     },
     success: ReleaseRequest,
     error: ReleaseError
-  }).annotate(Permissions.Required, "releases:approve")
+  }).annotate(Policy.Required, "releases:approve")
 )
   .middleware(AuthorizeRpcMiddleware)
   .middleware(SessionRpcMiddleware)

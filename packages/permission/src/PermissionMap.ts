@@ -3,15 +3,15 @@
  *
  * {@link describe} produces a versioned, `Schema`-validated
  * {@link PermissionMap} describing declared actions, aliases, and optional
- * `HttpApi` endpoints or RPCs. {@link format} renders a `Permissions` object
- * or {@link PermissionMap} as natural-language text, Markdown, or
+ * `HttpApi` endpoints or RPCs. {@link format} renders a `Permission.Policy`
+ * object or {@link PermissionMap} as natural-language text, Markdown, or
  * pretty-printed JSON (suitable for checked-in `permissions.json` snapshots
  * and agent inspection).
  *
  * **Details**
  *
- * A permission map reflects the rules declared in `Permission.make` and the
- * `Permissions.Required` annotations inspected by `PermissionMiddleware`.
+ * A permission map reflects the rules declared in `Permission.policy` and the
+ * `Policy.Required` annotations inspected by `PermissionMiddleware`.
  * Additional checks performed inside handlers or custom condition bodies live
  * in application code.
  *
@@ -179,7 +179,7 @@ const collectRefs = (
 
 /**
  * Builds a versioned, JSON-serializable {@link PermissionMap} describing every
- * action and alias in `permissions`, optionally combined with app metadata and
+ * action and alias in `policy`, optionally combined with app metadata and
  * endpoint or RPC descriptions.
  *
  * **When to use**
@@ -193,7 +193,7 @@ const collectRefs = (
  * @since 0.1.0
  */
 export const describe = <I, A, Id extends string, U extends Permission.Any, Aliases extends string>(
-  permissions: Permission.Permissions<I, A, Id, U, Aliases>,
+  policy: Permission.Policy<I, A, Id, U, Aliases>,
   options?: {
     readonly app?: string | undefined
     readonly description?: string | undefined
@@ -202,7 +202,7 @@ export const describe = <I, A, Id extends string, U extends Permission.Any, Alia
   }
 ): PermissionMap => {
   const actionList: Array<ActionDescription> = []
-  for (const action of permissions.actions.values()) {
+  for (const action of policy.actions.values()) {
     const resourceLabel = schemaName(action.resource)
     const resourceVar = schemaVarName(resourceLabel)
     const rawRelations: Array<string> = []
@@ -221,7 +221,7 @@ export const describe = <I, A, Id extends string, U extends Permission.Any, Alia
     })
   }
   const aliasRecord: Record<string, ReadonlyArray<string>> = {}
-  for (const [alias, members] of permissions.aliases) {
+  for (const [alias, members] of policy.aliases) {
     aliasRecord[alias] = [...members]
   }
   const map: PermissionMap = {
@@ -234,7 +234,7 @@ export const describe = <I, A, Id extends string, U extends Permission.Any, Alia
     ...(options?.rpcs !== undefined ? { rpcs: options.rpcs } : {})
   }
   Object.defineProperty(map, RawActionsSymbol, {
-    value: permissions.actions,
+    value: policy.actions,
     enumerable: false
   })
   return map
@@ -401,8 +401,8 @@ const encodePrettyJson = (map: PermissionMap): string =>
   JSON.stringify(map, null, 2)
 
 /**
- * Formats a `Permissions` object or {@link PermissionMap} as readable text,
- * Markdown, or pretty-printed JSON.
+ * Formats a `Permission.Policy` object or {@link PermissionMap} as readable
+ * text, Markdown, or pretty-printed JSON.
  *
  * **When to use**
  *
@@ -429,8 +429,8 @@ const encodePrettyJson = (map: PermissionMap): string =>
  *   read: Condition.or(principal.attributes.isAdmin, Condition.eq(resource.ownerId, principal.subject.id))
  * }))
  *
- * const Permissions = Permission.make(CurrentPrincipal, { rules: [DocumentRules] })
- * const markdown = PermissionMap.format(Permissions, { format: "markdown" })
+ * const Policy = Permission.policy(CurrentPrincipal, { rules: [DocumentRules] })
+ * const markdown = PermissionMap.format(Policy, { format: "markdown" })
  * ```
  *
  * @stability experimental
@@ -438,12 +438,12 @@ const encodePrettyJson = (map: PermissionMap): string =>
  * @since 0.1.0
  */
 export const format = (
-  target: Permission.Permissions<any, any, any, any, any> | PermissionMap,
+  target: Permission.Policy<any, any, any, any, any> | PermissionMap,
   options?: {
     readonly format?: "text" | "markdown" | "json" | undefined
   }
 ): string => {
-  const map = Permission.isPermissions(target) ? describe(target) : target
+  const map = Permission.isPolicy(target) ? describe(target) : target
   switch (options?.format ?? "text") {
     case "markdown":
       return formatMarkdown(map)

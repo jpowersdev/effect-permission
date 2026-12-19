@@ -4,7 +4,7 @@ import { Etag, HttpPlatform, HttpRouter } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
 import { IntegrationsApi } from "./contracts/Api.ts"
 import { AuthorizeHttpMiddleware } from "./contracts/Middleware.ts"
-import { Permissions } from "./contracts/Permissions.ts"
+import { Policy } from "./contracts/Policy.ts"
 import { ConnectionsHandlersLive } from "./handlers/ConnectionsHandlers.ts"
 import { HealthHandlersLive } from "./handlers/HealthHandlers.ts"
 import { OpsHandlersLive } from "./handlers/OpsHandlers.ts"
@@ -25,9 +25,9 @@ const GroupHandlersLive = Layer.mergeAll(
   OpsHandlersLive
 ).pipe(Layer.provide(IntegrationStoreLive))
 
-const AuthorizationLive = PermissionMiddleware.layerHttpApi(AuthorizeHttpMiddleware, Permissions, {
+const AuthorizationLive = PermissionMiddleware.layerHttpApi(AuthorizeHttpMiddleware, Policy, {
   api: IntegrationsApi
-}).pipe(Layer.provide(Permissions.layer))
+}).pipe(Layer.provide(Policy.layer))
 
 /**
  * Complete `HttpApiBuilder` layer for `IntegrationsApi`. Validates at startup

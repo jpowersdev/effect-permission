@@ -20,7 +20,7 @@ export interface Member {
 export class CurrentPrincipal extends Context.Service<
   CurrentPrincipal,
   Principal.Principal<Member, UserId>
->()("@examples/rpc-app/contracts/Permissions/CurrentPrincipal") {}
+>()("@examples/rpc-app/contracts/Policy/CurrentPrincipal") {}
 
 /**
  * Membership of a user in a workspace. Facts are answered by `Authorizer.Relations`.
@@ -102,7 +102,7 @@ export const ReleaseRules = Permission.resource(
   }
 )
 
-export const Permissions = Permission.make(CurrentPrincipal, {
+export const Policy = Permission.policy(CurrentPrincipal, {
   rules: [ProjectRules, ReleaseRules],
   aliases: {
     "releases:readonly": ["projects:read", "releases:read"],
