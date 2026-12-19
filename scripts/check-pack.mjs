@@ -63,8 +63,9 @@ try {
     Path.join(coreConsumerDir, "consumer.ts"),
     `import { Context, Effect, Schema } from "effect"
 import * as PermissionPkg from "${permissionPkg.name}"
-import { Authorizer, Condition, Permission, Principal } from "${permissionPkg.name}"
+import { Authorizer, Condition, Permission, PermissionMap, Principal } from "${permissionPkg.name}"
 import * as PermissionError from "${permissionPkg.name}/PermissionError"
+import * as PermissionMapSubpath from "${permissionPkg.name}/PermissionMap"
 
 if ("PermissionSql" in PermissionPkg) {
   throw new Error("core package unexpectedly exported PermissionSql")
@@ -95,6 +96,8 @@ const OpsRules = Permission.actions(CurrentPrincipal, "ops", ({ principal }) => 
 }))
 
 const Permissions = Permission.make(CurrentPrincipal, { rules: [DocumentRules, OpsRules] })
+const mapJson = PermissionMap.format(PermissionMapSubpath.describe(Permissions), { format: "json" })
+if (!mapJson.includes("documents:read")) throw new Error(\`unexpected mapJson: \${mapJson}\`)
 
 const program = Effect.gen(function*() {
   const own = yield* Permissions.can("documents:read", new Document({ id: "d-1", ownerId: "u-1" }))

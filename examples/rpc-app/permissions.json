@@ -16,7 +16,7 @@
       "name": "projects:create",
       "resource": "Project",
       "allow": "project.orgId is caller.activeOrgId and (caller.isOrgAdmin or project.workspaceId is in caller.managedWorkspaceIds)",
-      "forbid": null
+      "forbid": "caller.impersonation is set"
     },
     {
       "name": "projects:update",
@@ -40,7 +40,7 @@
       "name": "releases:create",
       "resource": "ReleaseRequest",
       "allow": "releaseRequest.orgId is caller.activeOrgId and (caller.isOrgAdmin or subject.id has \"workspace:member\" on releaseRequest.workspaceId)",
-      "forbid": null,
+      "forbid": "caller.impersonation is set",
       "relations": [
         "workspace:member"
       ]

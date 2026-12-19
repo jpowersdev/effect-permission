@@ -5,6 +5,9 @@ import { describe, expect, it } from "tstyche"
 const ProfileId = Schema.String.pipe(Schema.brand("ProfileId"))
 type ProfileId = typeof ProfileId.Type
 
+const TenantId = Schema.String.pipe(Schema.brand("TenantId"))
+type TenantId = typeof TenantId.Type
+
 class Post extends Schema.Class<Post, { readonly brand: unique symbol }>("Post")({
   id: Schema.Finite,
   authorId: ProfileId,
@@ -140,7 +143,7 @@ describe("lazy attributes", () => {
   it("are referred to in rules as the value they load", () => {
     Permission.resource(LazyPrincipal, "notes", Note, ({ principal, resource: note }) => ({
       team: Condition.oneOf(note.authorId, principal.attributes.teamIds),
-      // @ts-expect-error Argument of type 'Ref<readonly string[]>' is not assignable to parameter of type 'Operand<string>'
+      // @ts-expect-error Type 'readonly string[]' is not assignable to type 'string'
       mine: Condition.eq(note.authorId, principal.attributes.teamIds)
     }))
   })
@@ -172,6 +175,61 @@ describe("rules", () => {
     expect(Permission.make(CurrentPrincipal, { rules: [rules] }).layer).type.toBe<
       Layer.Layer<Authorizer.Authorizer, never, FeatureFlags>
     >()
+  })
+
+  it("tracks Authorizer.Relations in R when rules use Condition.related", () => {
+    const PostEditor = Condition.relation<ProfileId, number>("post:editor")
+    const relRules = Permission.resource(CurrentPrincipal, "posts", Post, ({ principal, resource: post }) => ({
+      edit: Condition.related(PostEditor, principal.subject.id, post.id)
+    }))
+    expect<Permission.ServicesOf<typeof relRules>>().type.toBe<Authorizer.Relations>()
+    expect(Permission.make(CurrentPrincipal, { rules: [relRules] }).layer).type.toBe<
+      Layer.Layer<Authorizer.Authorizer, never, Authorizer.Relations>
+    >()
+  })
+
+  it("rejects mismatched branded IDs in comparisons while allowing plain literals", () => {
+    class TenantPost extends Schema.Class<TenantPost, { readonly brand: unique symbol }>("TenantPost")({
+      id: Schema.String,
+      tenantId: TenantId,
+      authorId: ProfileId
+    }) {}
+
+    Permission.resource(CurrentPrincipal, "tenant-posts", TenantPost, ({ principal, resource: p }) => ({
+      // Same brand works
+      byAuthor: Condition.eq(p.authorId, principal.subject.id),
+      // Plain literal works
+      literal: Condition.eq(p.tenantId, "tenant-1"),
+      // @ts-expect-error Property 'TenantId' is missing in type '{ readonly ProfileId: "ProfileId"; }'
+      crossBrand: Condition.eq(p.tenantId, principal.subject.id)
+    }))
+  })
+
+  it("types the custom helper in rule callbacks without manual type parameters", () => {
+    Permission.resource(CurrentPrincipal, "posts", Post, ({ custom }) => ({
+      read: custom("check-post", ({ principal, resource }) => {
+        expect(principal).type.toBe<Principal.Authenticated<Member, ProfileId>>()
+        expect(resource).type.toBe<Post>()
+        return Effect.succeed(resource.authorId === principal.subject.id)
+      })
+    }))
+  })
+
+  it("rejects alias collisions with action names and unknown alias members", () => {
+    Permission.make(CurrentPrincipal, {
+      rules: [PostRules],
+      aliases: {
+        // @ts-expect-error Property '"alias name collides with action"' is missing
+        "posts:read": ["posts:update"]
+      }
+    })
+    Permission.make(CurrentPrincipal, {
+      rules: [PostRules],
+      aliases: {
+        // @ts-expect-error Type '"posts:typo"' is not assignable to type '"posts:update" | "posts:read" | "posts:approve" | "posts:bad"'
+        "posts:bad": ["posts:typo"]
+      }
+    })
   })
 
   it("rejects rule sets built for a different principal type in Permission.make", () => {
@@ -235,6 +293,28 @@ describe("Permissions", () => {
         CurrentPrincipal | Authorizer.Authorizer
       >
     >()
+    expect(Effect.succeed(post).pipe(Effect.flatMap(Permissions.require("posts:read")))).type.toBe<
+      Effect.Effect<
+        Permission.Authorized<"posts:read", Post>,
+        PermissionError.PermissionError,
+        CurrentPrincipal | Authorizer.Authorizer
+      >
+    >()
+    expect(Permissions.authenticated("posts:read")).type.toBe<
+      Effect.Effect<
+        Principal.Authenticated<Member, ProfileId>,
+        PermissionError.Unauthenticated,
+        CurrentPrincipal
+      >
+    >()
+    // Authorized distributes over action unions so a wider action union cannot certify a narrower action
+    const savePost = (_post: Permission.Authorized<"posts:update", Post>) => Effect.void
+    const dynamicAction = "posts:read" as "posts:read" | "posts:update"
+    Effect.gen(function*() {
+      const authorized = yield* Permissions.require(dynamicAction, post)
+      // @ts-expect-error Property '"posts:update"' is missing in type '{ readonly "posts:read": true; }'
+      return yield* savePost(authorized)
+    })
     expect(Effect.succeed(42).pipe(Permissions.guard("posts:read", post))).type.toBe<
       Effect.Effect<number, PermissionError.PermissionError, CurrentPrincipal | Authorizer.Authorizer>
     >()

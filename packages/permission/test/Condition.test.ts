@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
-import { Condition, Principal } from "@jpowersdev/effect-permission"
+import { Authorizer, Condition, Principal } from "@jpowersdev/effect-permission"
 import { Deferred, Effect, Exit, Fiber, pipe } from "effect"
 
 interface Caller {
@@ -67,7 +67,7 @@ describe("Condition", () => {
         assert.isTrue(missing)
       }))
 
-    it.effect("checks oneOf against literal lists and list fields", () =>
+    it.effect("checks oneOf against literal lists and list fields with SQL three-valued logic", () =>
       Effect.gen(function*() {
         const inField = yield* evaluate(Condition.oneOf(resource.id, principal.unitIds))
         const notInList = yield* evaluate(Condition.oneOf(resource.id, ["d3", "d4"]))
@@ -75,15 +75,46 @@ describe("Condition", () => {
         assert.isTrue(inField)
         assert.isFalse(notInList)
         assert.isFalse(emptyList)
+
+        // Negated empty oneOf is true when the reference is present, unknown (false at boundary) when missing
+        const emptyCond = Condition.not(Condition.oneOf(resource.hospitalId, []))
+        const negatedEmptyPresent = yield* evaluate(emptyCond)
+        const negatedEmptyMissing = yield* evaluate(emptyCond, {
+          doc: { hospitalId: undefined }
+        })
+        assert.isTrue(negatedEmptyPresent)
+        assert.isFalse(negatedEmptyMissing)
+
+        // SQL NOT IN with a null element yields unknown, not true
+        const listWithNull: ReadonlyArray<string | undefined> = ["h2", undefined]
+        const withNullCond = Condition.not(Condition.oneOf(resource.hospitalId, listWithNull))
+        const withoutNullCond = Condition.not(Condition.oneOf(resource.hospitalId, ["h2"]))
+        const negatedWithNull = yield* evaluate(withNullCond)
+        const negatedWithoutNull = yield* evaluate(withoutNullCond)
+        assert.isFalse(negatedWithNull)
+        assert.isTrue(negatedWithoutNull)
       }))
 
-    it.effect("looks up relations", () =>
+    it.effect("looks up relations via explicit callback or Authorizer.Relations service", () =>
       Effect.gen(function*() {
         const isMember = Condition.related(Membership, principal.id, resource.id)
         const matching = yield* evaluate(isMember)
         const nonMatching = yield* evaluate(isMember, { doc: { id: "d2" } })
         assert.isTrue(matching)
         assert.isFalse(nonMatching)
+
+        // Omitting `related` reads `Authorizer.Relations` from Effect context
+        const fromService = yield* Condition.evaluate(isMember, { principal: caller, resource: doc }).pipe(
+          Effect.provide(Authorizer.layerRelationsMemory([Membership.of("u1", "d1")]))
+        )
+        const missFromService = yield* Condition.evaluate(isMember, {
+          principal: caller,
+          resource: { ...doc, id: "d2" }
+        }).pipe(
+          Effect.provide(Authorizer.layerRelationsMemory([Membership.of("u1", "d1")]))
+        )
+        assert.isTrue(fromService)
+        assert.isFalse(missFromService)
       }))
 
     it.effect("runs custom conditions last and stops early", () =>
@@ -100,9 +131,10 @@ describe("Condition", () => {
 
     it.effect("reports custom failures as CustomConditionError", () =>
       Effect.gen(function*() {
-        const exit = yield* Effect.exit(evaluate(Condition.custom("broken", () => Effect.fail("boom"))))
+        const broken = Condition.custom("broken", () => Effect.fail("boom"))
+        const exit = yield* evaluate(broken).pipe(Effect.exit)
         assert.isTrue(Exit.isFailure(exit))
-        const error = yield* Effect.flip(evaluate(Condition.custom("broken", () => Effect.fail("boom"))))
+        const error = yield* evaluate(broken).pipe(Effect.flip)
         assert.strictEqual(error._tag, "CustomConditionError")
         if (error._tag === "CustomConditionError") {
           assert.strictEqual(error.condition, "broken")
@@ -147,13 +179,34 @@ describe("Condition", () => {
         assert.isTrue(Condition.isNever(empty))
       }))
 
-    it.effect("keeps a missing principal value unknown, so negation does not pass", () =>
+    it.effect("keeps a missing principal value unknown, so negation and conjunctions stay consistent", () =>
       Effect.gen(function*() {
-        const simplified = yield* Condition.simplify(
-          Condition.not(Condition.eq(resource.hospitalId, principal.hospitalId)),
-          { ...caller, hospitalId: undefined }
+        const notSameHospital = Condition.not(Condition.eq(resource.hospitalId, principal.hospitalId))
+        const simplified = yield* notSameHospital.pipe(
+          Condition.simplify({ ...caller, hospitalId: undefined })
         )
         assert.isTrue(Condition.isNever(simplified))
+
+        // Top-level unknown AND residual folds to never
+        const unknownAndResidual = yield* Condition.simplify(
+          Condition.and(
+            Condition.eq(principal.hospitalId, "h1"),
+            Condition.eq(resource.ownerId, "u1")
+          ),
+          { ...caller, hospitalId: undefined }
+        )
+        assert.isTrue(Condition.isNever(unknownAndResidual))
+
+        // Negated empty oneOf preserves unknown for missing resource values
+        const notEmptyOneOf = Condition.not(Condition.oneOf(resource.hospitalId, []))
+        const negatedEmpty = yield* notEmptyOneOf.pipe(Condition.simplify(caller))
+        const presentResult = yield* Condition.evaluate(negatedEmpty, { principal: undefined, resource: doc })
+        const missingResult = yield* Condition.evaluate(negatedEmpty, {
+          principal: undefined,
+          resource: { ...doc, hospitalId: undefined }
+        })
+        assert.isTrue(presentResult)
+        assert.isFalse(missingResult)
       }))
   })
 
@@ -219,9 +272,9 @@ describe("Condition", () => {
     it.effect("fails with PermissionUnavailable when an attribute can't load, and keeps the failure", () =>
       Effect.gen(function*() {
         const { loads, principal } = signIn(false, Effect.fail("down"))
-        const error = yield* Effect.flip(Condition.evaluate(condition, { principal, resource: doc }))
+        const error = yield* condition.pipe(Condition.evaluate({ principal, resource: doc }), Effect.flip)
         assert.strictEqual(error._tag, "PermissionUnavailable")
-        const simplifyError = yield* Effect.flip(Condition.simplify(condition, principal))
+        const simplifyError = yield* condition.pipe(Condition.simplify(principal), Effect.flip)
         assert.strictEqual(simplifyError._tag, "PermissionUnavailable")
         const attrError = yield* Effect.flip(principal.attributes.unitIds)
         assert.strictEqual(attrError._tag, "PermissionUnavailable")
@@ -276,12 +329,16 @@ describe("Condition", () => {
   })
 
   describe("pipeable duals", () => {
-    it.effect("supports data-last evaluate and simplify", () =>
+    it.effect("supports data-last evaluate and simplify via pipe and method .pipe", () =>
       Effect.gen(function*() {
         const isOwner = Condition.eq(resource.ownerId, principal.id)
         const simplified = yield* pipe(isOwner, Condition.simplify(caller))
         const allowed = yield* pipe(simplified, Condition.evaluate({ principal: undefined, resource: doc }))
         assert.isTrue(allowed)
+
+        const viaMethod = yield* isOwner.pipe(Condition.simplify(caller))
+        const viaMethodAllowed = yield* viaMethod.pipe(Condition.evaluate({ principal: undefined, resource: doc }))
+        assert.isTrue(viaMethodAllowed)
       }))
   })
 
@@ -322,6 +379,15 @@ describe("Condition", () => {
       assert.strictEqual(
         Condition.format(Condition.custom("beta-flag", () => Effect.succeed(true))),
         `custom check "beta-flag"`
+      )
+      // Distinct custom checks sharing a name are not collapsed by formatting
+      const duplicateCustom = Condition.and(
+        Condition.custom("flag", () => Effect.succeed(true)),
+        Condition.custom("flag", () => Effect.succeed(false))
+      )
+      assert.strictEqual(
+        Condition.format(duplicateCustom),
+        `custom check "flag" and custom check "flag"`
       )
     })
   })

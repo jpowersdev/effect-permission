@@ -169,38 +169,39 @@ export class Authorizer extends Context.Service<
  * @category models
  * @since 0.1.0
  */
-export interface RelationStore {
-  readonly has: (
-    relation: Condition.Relation<any, any>,
-    subject: unknown,
-    object: unknown
-  ) => Effect.Effect<boolean, PermissionError.PermissionUnavailable>
-}
+export type RelationStore = Condition.RelationStore
 
 /**
- * The relation store used by {@link layer}.
+ * The relation store service required by {@link layer} whenever rules use
+ * `Condition.related`.
  *
- * **Gotchas**
+ * **Details**
  *
- * Without a store, every relation lookup fails with `PermissionUnavailable`.
  * Provide one with {@link layerRelationsMemory} or a backend store such as
- * `@jpowersdev/effect-permission-sql`.
+ * `@jpowersdev/effect-permission-sql`. Rules that do not use
+ * `Condition.related` do not require this service.
  *
  * @stability experimental
  * @category services
  * @since 0.1.0
  */
-export const Relations: Context.Reference<RelationStore> = Context.Reference<RelationStore>(
-  "@jpowersdev/effect-permission/Authorizer/Relations",
-  {
-    defaultValue: () => ({
-      has: (relation) =>
-        Effect.logWarning(`No relation store is provided, so "${relation.name}" cannot be checked`).pipe(
-          Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make({})))
-        )
-    })
-  }
-)
+export type Relations = Condition.Relations
+
+/**
+ * The relation store service required by {@link layer} whenever rules use
+ * `Condition.related`.
+ *
+ * **Details**
+ *
+ * Provide one with {@link layerRelationsMemory} or a backend store such as
+ * `@jpowersdev/effect-permission-sql`. Rules that do not use
+ * `Condition.related` do not require this service.
+ *
+ * @stability experimental
+ * @category services
+ * @since 0.1.0
+ */
+export const Relations: typeof Condition.Relations = Condition.Relations
 
 /**
  * Provides a relation store that holds a fixed set of facts in memory, for
@@ -210,7 +211,7 @@ export const Relations: Context.Reference<RelationStore> = Context.Reference<Rel
  * @category layers
  * @since 0.1.0
  */
-export const layerRelationsMemory = (tuples: Iterable<Condition.RelationTuple>): Layer.Layer<never> => {
+export const layerRelationsMemory = (tuples: Iterable<Condition.RelationTuple>): Layer.Layer<Condition.Relations> => {
   const facts = new Map<Condition.Relation<any, any>, Map<unknown, Set<unknown>>>()
   for (const tuple of tuples) {
     let subjects = facts.get(tuple.relation)
@@ -225,7 +226,7 @@ export const layerRelationsMemory = (tuples: Iterable<Condition.RelationTuple>):
     }
     objects.add(tuple.object)
   }
-  return Layer.succeed(Relations, {
+  return Layer.succeed(Condition.Relations, {
     has: (relation, subject, object) => Effect.succeed(facts.get(relation)?.get(subject)?.has(object) ?? false)
   })
 }
@@ -270,14 +271,13 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
 ): Effect.Effect<Authorizer["Service"], never, Permission.ServicesOf<U>> =>
   Effect.gen(function*() {
     const context = yield* Effect.context<Permission.ServicesOf<U>>()
-    const relations = yield* Relations
 
-    const evaluate = (
+    const evaluateTruth = (
       condition: Condition.Condition<Permission.ServicesOf<U>>,
       principal: unknown,
       resource: unknown
-    ): Effect.Effect<boolean, PermissionError.PermissionUnavailable> =>
-      Condition.evaluate(condition, { principal, resource, related: relations.has }).pipe(
+    ): Effect.Effect<boolean | null, PermissionError.PermissionUnavailable> =>
+      Condition.evaluateTruth(condition, { principal, resource }).pipe(
         Effect.catchTag(
           "CustomConditionError",
           (error) =>
@@ -318,10 +318,14 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
         if ("_tag" in entry) {
           return entry
         }
-        if (entry.forbid !== undefined && (yield* evaluate(entry.forbid, request.principal, request.resource))) {
-          return deny(request.action, "Forbidden")
+        // Fail closed on forbid: unknown (`null`) denies just like `true`, matching `plan`'s `check AND NOT forbid`
+        if (entry.forbid !== undefined) {
+          const forbidden = yield* evaluateTruth(entry.forbid, request.principal, request.resource)
+          if (forbidden !== false) {
+            return deny(request.action, "Forbidden")
+          }
         }
-        return (yield* evaluate(entry.check, request.principal, request.resource))
+        return (yield* evaluateTruth(entry.check, request.principal, request.resource)) === true
           ? allow(request.action)
           : deny(request.action, "NoPermission")
       })
@@ -340,6 +344,12 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
         if (entry.resource === undefined) {
           return yield* decide({ principal: request.principal, action: request.action, resource: undefined })
         }
+        if (entry.forbid !== undefined) {
+          const simplifiedForbid = yield* Condition.simplify(entry.forbid, request.principal)
+          if (simplifiedForbid._tag === "Literal" && simplifiedForbid.value !== false) {
+            return deny(request.action, "Forbidden")
+          }
+        }
         const residual = yield* Condition.simplify(
           entry.forbid === undefined ? entry.check : Condition.and(entry.check, Condition.not(entry.forbid)),
           request.principal
@@ -347,12 +357,7 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
         if (!Condition.isNever(residual)) {
           return allow(request.action, residual)
         }
-        let forbidden = false
-        if (entry.forbid !== undefined) {
-          const simplifiedForbid = yield* Condition.simplify(entry.forbid, request.principal)
-          forbidden = Condition.isAlways(simplifiedForbid)
-        }
-        return deny(request.action, forbidden ? "Forbidden" : "NoPermission")
+        return deny(request.action, "NoPermission")
       })
 
     const record = <E>(effect: Effect.Effect<Decision, E>, name: string, action: string) =>

@@ -4,6 +4,7 @@ import {
   Condition,
   Permission,
   PermissionError,
+  PermissionMap,
   PermissionMiddleware,
   Principal
 } from "@jpowersdev/effect-permission"
@@ -250,7 +251,7 @@ describe("PermissionMiddleware", () => {
             HttpApiEndpoint.get("other", "/other", { success: Schema.String })
           )
         )
-        assert.deepStrictEqual(PermissionMiddleware.validateHttpApi(Unguarded, Authorize, Permissions), [
+        assert.deepStrictEqual(PermissionMiddleware.validateHttpApi(Authorize, Permissions, Unguarded), [
           "units.list requires \"units:read\" but is not guarded by test/permission/Authorize",
           "units.other has no required action; annotate it with an action or Permission.Public"
         ])
@@ -336,7 +337,7 @@ describe("PermissionMiddleware", () => {
     it.effect("fails to start when an RPC is not covered", () =>
       Effect.gen(function*() {
         const Unannotated = RpcGroup.make(Rpc.make("Ping", { success: Schema.String })).middleware(RpcAuthorize)
-        assert.deepStrictEqual(PermissionMiddleware.validateRpc(Unannotated, RpcAuthorize, Permissions), [
+        assert.deepStrictEqual(PermissionMiddleware.validateRpc(RpcAuthorize, Permissions, Unannotated), [
           "Ping has no required action; annotate it with an action or Permission.Public"
         ])
         const exit = yield* Effect.exit(
@@ -352,7 +353,7 @@ describe("PermissionMiddleware", () => {
 
   describe("describeHttpApi and describeRpc", () => {
     it("describes HttpApi endpoints and formats them alongside actions and aliases", () => {
-      const map = PermissionMiddleware.describeHttpApi(Api, Permissions, { middleware: Authorize })
+      const map = PermissionMiddleware.describeHttpApi(Permissions, Api, { middleware: Authorize })
       assert.deepStrictEqual(map.endpoints, [
         {
           api: "api",
@@ -383,12 +384,12 @@ describe("PermissionMiddleware", () => {
         }
       ])
 
-      const markdown = Permission.format(map, { format: "markdown" })
+      const markdown = PermissionMap.format(map, { format: "markdown" })
       assert.include(markdown, "## Endpoints")
       assert.include(markdown, "| api | units | health | GET | `/health` | Public | yes |")
       assert.include(markdown, "| api | units | rename | PATCH | `/units/:id` | `units:update` | yes |")
 
-      const text = Permission.format(map)
+      const text = PermissionMap.format(map)
       assert.include(text, "Endpoints\n")
       assert.include(text, "/health")
       assert.include(text, "-> Public")
@@ -397,18 +398,18 @@ describe("PermissionMiddleware", () => {
 
     it("describes RPC groups including missing annotations", () => {
       const Unannotated = RpcGroup.make(Rpc.make("Status", { success: Schema.String }))
-      const map = PermissionMiddleware.describeRpc([SwapRpcs, Unannotated], Permissions, { middleware: RpcAuthorize })
+      const map = PermissionMiddleware.describeRpc(Permissions, [SwapRpcs, Unannotated], { middleware: RpcAuthorize })
       assert.deepStrictEqual(map.rpcs, [
         { rpc: "AcceptSwap", required: "swaps:accept", guarded: true },
         { rpc: "ApproveSwap", required: "swaps:approve", guarded: true },
         { rpc: "Status", required: null, guarded: false }
       ])
 
-      const text = Permission.format(map)
+      const text = PermissionMap.format(map)
       assert.include(text, "RPCs\n")
       assert.include(text, "Status       -> (missing) [unguarded]")
 
-      const markdown = Permission.format(map, { format: "markdown" })
+      const markdown = PermissionMap.format(map, { format: "markdown" })
       assert.include(markdown, "## RPCs")
       assert.include(markdown, "| `Status` | *(missing)* | no |")
     })

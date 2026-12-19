@@ -9,9 +9,14 @@
  *
  * - `can` returns `boolean` without failing, for conditionals and UI checks.
  * - `decide` returns the full `Authorizer.Decision` (`Allow` or `Deny` with reason).
- * - `canAny` returns whether the principal could perform the action at all.
+ * - `canAny` returns whether the principal could perform the action at all
+ *   (exact for resource-less actions; conservative preflight check for
+ *   resource-bound actions).
  * - `require` fails unless allowed (`Unauthenticated` for guests,
- *   `PermissionDenied` otherwise) and brands resources as {@link Authorized}.
+ *   `PermissionDenied` otherwise) and brands resources as {@link Authorized}
+ *   (supports data-first and data-last for resource actions).
+ * - `authenticated` reads the current `Principal.Authenticated` or fails with
+ *   `Unauthenticated`.
  * - `guard` wraps any `Effect` with a `require` check in a pipeline.
  * - `filter` keeps only the items in an iterable that the principal may act on.
  * - `plan` returns the simplified `Condition` AST for external query compilers.
@@ -52,24 +57,26 @@
  * @stability experimental
  * @since 0.1.0
  */
-import * as Arr from "effect/Array"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
-import { dual, pipe } from "effect/Function"
+import { dual } from "effect/Function"
 import type * as Layer from "effect/Layer"
 import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
-import * as Schema from "effect/Schema"
-import * as Str from "effect/String"
+import type * as Schema from "effect/Schema"
 import type * as Types from "effect/Types"
 import * as Authorizer from "./Authorizer.ts"
 import * as Condition from "./Condition.ts"
-import type * as PermissionError from "./PermissionError.ts"
+import * as PermissionError from "./PermissionError.ts"
 import * as Principal from "./Principal.ts"
 
 const RulesTypeId = "~@jpowersdev/effect-permission/Permission/Rules" as const
 const PermissionsTypeId = "~@jpowersdev/effect-permission/Permission" as const
 const AuthorizedTypeId = "~@jpowersdev/effect-permission/Permission/Authorized" as const
+
+/** @internal */
+export const isPermissions = (u: unknown): u is Permissions<any, any, any, any, any> =>
+  Predicate.hasProperty(u, PermissionsTypeId)
 
 /**
  * Marks an endpoint or RPC as needing no permission, so the authorization
@@ -120,13 +127,26 @@ export interface HasNoResource<Action extends string> {
   readonly "has no resource": Action
 }
 
+/**
+ * The value type for an alias entry in `Permission.make` when the alias name
+ * collides with a declared action name.
+ *
+ * @stability experimental
+ * @category type-level errors
+ * @since 0.1.0
+ */
+export interface AliasCollidesWithAction<Name extends string> {
+  readonly "alias name collides with action": Name
+}
+
 // -----------------------------------------------------------------------------
 // Rules
 // -----------------------------------------------------------------------------
 
 /**
- * What a {@link resource} rule builder receives: typed references to the
- * principal's and resource's fields.
+ * What a {@link resource} or {@link scoped} rule builder receives: typed
+ * references to the principal's and resource's fields, plus a contextually
+ * typed `custom` helper for effectful checks.
  *
  * @stability experimental
  * @category models
@@ -135,11 +155,23 @@ export interface HasNoResource<Action extends string> {
 export interface ResourceInput<A, Id extends string, Resource> {
   readonly principal: Principal.Refs<A, Id>
   readonly resource: Condition.Refs<Resource>
+  /**
+   * Creates a {@link Condition.custom} condition with the rule's real
+   * principal and resource types already inferred.
+   */
+  readonly custom: <R = never>(
+    name: string,
+    evaluate: (input: {
+      readonly principal: Principal.Authenticated<A, Id>
+      readonly resource: Resource
+    }) => Effect.Effect<boolean, unknown, R>
+  ) => Condition.Condition<R>
 }
 
 /**
  * What an {@link actions} rule builder receives: typed references to the
- * principal's fields.
+ * principal's fields, plus a contextually typed `custom` helper for effectful
+ * checks.
  *
  * @stability experimental
  * @category models
@@ -147,6 +179,16 @@ export interface ResourceInput<A, Id extends string, Resource> {
  */
 export interface ActionsInput<A, Id extends string> {
   readonly principal: Principal.Refs<A, Id>
+  /**
+   * Creates a {@link Condition.custom} condition with the rule's real
+   * principal type already inferred.
+   */
+  readonly custom: <R = never>(
+    name: string,
+    evaluate: (input: {
+      readonly principal: Principal.Authenticated<A, Id>
+    }) => Effect.Effect<boolean, unknown, R>
+  ) => Condition.Condition<R>
 }
 
 /**
@@ -158,7 +200,7 @@ export interface ActionsInput<A, Id extends string> {
  *
  * - `check`: whether the principal may perform the action.
  * - `forbid`: when the action is denied regardless of `check` (fails with
- *   reason `"Forbidden"`).
+ *   reason `"Forbidden"`). Fails closed on unknown (`null`).
  *
  * @stability experimental
  * @category models
@@ -310,7 +352,8 @@ export type ResourceOf<U, Action extends string> = U extends
   : never
 
 /**
- * The services required by custom conditions in a union of rule sets.
+ * The services required by relation lookups and custom conditions in a union
+ * of rule sets.
  *
  * @stability experimental
  * @category utility types
@@ -373,6 +416,17 @@ const compileActions = (
   return compiled
 }
 
+const makeResourceInput = (): ResourceInput<any, any, any> => ({
+  ...(Condition.refs<unknown, unknown>() as any),
+  custom: Condition.custom
+})
+
+const makeActionsInput = (): ActionsInput<any, any> => ({
+  principal: Condition.refs<unknown, unknown>().principal as any,
+  // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- custom conditions accept any caller error and wrap it in CustomConditionError
+  custom: (name, evaluate) => Condition.custom(name, ({ principal }) => evaluate({ principal }))
+})
+
 /**
  * Declares namespaced permission rules for one resource schema.
  *
@@ -431,8 +485,7 @@ export const resource = <
   schema: S,
   define: (input: ResourceInput<A, Id, S["Type"]>) => Actions
 ): ResourceRules<A, Id, S, `${Name}:${keyof Actions & string}`, RulesServices<Actions>> => {
-  const refs = Condition.refs<unknown, unknown>()
-  const compiled = compileActions("resource", name, schema, define(refs as any))
+  const compiled = compileActions("resource", name, schema, define(makeResourceInput() as any))
   return {
     [RulesTypeId]: RulesVariance as any,
     name,
@@ -532,8 +585,7 @@ export const scoped = <
   _base: Base,
   defineScope: (input: ResourceInput<A, Id, Base["Type"]>) => Scope
 ): Scoped<A, Id, Base, RuleServices<Scope>> => {
-  const scopeRefs = Condition.refs<unknown, unknown>()
-  const baseRule = normalizeRule("scope", defineScope(scopeRefs as any))
+  const baseRule = normalizeRule("scope", defineScope(makeResourceInput() as any))
   return {
     resource: <
       const Name extends string,
@@ -544,8 +596,7 @@ export const scoped = <
       schema: S,
       define: (input: ResourceInput<A, Id, S["Type"]>) => Actions
     ): ResourceRules<A, Id, S, `${Name}:${keyof Actions & string}`, RuleServices<Scope> | RulesServices<Actions>> => {
-      const refs = Condition.refs<unknown, unknown>()
-      const raw = compileActions("resource", name, schema, define(refs as any))
+      const raw = compileActions("resource", name, schema, define(makeResourceInput() as any))
       const merged = new Map<string, Action>()
       for (const [actionName, action] of raw) {
         const forbid = baseRule.forbid === undefined
@@ -584,7 +635,7 @@ export const scoped = <
  *
  * ```ts
  * import { Context } from "effect"
- * import { Condition, Permission, type Principal } from "@jpowersdev/effect-permission"
+ * import { Permission, type Principal } from "@jpowersdev/effect-permission"
  *
  * class CurrentPrincipal extends Context.Service<
  *   CurrentPrincipal,
@@ -615,8 +666,7 @@ export const actions = <
   name: Name,
   define: (input: ActionsInput<A, Id>) => Actions
 ): ActionRules<A, Id, `${Name}:${keyof Actions & string}`, RulesServices<Actions>> => {
-  const refs = Condition.refs<unknown, unknown>()
-  const compiled = compileActions("actions", name, undefined, define({ principal: refs.principal } as any))
+  const compiled = compileActions("actions", name, undefined, define(makeActionsInput() as any))
   return {
     [RulesTypeId]: RulesVariance as any,
     name,
@@ -630,7 +680,9 @@ export const actions = <
 // -----------------------------------------------------------------------------
 
 /**
- * A resource that passed a permission check for an action.
+ * A resource that passed a permission check for an action. Distributive over
+ * action unions, so checking `"a" | "b"` produces `Authorized<"a", A> |
+ * Authorized<"b", A>` rather than certifying both.
  *
  * **When to use**
  *
@@ -645,11 +697,16 @@ export const actions = <
  * @category models
  * @since 0.1.0
  */
-export type Authorized<Action extends string, A> = A & {
-  readonly [AuthorizedTypeId]: { readonly [K in Action]: true }
-}
+export type Authorized<Action extends string, A> = Action extends string
+  ? A & { readonly [AuthorizedTypeId]: { readonly [K in Action]: true } }
+  : never
 
 type HasResource<U, Ac extends string> = Ac extends GlobalActionsOf<U> ? HasNoResource<Ac> : Ac
+
+type ValidAliases<Actions extends string, Aliases extends Readonly<Record<string, ReadonlyArray<string>>>> = {
+  readonly [K in keyof Aliases]: K extends Actions ? AliasCollidesWithAction<K & string>
+    : ReadonlyArray<Actions | (keyof Aliases & string)>
+}
 
 /**
  * The typed object created by {@link make}.
@@ -678,9 +735,16 @@ export interface Permissions<I, A, Id extends string, U extends Any, Aliases ext
    */
   readonly aliases: ReadonlyMap<string, ReadonlyArray<string>>
   /**
-   * An in-process authorizer for these rules.
+   * A memoized in-process authorizer layer for these rules.
    */
   readonly layer: Layer.Layer<Authorizer.Authorizer, never, ServicesOf<U>>
+  /**
+   * Reads the current authenticated principal, failing with `Unauthenticated`
+   * for guests or system principals.
+   */
+  authenticated(
+    action?: ActionsOf<U>
+  ): Effect.Effect<Principal.Authenticated<A, Id>, PermissionError.Unauthenticated, I>
   /**
    * Returns the full `Authorizer.Decision` (`Allow` or `Deny` with reason) for
    * a resource-less action, without failing on a deny.
@@ -710,8 +774,10 @@ export interface Permissions<I, A, Id extends string, U extends Any, Aliases ext
     resource: ResourceOf<U, Ac>
   ): Effect.Effect<boolean, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
   /**
-   * Returns `true` when the principal could perform the action at all (useful
-   * for UI affordances and capability checks before loading a resource).
+   * Returns `true` when the principal could perform the action at all. Exact
+   * for resource-less actions; conservative preflight check for resource-bound
+   * actions (relations and custom conditions are not evaluated without a
+   * resource).
    */
   canAny<Ac extends ActionsOf<U>>(
     action: Ac
@@ -731,6 +797,15 @@ export interface Permissions<I, A, Id extends string, U extends Any, Aliases ext
     action: Ac,
     resource: Resource
   ): Effect.Effect<Authorized<Ac, Resource>, PermissionError.PermissionError, I | Authorizer.Authorizer>
+  /**
+   * Data-last form of `require` for resource actions, for piping after loading
+   * a record (e.g. `store.get(id).pipe(Effect.flatMap(Permissions.require("docs:read")))`).
+   */
+  require<Ac extends ResourceActionsOf<U>>(
+    action: Ac
+  ): <Resource extends ResourceOf<U, Ac>>(
+    resource: Resource
+  ) => Effect.Effect<Authorized<Ac, Resource>, PermissionError.PermissionError, I | Authorizer.Authorizer>
   /**
    * Guards an `Effect` with a resource-less permission check, running the
    * effect only when allowed.
@@ -752,7 +827,8 @@ export interface Permissions<I, A, Id extends string, U extends Any, Aliases ext
   ) => Effect.Effect<X, E | PermissionError.PermissionError, R | I | Authorizer.Authorizer>
   /**
    * Filters an iterable of resources, keeping only those the principal may
-   * perform the action on.
+   * perform the action on. Defaults to sequential evaluation (`concurrency: 1`);
+   * pass `{ concurrency }` to run checks concurrently.
    */
   filter<Ac extends ResourceActionsOf<U>, Resource extends ResourceOf<U, Ac>>(
     action: Ac,
@@ -782,6 +858,37 @@ export interface Permissions<I, A, Id extends string, U extends Any, Aliases ext
   }
 }
 
+const validateAliases = (
+  actionsMap: ReadonlyMap<string, Action>,
+  aliases: ReadonlyMap<string, ReadonlyArray<string>>
+): void => {
+  for (const [alias, members] of aliases) {
+    if (actionsMap.has(alias)) {
+      throw new Error(`Permission.make: alias "${alias}" collides with declared action "${alias}"`)
+    }
+    for (const member of members) {
+      if (!actionsMap.has(member) && !aliases.has(member)) {
+        throw new Error(`Permission.make: alias "${alias}" refers to unknown action or alias "${member}"`)
+      }
+    }
+  }
+  const visited = new Set<string>()
+  const visiting = new Set<string>()
+  const checkCycle = (name: string): void => {
+    if (visited.has(name)) return
+    if (visiting.has(name)) {
+      throw new Error(`Permission.make: alias "${name}" contains a cycle`)
+    }
+    visiting.add(name)
+    for (const member of aliases.get(name) ?? []) {
+      if (aliases.has(member)) checkCycle(member)
+    }
+    visiting.delete(name)
+    visited.add(name)
+  }
+  for (const alias of aliases.keys()) checkCycle(alias)
+}
+
 /**
  * Combines rule sets into the application's typed `Permissions` object.
  *
@@ -791,9 +898,11 @@ export interface Permissions<I, A, Id extends string, U extends Any, Aliases ext
  *
  * `aliases` names lists of actions for principal limits: if a limit includes
  * an alias, it includes every action the alias stands for. Aliases may stand
- * for other aliases.
+ * for other aliases, may not collide with declared action names, and may not
+ * form cycles.
  *
- * Declaring the same action in two rule sets is a defect.
+ * Declaring the same action in two rule sets or passing invalid aliases is a
+ * defect.
  *
  * @stability experimental
  * @category constructors
@@ -809,7 +918,7 @@ export const make = <
   principal: Context.Key<I, Principal.Principal<A, Id>>,
   options: {
     readonly rules: Rs
-    readonly aliases?: Aliases | undefined
+    readonly aliases?: (Aliases & ValidAliases<ActionsOf<Rs[number]>, Aliases>) | undefined
   }
 ): Permissions<I, A, Id, Rs[number], keyof Aliases & string> => {
   const actionsMap = new Map<string, Action>()
@@ -820,6 +929,7 @@ export const make = <
     }
   }
   const aliases = new Map(Record.toEntries(options.aliases ?? {}))
+  validateAliases(actionsMap, aliases)
 
   const decideImpl = Effect.fnUntraced(function*(action: string, resource: unknown) {
     const authorizer = yield* Authorizer.Authorizer
@@ -845,6 +955,16 @@ export const make = <
       Effect.as(resource)
     )
 
+  const authenticatedImpl = Effect.fnUntraced(function*(action?: string) {
+    const current = yield* principal
+    if (!Principal.isAuthenticated(current)) {
+      return yield* PermissionError.Unauthenticated.make({ action: action ?? "authenticated" })
+    }
+    return current
+  })
+
+  let cachedLayer: Layer.Layer<Authorizer.Authorizer, never, ServicesOf<Rs[number]>> | undefined
+
   const self: Permissions<I, A, Id, Rs[number], keyof Aliases & string> = {
     [PermissionsTypeId]: PermissionsTypeId,
     principal,
@@ -852,18 +972,28 @@ export const make = <
     actions: actionsMap,
     aliases,
     get layer() {
-      return Authorizer.layer(self)
+      return (cachedLayer ??= Authorizer.layer(self))
     },
+    authenticated: authenticatedImpl as any,
     decide: ((action: string, resource?: unknown) => decideImpl(action, resource)) as any,
     can: canImpl as any,
     canAny: (action) => planDecision(action).pipe(Effect.map(Authorizer.isAllow)),
-    require: requireImpl as any,
+    require: ((action: string, ...args: Array<unknown>) => {
+      if (args.length === 0) {
+        const entry = actionsMap.get(action)
+        if (entry !== undefined && entry.resource !== undefined) {
+          return (resource: unknown) => requireImpl(action, resource)
+        }
+        return requireImpl(action, undefined)
+      }
+      return requireImpl(action, args[0])
+    }) as any,
     guard:
       ((action: string, resource?: unknown) => <X, E, R>(effect: Effect.Effect<X, E, R>) =>
         requireImpl(action, resource).pipe(Effect.andThen(effect))) as any,
     filter: (action, items, filterOptions) =>
       Effect.filter(items, (item) => canImpl(action, item), {
-        concurrency: filterOptions?.concurrency ?? "unbounded"
+        concurrency: filterOptions?.concurrency ?? 1
       }),
     plan: Effect.fnUntraced(function*(action: string) {
       const decision = yield* planDecision(action)
@@ -875,469 +1005,4 @@ export const make = <
     )
   }
   return self
-}
-
-// -----------------------------------------------------------------------------
-// Introspection & formatting
-// -----------------------------------------------------------------------------
-
-/**
- * Schema for one declared action in a {@link PermissionMap}.
- *
- * @stability experimental
- * @category schemas
- * @since 0.1.0
- */
-export const ActionDescription = Schema.Struct({
-  name: Schema.String,
-  resource: Schema.NullOr(Schema.String),
-  allow: Schema.String,
-  forbid: Schema.NullOr(Schema.String),
-  relations: Schema.String.pipe(Schema.Array, Schema.optionalKey),
-  customChecks: Schema.String.pipe(Schema.Array, Schema.optionalKey)
-}).annotate({ identifier: "ActionDescription" })
-
-/**
- * A JSON-serializable summary of one declared action in a {@link PermissionMap}.
- *
- * @stability experimental
- * @category models
- * @since 0.1.0
- */
-export type ActionDescription = typeof ActionDescription.Type
-
-/**
- * Schema for one `HttpApi` endpoint's permission requirement in a
- * {@link PermissionMap}. `required` is an action name, `"Public"`, or `null`
- * when unannotated.
- *
- * @stability experimental
- * @category schemas
- * @since 0.1.0
- */
-export const EndpointDescription = Schema.Struct({
-  api: Schema.String,
-  group: Schema.String,
-  endpoint: Schema.String,
-  method: Schema.String,
-  path: Schema.String,
-  required: Schema.NullOr(Schema.String),
-  guarded: Schema.optionalKey(Schema.Boolean)
-}).annotate({ identifier: "EndpointDescription" })
-
-/**
- * A JSON-serializable summary of one `HttpApi` endpoint's permission
- * requirement in a {@link PermissionMap}.
- *
- * @stability experimental
- * @category models
- * @since 0.1.0
- */
-export type EndpointDescription = typeof EndpointDescription.Type
-
-/**
- * Schema for one RPC's permission requirement in a {@link PermissionMap}.
- * `required` is an action name, `"Public"`, or `null` when unannotated.
- *
- * @stability experimental
- * @category schemas
- * @since 0.1.0
- */
-export const RpcDescription = Schema.Struct({
-  rpc: Schema.String,
-  required: Schema.NullOr(Schema.String),
-  guarded: Schema.optionalKey(Schema.Boolean)
-}).annotate({ identifier: "RpcDescription" })
-
-/**
- * A JSON-serializable summary of one RPC's permission requirement in a
- * {@link PermissionMap}.
- *
- * @stability experimental
- * @category models
- * @since 0.1.0
- */
-export type RpcDescription = typeof RpcDescription.Type
-
-/**
- * Schema for a versioned, JSON-serializable map of the actions, aliases, and
- * optional HTTP endpoints or RPCs enforced by an application (for checked-in
- * `permissions.json` files, agent inspection, and JSON Schema generation via
- * `Schema.toJsonSchemaDocument`).
- *
- * @stability experimental
- * @category schemas
- * @since 0.1.0
- */
-export const PermissionMap = Schema.Struct({
-  version: Schema.Literal("1"),
-  app: Schema.optionalKey(Schema.String),
-  description: Schema.optionalKey(Schema.String),
-  actions: Schema.Array(ActionDescription),
-  aliases: Schema.Record(Schema.String, Schema.Array(Schema.String)),
-  endpoints: EndpointDescription.pipe(Schema.Array, Schema.optionalKey),
-  rpcs: RpcDescription.pipe(Schema.Array, Schema.optionalKey)
-}).annotate({ identifier: "PermissionMap" })
-
-/**
- * A versioned, JSON-serializable map of the actions, aliases, and optional
- * HTTP endpoints or RPCs enforced by an application.
- *
- * @stability experimental
- * @category models
- * @since 0.1.0
- */
-export type PermissionMap = typeof PermissionMap.Type
-
-const RawActionsSymbol = Symbol.for("@jpowersdev/effect-permission/Permission/RawActions")
-
-const schemaName = (schema: Schema.Top | undefined): string | null => {
-  if (schema === undefined) return null
-  const annotations = schema.ast.annotations
-  if (typeof annotations?.identifier === "string") return annotations.identifier
-  if (typeof annotations?.title === "string") return annotations.title
-  return "Resource"
-}
-
-const schemaVarName = (name: string | null): string => {
-  if (name === null) return "resource"
-  const parts = Str.split("/")(name)
-  const leaf = parts[parts.length - 1]
-  if (leaf.length === 0) return "resource"
-  return `${Str.toLowerCase(leaf[0])}${Str.slice(1)(leaf)}`
-}
-
-const collectRefs = (
-  condition: Condition.Condition<any> | undefined,
-  relations: Array<string>,
-  customChecks: Array<string>
-): void => {
-  if (condition === undefined) return
-  switch (condition._tag) {
-    case "Related":
-      relations.push(condition.relation.name)
-      return
-    case "Custom":
-      customChecks.push(condition.name)
-      return
-    case "And":
-    case "Or":
-      for (const child of condition.conditions) collectRefs(child, relations, customChecks)
-      return
-    case "Not":
-      collectRefs(condition.condition, relations, customChecks)
-      return
-    default:
-      return
-  }
-}
-
-const isPermissions = (u: unknown): u is Permissions<any, any, any, any, any> =>
-  Predicate.hasProperty(u, PermissionsTypeId)
-
-/**
- * Builds a versioned, JSON-serializable {@link PermissionMap} describing every
- * action and alias in `permissions`, optionally combined with app metadata and
- * endpoint or RPC descriptions.
- *
- * **When to use**
- *
- * Use to export an application's permission rules into a checked-in
- * `permissions.json` file, feed admin or audit tooling, or pass the result to
- * {@link format}.
- *
- * @stability experimental
- * @category inspection
- * @since 0.1.0
- */
-export const describe = <I, A, Id extends string, U extends Any, Aliases extends string>(
-  permissions: Permissions<I, A, Id, U, Aliases>,
-  options?: {
-    readonly app?: string | undefined
-    readonly description?: string | undefined
-    readonly endpoints?: ReadonlyArray<EndpointDescription> | undefined
-    readonly rpcs?: ReadonlyArray<RpcDescription> | undefined
-  }
-): PermissionMap => {
-  const actionList: Array<ActionDescription> = []
-  for (const action of permissions.actions.values()) {
-    const resourceLabel = schemaName(action.resource)
-    const resourceVar = schemaVarName(resourceLabel)
-    const rawRelations: Array<string> = []
-    const rawCustomChecks: Array<string> = []
-    collectRefs(action.check, rawRelations, rawCustomChecks)
-    collectRefs(action.forbid, rawRelations, rawCustomChecks)
-    const relations = Arr.dedupe(rawRelations)
-    const customChecks = Arr.dedupe(rawCustomChecks)
-    actionList.push({
-      name: action.name,
-      resource: resourceLabel,
-      allow: Condition.format(action.check, { resource: resourceVar }),
-      forbid: action.forbid === undefined ? null : Condition.format(action.forbid, { resource: resourceVar }),
-      ...(relations.length > 0 ? { relations } : {}),
-      ...(customChecks.length > 0 ? { customChecks } : {})
-    })
-  }
-  const aliasRecord: Record<string, ReadonlyArray<string>> = {}
-  for (const [alias, members] of permissions.aliases) {
-    aliasRecord[alias] = [...members]
-  }
-  const map: PermissionMap = {
-    version: "1",
-    ...(options?.app !== undefined ? { app: options.app } : {}),
-    ...(options?.description !== undefined ? { description: options.description } : {}),
-    actions: actionList,
-    aliases: aliasRecord,
-    ...(options?.endpoints !== undefined ? { endpoints: options.endpoints } : {}),
-    ...(options?.rpcs !== undefined ? { rpcs: options.rpcs } : {})
-  }
-  Object.defineProperty(map, RawActionsSymbol, {
-    value: permissions.actions,
-    enumerable: false
-  })
-  return map
-}
-
-const escapeMarkdownCell = (value: string): string => pipe(value, Str.replace(/\|/g, "\\|"), Str.replace(/\n/g, " "))
-
-const markdownCode = (value: string): string => `\`${escapeMarkdownCell(value)}\``
-
-const formatRequiredText = (required: string | null): string => required === null ? "(missing)" : required
-
-const formatRequiredMarkdown = (required: string | null): string =>
-  required === null ? "*(missing)*" : required === "Public" ? "Public" : markdownCode(required)
-
-const maxLen = <A>(items: ReadonlyArray<A>, lengthOf: (item: A) => number): number =>
-  Arr.reduce(items, 0, (max, item) => {
-    const len = lengthOf(item)
-    return len > max ? len : max
-  })
-
-const rawActionsOf = (map: PermissionMap): ReadonlyMap<string, Action> | undefined =>
-  (map as { readonly [RawActionsSymbol]?: ReadonlyMap<string, Action> })[RawActionsSymbol]
-
-const formatClause = (
-  label: "allow" | "forbid",
-  condition: Condition.Condition<any> | undefined,
-  fallback: string,
-  resourceVar: string,
-  baseIndent: number
-): string => {
-  const pad = Str.repeat(baseIndent)("  ")
-  if (condition === undefined) {
-    return `${pad}${label} when ${fallback}`
-  }
-  const rendered = Condition.format(condition, { style: "tree", resource: resourceVar, indent: baseIndent })
-  return `${pad}${label} when ${Str.trimStart(rendered)}`
-}
-
-const formatActionTree = (
-  action: ActionDescription,
-  raw: Action | undefined,
-  baseIndent: number
-): string => {
-  const pad = Str.repeat(baseIndent)("  ")
-  const resourceVar = schemaVarName(action.resource)
-  const header = action.resource === null ? `${pad}${action.name}` : `${pad}${action.name} (${action.resource})`
-  const allowBlock = formatClause("allow", raw?.check, action.allow, resourceVar, baseIndent + 1)
-  if (action.forbid === null) {
-    return `${header}\n${allowBlock}`
-  }
-  const forbidBlock = formatClause("forbid", raw?.forbid, action.forbid, resourceVar, baseIndent + 1)
-  return `${header}\n${allowBlock}\n${forbidBlock}`
-}
-
-const formatText = (map: PermissionMap): string => {
-  const sections: Array<string> = []
-  const rawActions = rawActionsOf(map)
-
-  if (map.app !== undefined) {
-    sections.push(map.description === undefined ? map.app : `${map.app}\n${map.description}`)
-  } else if (map.description !== undefined) {
-    sections.push(map.description)
-  }
-
-  if (map.endpoints !== undefined && map.endpoints.length > 0) {
-    const methodWidth = maxLen(map.endpoints, (e) => e.method.length)
-    const pathWidth = maxLen(map.endpoints, (e) => e.path.length)
-    const labelWidth = maxLen(map.endpoints, (e) => `${e.group}.${e.endpoint}`.length)
-    const lines = Arr.map(map.endpoints, (e) => {
-      const label = `${e.group}.${e.endpoint}`
-      const guardSuffix = e.guarded === false ? " [unguarded]" : ""
-      return `  ${Str.padEnd(methodWidth)(e.method)}  ${Str.padEnd(pathWidth)(e.path)}  ${
-        Str.padEnd(labelWidth)(label)
-      }  -> ${formatRequiredText(e.required)}${guardSuffix}`
-    })
-    sections.push(`Endpoints\n${Arr.join(lines, "\n")}`)
-  }
-
-  if (map.rpcs !== undefined && map.rpcs.length > 0) {
-    const nameWidth = maxLen(map.rpcs, (r) => r.rpc.length)
-    const lines = Arr.map(map.rpcs, (r) => {
-      const guardSuffix = r.guarded === false ? " [unguarded]" : ""
-      return `  ${Str.padEnd(nameWidth)(r.rpc)}  -> ${formatRequiredText(r.required)}${guardSuffix}`
-    })
-    sections.push(`RPCs\n${Arr.join(lines, "\n")}`)
-  }
-
-  const actionBlocks = map.actions.length === 0
-    ? ["  (none)"]
-    : Arr.map(map.actions, (action) => formatActionTree(action, rawActions?.get(action.name), 1))
-  sections.push(`Actions\n${Arr.join(actionBlocks, "\n\n")}`)
-
-  const aliasEntries = Record.toEntries(map.aliases)
-  if (aliasEntries.length > 0) {
-    const aliasWidth = maxLen(aliasEntries, ([alias]) => alias.length)
-    const lines = Arr.map(
-      aliasEntries,
-      ([alias, members]) => `  ${Str.padEnd(aliasWidth)(alias)}  -> ${Arr.join(members, ", ")}`
-    )
-    sections.push(`Aliases\n${Arr.join(lines, "\n")}`)
-  }
-
-  return Arr.join(sections, "\n\n")
-}
-
-const formatMarkdown = (map: PermissionMap): string => {
-  const sections: Array<string> = []
-  const rawActions = rawActionsOf(map)
-
-  if (map.app !== undefined) {
-    sections.push(map.description === undefined ? `# ${map.app}` : `# ${map.app}\n\n${map.description}`)
-  } else if (map.description !== undefined) {
-    sections.push(map.description)
-  }
-
-  if (map.endpoints !== undefined && map.endpoints.length > 0) {
-    const showGuarded = Arr.some(map.endpoints, (e) => e.guarded !== undefined)
-    const header = showGuarded
-      ? "| API | Group | Endpoint | Method | Path | Required | Guarded |\n| --- | --- | --- | --- | --- | --- | --- |"
-      : "| API | Group | Endpoint | Method | Path | Required |\n| --- | --- | --- | --- | --- | --- |"
-    const rows = Arr.map(map.endpoints, (e) => {
-      const base = `| ${escapeMarkdownCell(e.api)} | ${escapeMarkdownCell(e.group)} | ${
-        escapeMarkdownCell(e.endpoint)
-      } | ${escapeMarkdownCell(e.method)} | ${markdownCode(e.path)} | ${formatRequiredMarkdown(e.required)} |`
-      return showGuarded ? `${base} ${e.guarded === true ? "yes" : "no"} |` : base
-    })
-    sections.push(`## Endpoints\n\n${header}\n${Arr.join(rows, "\n")}`)
-  }
-
-  if (map.rpcs !== undefined && map.rpcs.length > 0) {
-    const showGuarded = Arr.some(map.rpcs, (r) => r.guarded !== undefined)
-    const header = showGuarded
-      ? "| RPC | Required | Guarded |\n| --- | --- | --- |"
-      : "| RPC | Required |\n| --- | --- |"
-    const rows = Arr.map(map.rpcs, (r) => {
-      const base = `| ${markdownCode(r.rpc)} | ${formatRequiredMarkdown(r.required)} |`
-      return showGuarded ? `${base} ${r.guarded === true ? "yes" : "no"} |` : base
-    })
-    sections.push(`## RPCs\n\n${header}\n${Arr.join(rows, "\n")}`)
-  }
-
-  if (map.actions.length === 0) {
-    sections.push("## Actions\n\n*(none)*")
-  } else {
-    const blocks = Arr.map(map.actions, (action) => formatActionTree(action, rawActions?.get(action.name), 0))
-    sections.push(`## Actions\n\n\`\`\`\n${Arr.join(blocks, "\n\n")}\n\`\`\``)
-  }
-
-  const aliasEntries = Record.toEntries(map.aliases)
-  if (aliasEntries.length > 0) {
-    const aliasHeader = "| Alias | Actions |\n| --- | --- |"
-    const aliasRows = Arr.map(
-      aliasEntries,
-      ([alias, members]) => `| ${markdownCode(alias)} | ${Arr.join(Arr.map(members, markdownCode), ", ")} |`
-    )
-    sections.push(`## Aliases\n\n${aliasHeader}\n${Arr.join(aliasRows, "\n")}`)
-  }
-
-  return Arr.join(sections, "\n\n")
-}
-
-const quoteJson = (value: string): string =>
-  `"${
-    pipe(
-      value,
-      Str.replace(/\\/g, "\\\\"),
-      Str.replace(/"/g, "\\\""),
-      Str.replace(/\n/g, "\\n"),
-      Str.replace(/\r/g, "\\r"),
-      Str.replace(/\t/g, "\\t")
-    )
-  }"`
-
-const formatJsonValue = (value: unknown, indent: number): string => {
-  if (value === null) return "null"
-  if (typeof value === "boolean" || typeof value === "number") return String(value)
-  if (typeof value === "string") return quoteJson(value)
-  const pad = Str.repeat(indent)("  ")
-  const childPad = Str.repeat(indent + 1)("  ")
-  if (Arr.isArray(value)) {
-    if (value.length === 0) return "[]"
-    const items = Arr.map(value, (item) => `${childPad}${formatJsonValue(item, indent + 1)}`)
-    return `[\n${Arr.join(items, ",\n")}\n${pad}]`
-  }
-  const entries = Arr.filter(
-    Record.toEntries(value as Record<string, unknown>),
-    ([, v]) => v !== undefined
-  )
-  if (entries.length === 0) return "{}"
-  const props = Arr.map(entries, ([k, v]) => `${childPad}${quoteJson(k)}: ${formatJsonValue(v, indent + 1)}`)
-  return `{\n${Arr.join(props, ",\n")}\n${pad}}`
-}
-
-const encodePrettyJson = (map: PermissionMap): string => formatJsonValue(map, 0)
-
-/**
- * Formats a `Permissions` object or {@link PermissionMap} as readable text,
- * Markdown tables, or pretty-printed JSON.
- *
- * **When to use**
- *
- * Use to print an application's enforced permissions in a CLI, generate
- * documentation, or snapshot-test permission changes in pull requests.
- *
- * **Example** (Printing a permission map as Markdown)
- *
- * ```ts
- * import { Context, Schema } from "effect"
- * import { Condition, Permission, type Principal } from "@jpowersdev/effect-permission"
- *
- * class Document extends Schema.Class<Document, { readonly brand: unique symbol }>("Document")({
- *   id: Schema.String,
- *   ownerId: Schema.String
- * }) {}
- *
- * class CurrentPrincipal extends Context.Service<
- *   CurrentPrincipal,
- *   Principal.Principal<{ readonly isAdmin: boolean }>
- * >()("app/CurrentPrincipal") {}
- *
- * const DocumentRules = Permission.resource(CurrentPrincipal, "documents", Document, ({ principal, resource }) => ({
- *   read: Condition.or(principal.attributes.isAdmin, Condition.eq(resource.ownerId, principal.subject.id))
- * }))
- *
- * const Permissions = Permission.make(CurrentPrincipal, { rules: [DocumentRules] })
- * const markdown = Permission.format(Permissions, { format: "markdown" })
- * ```
- *
- * @stability experimental
- * @category formatting
- * @since 0.1.0
- */
-export const format = (
-  target: Permissions<any, any, any, any, any> | PermissionMap,
-  options?: {
-    readonly format?: "text" | "markdown" | "json" | undefined
-  }
-): string => {
-  const map = isPermissions(target) ? describe(target) : target
-  switch (options?.format ?? "text") {
-    case "markdown":
-      return formatMarkdown(map)
-    case "json":
-      return encodePrettyJson(map)
-    case "text":
-      return formatText(map)
-  }
 }

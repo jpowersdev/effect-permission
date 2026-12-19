@@ -1,5 +1,5 @@
 import { assert, describe, expect, it } from "@effect/vitest"
-import { Permission, PermissionMiddleware } from "@jpowersdev/effect-permission"
+import { PermissionMap, PermissionMiddleware } from "@jpowersdev/effect-permission"
 import { Effect } from "effect"
 import { RpcTest } from "effect/rpc"
 import { AppLayer } from "../src/App.ts"
@@ -13,7 +13,7 @@ const auth = (token: string) => ({ headers: { authorization: `Bearer ${token}` }
 
 describe("@examples/rpc-app", () => {
   it("validates that every RPC is annotated and guarded", () => {
-    assert.deepStrictEqual(PermissionMiddleware.validateRpc(AppRpcs, AuthorizeRpcMiddleware, Permissions), [])
+    assert.deepStrictEqual(PermissionMiddleware.validateRpc(AuthorizeRpcMiddleware, Permissions, AppRpcs), [])
   })
 
   it.effect("allows public RPCs for guests and returns Unauthenticated for protected RPCs", () =>
@@ -104,22 +104,44 @@ describe("@examples/rpc-app", () => {
       if (rename._tag === "PermissionDenied") {
         assert.strictEqual(rename.reason, "Forbidden")
       }
+
+      const createProject = yield* Effect.flip(
+        client.CreateProject(
+          { workspaceId: WorkspaceId.make("ws-core"), name: "Blocked" },
+          auth("support-impersonating-lead")
+        )
+      )
+      assert.strictEqual(createProject._tag, "PermissionDenied")
+      if (createProject._tag === "PermissionDenied") {
+        assert.strictEqual(createProject.reason, "Forbidden")
+      }
+
+      const createRelease = yield* Effect.flip(
+        client.CreateRelease(
+          { projectId: ProjectId.make("proj-api"), version: "9.9.9" },
+          auth("support-impersonating-lead")
+        )
+      )
+      assert.strictEqual(createRelease._tag, "PermissionDenied")
+      if (createRelease._tag === "PermissionDenied") {
+        assert.strictEqual(createRelease.reason, "Forbidden")
+      }
     }).pipe(Effect.provide(AppLayer), Effect.scoped))
 
   it.effect("narrows scoped tokens using alias limits", () =>
     Effect.gen(function*() {
       const client = yield* RpcTest.makeClient(AppRpcs)
 
-      // releases:ci allows creating a release
+      // releases:ci allows creating a release (deriving workspace from the authorized project)
       const created = yield* client.CreateRelease(
         {
-          workspaceId: WorkspaceId.make("ws-core"),
           projectId: ProjectId.make("proj-api"),
           version: "1.5.0"
         },
         auth("ci-scoped-token")
       )
       assert.strictEqual(created.status, "pending_review")
+      assert.strictEqual(created.workspaceId, "ws-core")
 
       // releases:ci does NOT include releases:approve -> denied with Limit before handler runs
       const denied = yield* Effect.flip(
@@ -132,11 +154,11 @@ describe("@examples/rpc-app", () => {
     }).pipe(Effect.provide(AppLayer), Effect.scoped))
 
   it("matches the checked-in permissions.json snapshot", async () => {
-    const map = PermissionMiddleware.describeRpc(AppRpcs, Permissions, {
+    const map = PermissionMiddleware.describeRpc(Permissions, AppRpcs, {
       app: "@examples/rpc-app",
       description: "Project and release management RPC server.",
       middleware: AuthorizeRpcMiddleware
     })
-    await expect(`${Permission.format(map, { format: "json" })}\n`).toMatchFileSnapshot("../permissions.json")
+    await expect(`${PermissionMap.format(map, { format: "json" })}\n`).toMatchFileSnapshot("../permissions.json")
   })
 })

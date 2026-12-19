@@ -46,7 +46,11 @@ export const ProjectRules = Permission.resource(
     )
     return {
       read,
-      create: Condition.and(sameOrg, isWorkspaceManager),
+      create: {
+        check: Condition.and(sameOrg, isWorkspaceManager),
+        // Support staff impersonating a customer may inspect projects, never mutate them
+        forbid: Condition.isNotNull(principal.attributes.impersonation)
+      },
       update: {
         check: Condition.and(read, Condition.eq(project.archived, false), isWorkspaceManager),
         // Support staff impersonating a customer may inspect projects, never mutate them
@@ -75,7 +79,11 @@ export const ReleaseRules = Permission.resource(
     )
     return {
       read,
-      create: Condition.and(sameOrg, inWorkspace),
+      create: {
+        check: Condition.and(sameOrg, inWorkspace),
+        // Support staff impersonating a customer may inspect releases, never create them
+        forbid: Condition.isNotNull(principal.attributes.impersonation)
+      },
       approve: {
         check: Condition.and(
           read,

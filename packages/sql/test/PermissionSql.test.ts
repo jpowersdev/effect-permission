@@ -98,7 +98,7 @@ describe("PermissionSql", () => {
         raw: Condition.eq(resource.hospitalId, principal.attributes.homeHospitalId)
       }))
       for (const action of ["units:audit", "units:raw"]) {
-        const exit = yield* Effect.exit(PermissionSql.where(rules.actions.get(action)!.check, UnitTable))
+        const exit = yield* rules.actions.get(action)!.check.pipe(PermissionSql.where(UnitTable), Effect.exit)
         assert.isTrue(Exit.hasDies(exit), action)
       }
     }))

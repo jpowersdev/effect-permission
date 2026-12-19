@@ -436,7 +436,7 @@ export type ServiceClass<Self, Id extends string, I, U extends Permission.Any> =
      * Provides the service, and the relation store the authorizer uses for
      * relation lookups. Requires a `SqlClient`.
      */
-    readonly layer: Layer.Layer<Self, never, SqlClient.SqlClient>
+    readonly layer: Layer.Layer<Self | Authorizer.Relations, never, SqlClient.SqlClient>
   }
 
 /**

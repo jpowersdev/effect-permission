@@ -1,7 +1,6 @@
-import { PermissionError, Principal } from "@jpowersdev/effect-permission"
 import { Effect } from "effect"
 import { Project } from "../contracts/Domain.ts"
-import { CurrentPrincipal, Permissions } from "../contracts/Permissions.ts"
+import { Permissions } from "../contracts/Permissions.ts"
 import { ProjectsRpcs } from "../contracts/ProjectsRpc.ts"
 import { WorkspaceStore } from "../services/WorkspaceStore.ts"
 
@@ -19,17 +18,11 @@ export const ProjectsHandlersLive = ProjectsRpcs.toLayer(
         }),
 
       GetProject: ({ projectId }) =>
-        Effect.gen(function*() {
-          const project = yield* store.getProject(projectId)
-          return yield* Permissions.require("projects:read", project)
-        }),
+        store.getProject(projectId).pipe(Effect.flatMap(Permissions.require("projects:read"))),
 
       CreateProject: ({ name, workspaceId }) =>
         Effect.gen(function*() {
-          const caller = yield* CurrentPrincipal
-          if (!Principal.isAuthenticated(caller)) {
-            return yield* PermissionError.Unauthenticated.make({ action: "projects:create" })
-          }
+          const caller = yield* Permissions.authenticated("projects:create")
           const id = yield* store.nextProjectId
           const draft = Project.make({
             id,

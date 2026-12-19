@@ -1,7 +1,7 @@
 import { PermissionError } from "@jpowersdev/effect-permission"
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
-import { ProjectId, ProjectNotFound, ReleaseId, ReleaseNotFound, ReleaseRequest, WorkspaceId } from "./Domain.ts"
+import { ProjectId, ProjectNotFound, ReleaseId, ReleaseNotFound, ReleaseRequest } from "./Domain.ts"
 import { AuthorizeRpcMiddleware, SessionRpcMiddleware } from "./Middleware.ts"
 import { Permissions } from "./Permissions.ts"
 
@@ -14,7 +14,6 @@ export class ReleasesRpcs extends RpcGroup.make(
   }).annotate(Permissions.Required, "releases:read"),
   Rpc.make("CreateRelease", {
     payload: {
-      workspaceId: WorkspaceId,
       projectId: ProjectId,
       version: Schema.String
     },

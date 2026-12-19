@@ -6,6 +6,7 @@
  * resource type and builds the application's typed `Permissions` object.
  * `Authorizer` is the service that makes decisions, in process or through a
  * remote engine. `PermissionError` holds the errors checks fail with.
+ * `PermissionMap` describes and formats declared rules for humans and tools.
  * `PermissionMiddleware` enforces rules at HttpApi endpoints and RPCs.
  *
  * @stability experimental
@@ -37,6 +38,12 @@ export * as Permission from "./Permission.ts"
  * @since 0.1.0
  */
 export * as PermissionError from "./PermissionError.ts"
+
+/**
+ * @stability experimental
+ * @since 0.1.0
+ */
+export * as PermissionMap from "./PermissionMap.ts"
 
 /**
  * @stability experimental

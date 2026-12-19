@@ -17,14 +17,15 @@ Each module can be imported from `@jpowersdev/effect-permission` or directly fro
 
 ## Modules at a glance
 
-| Module                                          | Purpose                                                                                                                                               |
-| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`Principal`](#principal)                       | The caller — authenticated user/service, guest, or system — with app-defined attributes, lazy lookups, and credential limits                          |
-| [`Condition`](#condition)                       | Inspectable expressions rules are written in (comparisons, combinators, relations, and custom effectful checks)                                       |
-| [`Permission`](#permission)                     | Resource, scoped, and capability rules plus the typed `Permissions` object (`guard`, `require`, `can`, `decide`, `canAny`, `filter`, `plan`, `limit`) |
-| [`Authorizer`](#authorizer)                     | The decision service, relation stores, tracing spans, and test/custom engine layers                                                                   |
-| [`PermissionError`](#permissionerror)           | `Unauthenticated` (401), `PermissionDenied` (403), and `PermissionUnavailable` (503) schema errors                                                    |
-| [`PermissionMiddleware`](#permissionmiddleware) | `HttpApi` and `Rpc` authorization middleware with startup coverage validation                                                                         |
+| Module                                                              | Purpose                                                                                                                                                                |
+| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`Principal`](#principal)                                           | The caller — authenticated user/service, guest, or system — with app-defined attributes, lazy lookups, and credential limits                                           |
+| [`Condition`](#condition)                                           | Inspectable expressions rules are written in (comparisons, combinators, relations, and custom effectful checks)                                                        |
+| [`Permission`](#permission)                                         | Resource, scoped, and capability rules plus the typed `Permissions` object (`guard`, `require`, `authenticated`, `can`, `decide`, `canAny`, `filter`, `plan`, `limit`) |
+| [`Authorizer`](#authorizer)                                         | The decision service, relation stores, tracing spans, and test/custom engine layers                                                                                    |
+| [`PermissionError`](#permissionerror)                               | `Unauthenticated` (401), `PermissionDenied` (403), and `PermissionUnavailable` (503) schema errors                                                                     |
+| [`PermissionMap`](#printing-an-apps-permission-map-permissionsjson) | `Schema`-validated permission map introspection (`describe`, `format`) as text, Markdown, or `permissions.json`                                                        |
+| [`PermissionMiddleware`](#permissionmiddleware)                     | `HttpApi` and `Rpc` authorization middleware with startup coverage validation                                                                                          |
 
 ---
 
@@ -68,7 +69,8 @@ const syncWorker = Principal.make({
 // Anonymous caller (denied every protected action with 401 Unauthenticated)
 const guest = Principal.guest
 
-// Internal job acting on the application's own authority (allowed every action)
+// Internal job acting on the application's own authority (bypasses all rules,
+// limits, `Permission.scoped` checks, and `forbid` rules)
 const nightlyJob = Principal.system("nightly-cleanup")
 ```
 
@@ -102,8 +104,10 @@ In a rule like `Condition.or(principal.attributes.isAdmin, Condition.oneOf(resou
 Use `Principal.withLimit` (or the compile-time typed `Permissions.limit`) to narrow a credential like a read-only API key or single-purpose token:
 
 ```ts
+import { pipe } from "effect"
+
 // Limits intersect: adding another limit can only narrow access further
-const readOnly = alice.pipe(Principal.withLimit(["documents:read"]))
+const readOnly = pipe(alice, Principal.withLimit(["documents:read"]))
 ```
 
 Type guards `Principal.isAuthenticated`, `Principal.isGuest`, and `Principal.isSystem` narrow a `Principal` when handlers need to inspect it. If your app supports impersonation, model it directly in your `Principal` attributes (for example `isImpersonating: boolean` or `impersonation?: { readonly accountId: AccountId }`) so you keep your own ID types and can attach audit metadata like reason or ticket IDs.
@@ -114,7 +118,7 @@ Type guards `Principal.isAuthenticated`, `Principal.isGuest`, and `Principal.isS
 
 Rules are written with inspectable `Condition` expressions rather than opaque predicates. Inside `Permission.resource` and `Permission.actions`, `principal` and `resource` are typed `Refs` whose properties record field paths instead of reading values immediately.
 
-Conditions follow SQL three-valued logic so in-memory checks and query compilers agree: comparing `null` or `undefined` produces unknown, `not(unknown)` is unknown, and unknown never passes.
+Conditions follow SQL three-valued logic so in-memory checks and query compilers agree: comparing `null` or `undefined` produces unknown, `not(unknown)` is unknown, and unknown never passes (including `forbid` rules, which fail closed when unknown). Comparisons reject mismatched branded IDs at compile time while still accepting plain literals.
 
 ### Comparisons and combinators
 
@@ -158,11 +162,11 @@ const WorkspaceMember = Condition.relation<string, string>("workspace:member")
 // Condition.related(WorkspaceMember, principal.subject.id, resource.workspaceId)
 ```
 
-Relations decouple rule definitions from where membership facts live — provide the facts in memory for tests or via a custom `Authorizer.Relations` store in production.
+Relations decouple rule definitions from where membership facts live — provide the facts in memory for tests or via a custom `Authorizer.Relations` store in production. Using `Condition.related` adds `Authorizer.Relations` to the condition's required services (`R`), so `Permissions.layer` requires a relation store at compile time whenever any rule uses a relation.
 
 ### Custom effectful conditions
 
-When a rule needs an Effect service or logic that cannot be expressed as data, use `Condition.custom`:
+When a rule needs an Effect service or logic that cannot be expressed as data, use the contextually typed `custom` helper passed into `Permission.resource`, `Permission.scoped`, and `Permission.actions` callbacks (or `Condition.custom` directly):
 
 ```ts
 class FeatureFlags extends Context.Service<
@@ -170,7 +174,8 @@ class FeatureFlags extends Context.Service<
   { readonly isEnabled: (flag: string, orgId: string) => Effect.Effect<boolean> }
 >()("app/FeatureFlags") {}
 
-const betaEnabled = Condition.custom<Principal.Authenticated<Member>, Document, FeatureFlags>(
+// Inside Permission.resource(CurrentPrincipal, "documents", Document, ({ custom }) => ({ ... }))
+const betaEnabled = custom(
   "beta-enabled",
   ({ principal }) =>
     Effect.gen(function*() {
@@ -180,7 +185,7 @@ const betaEnabled = Condition.custom<Principal.Authenticated<Member>, Document, 
 )
 ```
 
-Services required by custom conditions propagate automatically to `Permissions.layer`. If a custom condition fails, it becomes a `CustomConditionError` (which `Authorizer` logs and turns into `PermissionUnavailable`).
+Services required by custom conditions and `Condition.related` propagate automatically to `Permissions.layer`. If a custom condition fails, it becomes a `CustomConditionError` (which `Authorizer` logs and turns into `PermissionUnavailable`).
 
 ### Evaluating, simplifying, and inspecting directly
 
@@ -290,19 +295,27 @@ const deleteDocument = Effect.fn("deleteDocument")(function*(doc: Document) {
   yield* deleteFromRepo(authorized)
 })
 
+// Data-last `require` pipes cleanly after a fetch
+const getAuthorizedDocument = (id: string) =>
+  fetchDocument(id).pipe(Effect.flatMap(Permissions.require("documents:read")))
+
+// Resolve the signed-in principal in a handler (rejects guests & system with Unauthenticated)
+const caller = yield * Permissions.authenticated("documents:read")
+
 // 3. Boolean / decision / capability checks (never fail on deny)
 const mayEdit = yield * Permissions.can("documents:edit", doc)
 const decision = yield * Permissions.decide("documents:delete", doc) // Allow | Deny (with reason)
+// Conservative for resource rules: returns true unless the rule is provably never satisfiable
 const showAdminNav = yield * Permissions.canAny("ops:diagnostics")
 
-// 4. Filter an in-memory collection using the same rule
+// 4. Filter an in-memory collection using the same rule (sequential by default; pass { concurrency } to fan out)
 const visibleDocs = yield * Permissions.filter("documents:read", allDocs)
 
 // 5. Inspect the simplified Condition AST for custom query compilers
 const readFilter = yield * Permissions.plan("documents:read")
 
 // 6. Narrow a principal's credential with compile-time checked action/alias names
-const scopedPrincipal = alice.pipe(Permissions.limit(["documents:readonly"]))
+const scopedPrincipal = pipe(alice, Permissions.limit(["documents:readonly"]))
 ```
 
 ---
@@ -339,7 +352,7 @@ const CustomRelations = Layer.succeed(Authorizer.Relations, {
 })
 ```
 
-If no relation store is provided when a rule evaluates a `Related` condition, the check fails safely with `PermissionUnavailable` rather than allowing or denying.
+Rules that do not use `Condition.related` do not require `Authorizer.Relations`. When any rule does use `Condition.related`, `Authorizer.Relations` is tracked in `Permissions.layer`'s service requirements (`R`) so forgetting to provide it is a compile-time error.
 
 ### Test layers and custom engines
 
@@ -457,7 +470,7 @@ const AuthorizeLive = PermissionMiddleware.layerHttpApi(AuthorizeMiddleware, Per
 }).pipe(Layer.provide(Permissions.layer))
 
 // You can also run validation directly in unit tests:
-const problems = PermissionMiddleware.validateHttpApi(Api, AuthorizeMiddleware, Permissions)
+const problems = PermissionMiddleware.validateHttpApi(AuthorizeMiddleware, Permissions, Api)
 ```
 
 ### Rpc middleware
@@ -508,7 +521,7 @@ const AuthorizeRpcLive = PermissionMiddleware.layerRpc(AuthorizeRpcMiddleware, P
 }).pipe(Layer.provide(Permissions.layer))
 
 // Or check coverage directly in tests:
-const rpcProblems = PermissionMiddleware.validateRpc([DocumentRpcs, OpsRpcs], AuthorizeRpcMiddleware, Permissions)
+const rpcProblems = PermissionMiddleware.validateRpc(AuthorizeRpcMiddleware, Permissions, [DocumentRpcs, OpsRpcs])
 ```
 
 > [!TIP]
@@ -590,39 +603,39 @@ const ConnectionViewer = Condition.relation<UserId, ConnectionId>("connection:vi
 
 ## Printing an app's permission map (`permissions.json`)
 
-Because rules are inspectable data and endpoints/RPCs carry `Permissions.Required` annotations, you can export or print everything an app enforces as natural-language **text**, **Markdown**, or a versioned, `Schema`-validated **JSON** (`permissions.json`) that gives agents and reviewers a single source of truth:
+Because rules are inspectable data and endpoints/RPCs carry `Permissions.Required` annotations, `PermissionMap` can export or print your declared rules and middleware boundary annotations as natural-language **text**, **Markdown**, or a versioned, `Schema`-validated **JSON** (`permissions.json`) that gives agents and reviewers a single reference:
 
 ```ts
-import { Permission, PermissionMiddleware } from "@jpowersdev/effect-permission"
+import { PermissionMap, PermissionMiddleware } from "@jpowersdev/effect-permission"
 import { Schema } from "effect"
 
 // 1. Print rules and aliases as natural-language trees, Markdown, or JSON
-console.log(Permission.format(Permissions))
-console.log(Permission.format(Permissions, { format: "markdown" }))
-console.log(Permission.format(Permissions, { format: "json" }))
+console.log(PermissionMap.format(Permissions))
+console.log(PermissionMap.format(Permissions, { format: "markdown" }))
+console.log(PermissionMap.format(Permissions, { format: "json" }))
 
 // 2. Include HttpApi endpoints (with optional app metadata & middleware coverage)
-const httpMap = PermissionMiddleware.describeHttpApi(Api, Permissions, {
+const httpMap = PermissionMiddleware.describeHttpApi(Permissions, Api, {
   app: "my-api",
   description: "Multi-tenant HTTP API.",
   middleware: AuthorizeMiddleware
 })
-console.log(Permission.format(httpMap, { format: "markdown" }))
+console.log(PermissionMap.format(httpMap, { format: "markdown" }))
 
 // 3. Include RPC groups
-const rpcMap = PermissionMiddleware.describeRpc([DocumentRpcs, OpsRpcs], Permissions, {
+const rpcMap = PermissionMiddleware.describeRpc(Permissions, [DocumentRpcs, OpsRpcs], {
   app: "my-rpc",
   middleware: AuthorizeRpcMiddleware
 })
 
 // 4. Keep a checked-in `permissions.json` zero-drift in Vitest / CI
-await expect(`${Permission.format(httpMap, { format: "json" })}\n`).toMatchFileSnapshot("../permissions.json")
+await expect(`${PermissionMap.format(httpMap, { format: "json" })}\n`).toMatchFileSnapshot("../permissions.json")
 
 // 5. Generate a JSON Schema for `permissions.json`
-const jsonSchema = Schema.toJsonSchemaDocument(Permission.PermissionMap)
+const jsonSchema = Schema.toJsonSchemaDocument(PermissionMap.PermissionMap)
 ```
 
-For the `Document` and `Ops` example above, `Permission.format(httpMap)` prints:
+For the `Document` and `Ops` example above, `PermissionMap.format(httpMap)` prints:
 
 ```text
 my-api
@@ -658,7 +671,7 @@ Aliases
   documents:readonly  -> documents:read
 ```
 
-Because this is rendered directly from the same `Condition` AST the `Authorizer` evaluates at runtime, generated docs (`PERMISSIONS.md`) and `permissions.json` snapshots never drift from the enforced policy. See [`examples/http-api/permissions.json`](examples/http-api/permissions.json) and [`examples/rpc-app/permissions.json`](examples/rpc-app/permissions.json) for generated examples verified in CI.
+Because this is rendered directly from the same `Condition` AST and middleware annotations the `Authorizer` evaluates at runtime, generated docs (`PERMISSIONS.md`) and `permissions.json` snapshots stay in sync with declared rules and endpoint/RPC boundaries (handler-level `Permissions.require` calls and custom condition implementations still live in code). See [`examples/http-api/permissions.json`](examples/http-api/permissions.json) and [`examples/rpc-app/permissions.json`](examples/rpc-app/permissions.json) for generated examples verified in CI.
 
 ---
 

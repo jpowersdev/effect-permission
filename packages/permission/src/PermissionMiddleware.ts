@@ -69,6 +69,7 @@ import type * as RpcMiddleware from "effect/rpc/RpcMiddleware"
 import * as Authorizer from "./Authorizer.ts"
 import * as Permission from "./Permission.ts"
 import * as PermissionError from "./PermissionError.ts"
+import * as PermissionMap from "./PermissionMap.ts"
 
 type Required = string | Permission.Public | undefined
 
@@ -169,9 +170,9 @@ export const validateHttpApi = <
   ApiId extends string,
   Groups extends HttpApiGroup.Constraint
 >(
-  api: HttpApi.HttpApi<ApiId, Groups> | ReadonlyArray<HttpApi.HttpApi<any, any>>,
   middleware: Context.Key<any, any>,
-  permissions: Permission.Permissions<I, A, Id, U, Aliases>
+  permissions: Permission.Permissions<I, A, Id, U, Aliases>,
+  api: HttpApi.HttpApi<ApiId, Groups> | ReadonlyArray<HttpApi.HttpApi<any, any>>
 ): ReadonlyArray<string> => {
   const apis = Arr.ensure(api)
   const problems: Array<string> = []
@@ -206,15 +207,15 @@ const toRequiredValue = (required: Required): string | null =>
   required === undefined ? null : required === Permission.Public ? "Public" : required
 
 /**
- * Builds a {@link Permission.PermissionMap} for one or more `HttpApi`s,
+ * Builds a {@link PermissionMap.PermissionMap} for one or more `HttpApi`s,
  * combining every endpoint's method, path, and required action with the
  * application's declared actions and aliases.
  *
  * **When to use**
  *
- * Use to print or export everything an HTTP API enforces, passing the returned
- * map to `Permission.format(map, { format: "markdown" })` (or `"text"` /
- * `"json"`).
+ * Use to print or export an HTTP API's declared endpoints and rules, passing
+ * the returned map to `PermissionMap.format(map, { format: "markdown" })` (or
+ * `"text"` / `"json"`).
  *
  * @stability experimental
  * @category inspection
@@ -229,16 +230,16 @@ export const describeHttpApi = <
   ApiId extends string,
   Groups extends HttpApiGroup.Constraint
 >(
-  api: HttpApi.HttpApi<ApiId, Groups> | ReadonlyArray<HttpApi.HttpApi<any, any>>,
   permissions: Permission.Permissions<I, A, Id, U, Aliases>,
+  api: HttpApi.HttpApi<ApiId, Groups> | ReadonlyArray<HttpApi.HttpApi<any, any>>,
   options?: {
     readonly app?: string | undefined
     readonly description?: string | undefined
     readonly middleware?: Context.Key<any, any> | undefined
   }
-): Permission.PermissionMap => {
+): PermissionMap.PermissionMap => {
   const apis = Arr.ensure(api)
-  const endpoints: Array<Permission.EndpointDescription> = []
+  const endpoints: Array<PermissionMap.EndpointDescription> = []
   for (const current of apis) {
     HttpApi.reflect(current, {
       onGroup() {},
@@ -258,7 +259,7 @@ export const describeHttpApi = <
       }
     })
   }
-  return Permission.describe(permissions, {
+  return PermissionMap.describe(permissions, {
     app: options?.app,
     description: options?.description,
     endpoints
@@ -304,7 +305,7 @@ export const layerHttpApi = <
   return make(
     "layerHttpApi",
     middleware,
-    api === undefined ? undefined : () => validateHttpApi(api, middleware, permissions),
+    api === undefined ? undefined : () => validateHttpApi(middleware, permissions, api),
     (authorizer): HttpApiMiddleware.HttpApiMiddleware<Authorizer.Authorizer, any, I> =>
     (httpEffect, { endpoint, group }) =>
       enforce(
@@ -338,9 +339,9 @@ export const validateRpc = <
   Aliases extends string,
   Rpcs extends Rpc.Any
 >(
-  group: RpcGroup.RpcGroup<Rpcs> | ReadonlyArray<RpcGroup.RpcGroup<any>>,
   middleware: Context.Key<any, any>,
-  permissions: Permission.Permissions<I, A, Id, U, Aliases>
+  permissions: Permission.Permissions<I, A, Id, U, Aliases>,
+  group: RpcGroup.RpcGroup<Rpcs> | ReadonlyArray<RpcGroup.RpcGroup<any>>
 ): ReadonlyArray<string> => {
   const groups = Arr.ensure(group)
   return Arr.flatMap(
@@ -358,15 +359,15 @@ export const validateRpc = <
 }
 
 /**
- * Builds a {@link Permission.PermissionMap} for one or more `RpcGroup`s,
+ * Builds a {@link PermissionMap.PermissionMap} for one or more `RpcGroup`s,
  * combining every RPC's required action with the application's declared
  * actions and aliases.
  *
  * **When to use**
  *
- * Use to print or export everything an RPC server enforces, passing the
- * returned map to `Permission.format(map, { format: "markdown" })` (or
- * `"text"` / `"json"`).
+ * Use to print or export an RPC server's declared procedures and rules,
+ * passing the returned map to `PermissionMap.format(map, { format: "markdown" })`
+ * (or `"text"` / `"json"`).
  *
  * @stability experimental
  * @category inspection
@@ -380,16 +381,16 @@ export const describeRpc = <
   Aliases extends string,
   Rpcs extends Rpc.Any
 >(
-  group: RpcGroup.RpcGroup<Rpcs> | ReadonlyArray<RpcGroup.RpcGroup<any>>,
   permissions: Permission.Permissions<I, A, Id, U, Aliases>,
+  group: RpcGroup.RpcGroup<Rpcs> | ReadonlyArray<RpcGroup.RpcGroup<any>>,
   options?: {
     readonly app?: string | undefined
     readonly description?: string | undefined
     readonly middleware?: Context.Key<any, any> | undefined
   }
-): Permission.PermissionMap => {
+): PermissionMap.PermissionMap => {
   const groups = Arr.ensure(group)
-  const rpcs: Array<Permission.RpcDescription> = Arr.flatMap(
+  const rpcs: Array<PermissionMap.RpcDescription> = Arr.flatMap(
     groups,
     (current) =>
       Arr.map(Array.from(current.requests.values() as Iterable<Rpc.AnyWithProps>), (rpc) => {
@@ -403,7 +404,7 @@ export const describeRpc = <
         }
       })
   )
-  return Permission.describe(permissions, {
+  return PermissionMap.describe(permissions, {
     app: options?.app,
     description: options?.description,
     rpcs
@@ -448,7 +449,7 @@ export const layerRpc = <
   return make(
     "layerRpc",
     middleware,
-    group === undefined ? undefined : () => validateRpc(group, middleware, permissions),
+    group === undefined ? undefined : () => validateRpc(middleware, permissions, group),
     (authorizer): RpcMiddleware.RpcMiddleware<Authorizer.Authorizer, PermissionError.PermissionError, I> =>
     (effect, { rpc }) =>
       enforce(

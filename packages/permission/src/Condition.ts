@@ -33,9 +33,11 @@
  */
 import * as Arr from "effect/Array"
 import type * as Brand from "effect/Brand"
+import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import { dual, pipe } from "effect/Function"
 import * as Inspectable from "effect/Inspectable"
+import { type Pipeable, pipeArguments } from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
 import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
@@ -133,7 +135,15 @@ export type ObjectRefs<A> = {
  */
 export type Operand<A> = A | Ref<A>
 
+type Present<A> = Exclude<A, null | undefined>
+
 type Unbrand<A> = A extends Brand.Brand<any> ? Brand.Brand.Unbranded<A> : A
+
+type ComparableType<A, B> = [Present<B>] extends [never] ? A
+  : [Present<B>] extends [Present<A>] ? B
+  : Present<B> extends Brand.Brand<any> ? A
+  : Present<A> extends Brand.Brand<any> ? Unbrand<Present<A>> | Extract<B, null | undefined>
+  : A
 
 /**
  * Returns `true` when a value is a {@link Ref}.
@@ -252,11 +262,43 @@ export const relation = <Subject, Object>(name: string): Relation<Subject, Objec
   return self
 }
 
+/**
+ * Answers relation lookups for {@link related} conditions.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface RelationStore {
+  readonly has: (
+    relation: Relation<any, any>,
+    subject: unknown,
+    object: unknown
+  ) => Effect.Effect<boolean, PermissionError.PermissionUnavailable>
+}
+
+/**
+ * The relation store service required whenever rules use {@link related}.
+ *
+ * **Details**
+ *
+ * Provide a store with `Authorizer.layerRelationsMemory` or a custom
+ * `Layer.succeed(Authorizer.Relations, ...)` / `Layer.effect(...)`. Rules that
+ * do not use {@link related} do not require this service.
+ *
+ * @stability experimental
+ * @category services
+ * @since 0.1.0
+ */
+export class Relations extends Context.Service<Relations, RelationStore>()(
+  "@jpowersdev/effect-permission/Condition/Relations"
+) {}
+
 // -----------------------------------------------------------------------------
 // Models
 // -----------------------------------------------------------------------------
 
-interface Proto<R> {
+interface Proto<R> extends Pipeable {
   readonly [TypeId]: {
     readonly _R: Types.Covariant<R>
   }
@@ -403,7 +445,8 @@ export interface Custom<R> extends Proto<R> {
 
 /**
  * An inspectable condition over the principal and the resource. `R` is the
- * services required by any {@link custom} conditions it contains.
+ * services required by any {@link related} or {@link custom} conditions it
+ * contains.
  *
  * @stability experimental
  * @category models
@@ -451,7 +494,15 @@ export const isCondition = (u: unknown): u is Condition<unknown> => Predicate.ha
 
 const variance = { _R: (_: never) => _ }
 
-const make = <C extends Condition<any>>(node: Omit<C, typeof TypeId>): C => ({ [TypeId]: variance, ...node }) as C
+const ConditionProto = {
+  [TypeId]: variance,
+  pipe() {
+    return pipeArguments(this, arguments)
+  }
+}
+
+const make = <C extends Condition<any>>(node: Omit<C, typeof TypeId | "pipe">): C =>
+  Object.assign(Object.create(ConditionProto), node) as C
 
 const normalize = <R>(input: Input<R>): Condition<R> =>
   isRef(input) ? make<Truthy>({ _tag: "Truthy", value: input }) : input
@@ -501,7 +552,10 @@ const compare = (operator: Operator) => (left: Operand<unknown>, right: Operand<
  * @category constructors
  * @since 0.1.0
  */
-export const eq: <A>(left: Operand<A>, right: Operand<Unbrand<NoInfer<A>>>) => Condition = compare("eq")
+export const eq: <A, B = NoInfer<A>>(
+  left: Operand<A>,
+  right: Operand<B> & Operand<NoInfer<ComparableType<A, B>>>
+) => Condition = compare("eq")
 
 /**
  * Creates a condition that holds when two operands are not equal.
@@ -514,7 +568,10 @@ export const eq: <A>(left: Operand<A>, right: Operand<Unbrand<NoInfer<A>>>) => C
  * @category constructors
  * @since 0.1.0
  */
-export const notEq: <A>(left: Operand<A>, right: Operand<Unbrand<NoInfer<A>>>) => Condition = compare("neq")
+export const notEq: <A, B = NoInfer<A>>(
+  left: Operand<A>,
+  right: Operand<B> & Operand<NoInfer<ComparableType<A, B>>>
+) => Condition = compare("neq")
 
 /**
  * Creates a condition that holds when the left operand is less than the right.
@@ -523,7 +580,10 @@ export const notEq: <A>(left: Operand<A>, right: Operand<Unbrand<NoInfer<A>>>) =
  * @category constructors
  * @since 0.1.0
  */
-export const lt: <A>(left: Operand<A>, right: Operand<Unbrand<NoInfer<A>>>) => Condition = compare("lt")
+export const lt: <A, B = NoInfer<A>>(
+  left: Operand<A>,
+  right: Operand<B> & Operand<NoInfer<ComparableType<A, B>>>
+) => Condition = compare("lt")
 
 /**
  * Creates a condition that holds when the left operand is less than or equal
@@ -533,7 +593,10 @@ export const lt: <A>(left: Operand<A>, right: Operand<Unbrand<NoInfer<A>>>) => C
  * @category constructors
  * @since 0.1.0
  */
-export const lte: <A>(left: Operand<A>, right: Operand<Unbrand<NoInfer<A>>>) => Condition = compare("lte")
+export const lte: <A, B = NoInfer<A>>(
+  left: Operand<A>,
+  right: Operand<B> & Operand<NoInfer<ComparableType<A, B>>>
+) => Condition = compare("lte")
 
 /**
  * Creates a condition that holds when the left operand is greater than the
@@ -543,7 +606,10 @@ export const lte: <A>(left: Operand<A>, right: Operand<Unbrand<NoInfer<A>>>) => 
  * @category constructors
  * @since 0.1.0
  */
-export const gt: <A>(left: Operand<A>, right: Operand<Unbrand<NoInfer<A>>>) => Condition = compare("gt")
+export const gt: <A, B = NoInfer<A>>(
+  left: Operand<A>,
+  right: Operand<B> & Operand<NoInfer<ComparableType<A, B>>>
+) => Condition = compare("gt")
 
 /**
  * Creates a condition that holds when the left operand is greater than or
@@ -553,25 +619,35 @@ export const gt: <A>(left: Operand<A>, right: Operand<Unbrand<NoInfer<A>>>) => C
  * @category constructors
  * @since 0.1.0
  */
-export const gte: <A>(left: Operand<A>, right: Operand<Unbrand<NoInfer<A>>>) => Condition = compare("gte")
+export const gte: <A, B = NoInfer<A>>(
+  left: Operand<A>,
+  right: Operand<B> & Operand<NoInfer<ComparableType<A, B>>>
+) => Condition = compare("gte")
 
 /**
  * Creates a condition that holds when a value is one of a list of values. The
  * list can be literal operands or a reference to an array or set field.
  *
- * **Gotchas**
+ * **Details**
  *
- * `null` and `undefined` entries in the list are ignored.
+ * Follows SQL `IN` three-valued logic: if the value is not found and the list
+ * contains a `null` or `undefined` entry, the result is unknown rather than
+ * false.
  *
  * @stability experimental
  * @category constructors
  * @since 0.1.0
  */
-export const oneOf = <A>(
+export const oneOf = <A, B = NoInfer<A>>(
   value: Operand<A>,
   list:
-    | ReadonlyArray<Operand<Unbrand<NoInfer<A>>>>
-    | Ref<ReadonlyArray<Unbrand<NoInfer<A>>> | ReadonlySet<Unbrand<NoInfer<A>>> | null | undefined>
+    | ReadonlyArray<Operand<B> & Operand<NoInfer<ComparableType<A, B>>>>
+    | Ref<
+      | ReadonlyArray<B & NoInfer<ComparableType<A, B>>>
+      | ReadonlySet<B & NoInfer<ComparableType<A, B>>>
+      | null
+      | undefined
+    >
 ): Condition => make<OneOf>({ _tag: "OneOf", value, list: list as OneOf["list"] })
 
 /**
@@ -649,11 +725,11 @@ export const not = <R>(input: Input<R>): Condition<R> => make<Not<R>>({ _tag: "N
  * @category constructors
  * @since 0.1.0
  */
-export const related = <Subject, Object>(
+export const related = <Subject, Object, S = NoInfer<Subject>, O = NoInfer<Object>>(
   relation: Relation<Subject, Object>,
-  subject: Operand<Unbrand<NoInfer<Subject>>>,
-  object: Operand<Unbrand<NoInfer<Object>>>
-): Condition => make<Related>({ _tag: "Related", relation, subject, object })
+  subject: Operand<S> & Operand<NoInfer<ComparableType<Subject, S>>>,
+  object: Operand<O> & Operand<NoInfer<ComparableType<Object, O>>>
+): Condition<Relations> => make<Related>({ _tag: "Related", relation, subject, object })
 
 /**
  * Creates a condition from an effect that receives the real principal and
@@ -785,6 +861,22 @@ const formatOperand = (operand: Operand<unknown>, ctx: FormatContext): string =>
 const flatten = (tag: "And" | "Or", conditions: ReadonlyArray<Condition<any>>): ReadonlyArray<Condition<any>> =>
   Arr.flatMap(conditions, (child) => child._tag === tag ? flatten(tag, child.conditions) : [child])
 
+const dedupeNonCustom = (
+  items: ReadonlyArray<Condition<any>>,
+  render: (item: Condition<any>) => string
+): ReadonlyArray<string> => {
+  const seen = new Set<string>()
+  const out: Array<string> = []
+  for (const item of items) {
+    const text = render(item)
+    if (item._tag === "Custom" || !seen.has(text)) {
+      if (item._tag !== "Custom") seen.add(text)
+      out.push(text)
+    }
+  }
+  return out
+}
+
 const formatInline = (self: Condition<any>, ctx: FormatContext): string => {
   switch (self._tag) {
     case "Literal":
@@ -819,8 +911,9 @@ const formatInline = (self: Condition<any>, ctx: FormatContext): string => {
       const items = flatten("And", self.conditions)
       if (items.length === 0) return "always"
       if (items.length === 1) return formatInline(items[0], ctx)
-      const rendered = Arr.dedupe(
-        Arr.map(items, (item) => item._tag === "Or" ? `(${formatInline(item, ctx)})` : formatInline(item, ctx))
+      const rendered = dedupeNonCustom(
+        items,
+        (item) => item._tag === "Or" ? `(${formatInline(item, ctx)})` : formatInline(item, ctx)
       )
       return Arr.join(rendered, " and ")
     }
@@ -828,8 +921,9 @@ const formatInline = (self: Condition<any>, ctx: FormatContext): string => {
       const items = flatten("Or", self.conditions)
       if (items.length === 0) return "never"
       if (items.length === 1) return formatInline(items[0], ctx)
-      const rendered = Arr.dedupe(
-        Arr.map(items, (item) => item._tag === "And" ? `(${formatInline(item, ctx)})` : formatInline(item, ctx))
+      const rendered = dedupeNonCustom(
+        items,
+        (item) => item._tag === "And" ? `(${formatInline(item, ctx)})` : formatInline(item, ctx)
       )
       return Arr.join(rendered, " or ")
     }
@@ -851,7 +945,7 @@ const formatTree = (self: Condition<any>, ctx: FormatContext, depth: number): st
       if (items.length === 0) return `${pad}${self._tag === "And" ? "always" : "never"}`
       if (items.length === 1) return formatTree(items[0], ctx, depth)
       const label = self._tag === "And" ? "all of:" : "any of:"
-      const children = Arr.dedupe(Arr.map(items, (item) => formatTree(item, ctx, depth + 1)))
+      const children = dedupeNonCustom(items, (item) => formatTree(item, ctx, depth + 1))
       return `${pad}${label}\n${Arr.join(children, "\n")}`
     }
     case "Not": {
@@ -965,7 +1059,15 @@ const toList = (value: unknown): ReadonlyArray<unknown> | undefined =>
 
 const oneOfValues = (value: unknown, list: ReadonlyArray<unknown> | undefined): Truth => {
   if (isMissing(value) || list === undefined) return null
-  return Arr.some(list, (item) => !isMissing(item) && compareValues("eq", value, item) === true)
+  let sawMissing = false
+  for (const item of list) {
+    if (isMissing(item)) {
+      sawMissing = true
+    } else if (compareValues("eq", value, item) === true) {
+      return true
+    }
+  }
+  return sawMissing ? null : false
 }
 
 const truthyValue = (value: unknown): Truth => value === true ? true : isMissing(value) ? null : false
@@ -1013,14 +1115,111 @@ export class CustomConditionError extends Schema.TaggedError<CustomConditionErro
   cause: Schema.Unknown
 }) {}
 
+/** @internal */
+export const evaluateTruth = <R, E = never, R2 = never>(
+  self: Condition<R>,
+  options: {
+    readonly principal: unknown
+    readonly resource: unknown
+    readonly related?:
+      | ((relation: Relation<any, any>, subject: unknown, object: unknown) => Effect.Effect<boolean, E, R2>)
+      | undefined
+  }
+): Effect.Effect<
+  boolean | null,
+  NoInfer<E> | CustomConditionError | PermissionError.PermissionUnavailable,
+  R | NoInfer<R2>
+> => {
+  type Failure = E | CustomConditionError | PermissionError.PermissionUnavailable
+  const resolve = (operand: Operand<unknown>): Effect.Effect<unknown, PermissionError.PermissionUnavailable> => {
+    if (!isRef(operand)) return Effect.succeed(operand)
+    const { path, source } = refPath(operand)
+    return getPath(source === "principal" ? options.principal : options.resource, path)
+  }
+  // Resolves both operands, skipping the second when the first is missing
+  const both = (
+    first: Operand<unknown>,
+    second: Operand<unknown>,
+    f: (first: unknown, second: unknown) => Effect.Effect<Truth, Failure, R | R2>
+  ): Effect.Effect<Truth, Failure, R | R2> =>
+    Effect.flatMap(
+      resolve(first),
+      (a) => isMissing(a) ? Effect.succeed(null) : Effect.flatMap(resolve(second), (b) => f(a, b))
+    )
+  const go = (condition: Condition<any>): Effect.Effect<Truth, Failure, R | R2> => {
+    switch (condition._tag) {
+      case "Literal":
+        return Effect.succeed(condition.value)
+      case "Truthy":
+        return Effect.map(resolve(condition.value), truthyValue)
+      case "Compare":
+        return both(
+          condition.left,
+          condition.right,
+          (left, right) => Effect.succeed(compareValues(condition.operator, left, right))
+        )
+      case "OneOf": {
+        const { list } = condition
+        return Effect.flatMap(resolve(condition.value), (value) => {
+          if (isMissing(value)) return Effect.succeed(null)
+          return isRef(list)
+            ? Effect.map(resolve(list), (items) => oneOfValues(value, toList(items)))
+            : Effect.map(Effect.forEach(list, resolve, { concurrency: 1 }), (items) => oneOfValues(value, items))
+        })
+      }
+      case "IsNull":
+        return Effect.map(resolve(condition.value), isMissing)
+      case "Not":
+        return go(condition.condition).pipe(Effect.map((value) => value === null ? null : !value))
+      case "And":
+      case "Or": {
+        const stop = condition._tag !== "And"
+        const combine = condition._tag === "And" ? andTruth : orTruth
+        return Effect.suspend(() => {
+          const results: Array<Truth> = []
+          const conditions = byCost(condition.conditions)
+          const loop = (index: number): Effect.Effect<Truth, Failure, R | R2> =>
+            index === conditions.length ?
+              Effect.succeed(combine(results)) :
+              go(conditions[index]).pipe(
+                Effect.flatMap((value) => {
+                  if (value === stop) return Effect.succeed(stop)
+                  results.push(value)
+                  return loop(index + 1)
+                })
+              )
+          return loop(0)
+        })
+      }
+      case "Related": {
+        const { relation } = condition
+        return both(condition.subject, condition.object, (subject, object) => {
+          if (isMissing(object)) return Effect.succeed(null)
+          if (options.related !== undefined) {
+            return options.related(relation, subject, object)
+          }
+          return Effect.flatMap(Relations, (store) => store.has(relation, subject, object)) as any
+        })
+      }
+      case "Custom":
+        // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- custom conditions wrap any caller error into CustomConditionError
+        return condition.evaluate({ principal: options.principal, resource: options.resource }).pipe(
+          Effect.mapError((cause) => CustomConditionError.make({ condition: condition.name, cause }))
+        )
+    }
+  }
+  return go(self)
+}
+
 /**
  * Evaluates a condition against a real principal and resource.
  *
  * **Details**
  *
  * Inexpensive comparisons run first, then relation lookups, then custom
- * conditions, stopping as soon as the result is known. Relation lookups go
- * through `related`; evaluating a relation without it is a defect.
+ * conditions, stopping as soon as the result is known. Relation lookups use
+ * `options.related` when provided, or the {@link Relations} service from the
+ * Effect context otherwise.
  *
  * A `Principal.Lazy` attribute is loaded when evaluation reaches it, so one
  * that comes after the result is known is never loaded. A failed load is a
@@ -1034,29 +1233,52 @@ export const evaluate: {
   <E = never, R2 = never>(options: {
     readonly principal: unknown
     readonly resource: unknown
-    readonly related?:
-      | ((relation: Relation<any, any>, subject: unknown, object: unknown) => Effect.Effect<boolean, E, R2>)
-      | undefined
+    readonly related: (relation: Relation<any, any>, subject: unknown, object: unknown) => Effect.Effect<boolean, E, R2>
   }): <R>(
     self: Condition<R>
   ) => Effect.Effect<
     boolean,
     NoInfer<E> | CustomConditionError | PermissionError.PermissionUnavailable,
-    R | NoInfer<R2>
+    Exclude<R, Relations> | NoInfer<R2>
+  >
+  (options: {
+    readonly principal: unknown
+    readonly resource: unknown
+    readonly related?: undefined
+  }): <R>(
+    self: Condition<R>
+  ) => Effect.Effect<
+    boolean,
+    CustomConditionError | PermissionError.PermissionUnavailable,
+    R
   >
   <R, E = never, R2 = never>(
     self: Condition<R>,
     options: {
       readonly principal: unknown
       readonly resource: unknown
-      readonly related?:
-        | ((relation: Relation<any, any>, subject: unknown, object: unknown) => Effect.Effect<boolean, E, R2>)
-        | undefined
+      readonly related: (
+        relation: Relation<any, any>,
+        subject: unknown,
+        object: unknown
+      ) => Effect.Effect<boolean, E, R2>
     }
   ): Effect.Effect<
     boolean,
     NoInfer<E> | CustomConditionError | PermissionError.PermissionUnavailable,
-    R | NoInfer<R2>
+    Exclude<R, Relations> | NoInfer<R2>
+  >
+  <R>(
+    self: Condition<R>,
+    options: {
+      readonly principal: unknown
+      readonly resource: unknown
+      readonly related?: undefined
+    }
+  ): Effect.Effect<
+    boolean,
+    CustomConditionError | PermissionError.PermissionUnavailable,
+    R
   >
 } = dual(
   2,
@@ -1072,86 +1294,8 @@ export const evaluate: {
   ): Effect.Effect<
     boolean,
     NoInfer<E> | CustomConditionError | PermissionError.PermissionUnavailable,
-    R | NoInfer<R2>
-  > => {
-    type Failure = E | CustomConditionError | PermissionError.PermissionUnavailable
-    const resolve = (operand: Operand<unknown>): Effect.Effect<unknown, PermissionError.PermissionUnavailable> => {
-      if (!isRef(operand)) return Effect.succeed(operand)
-      const { path, source } = refPath(operand)
-      return getPath(source === "principal" ? options.principal : options.resource, path)
-    }
-    // Resolves both operands, skipping the second when the first is missing
-    const both = (
-      first: Operand<unknown>,
-      second: Operand<unknown>,
-      f: (first: unknown, second: unknown) => Effect.Effect<Truth, Failure, R | R2>
-    ): Effect.Effect<Truth, Failure, R | R2> =>
-      Effect.flatMap(
-        resolve(first),
-        (a) => isMissing(a) ? Effect.succeed(null) : Effect.flatMap(resolve(second), (b) => f(a, b))
-      )
-    const go = (condition: Condition<R>): Effect.Effect<Truth, Failure, R | R2> => {
-      switch (condition._tag) {
-        case "Literal":
-          return Effect.succeed(condition.value)
-        case "Truthy":
-          return Effect.map(resolve(condition.value), truthyValue)
-        case "Compare":
-          return both(
-            condition.left,
-            condition.right,
-            (left, right) => Effect.succeed(compareValues(condition.operator, left, right))
-          )
-        case "OneOf": {
-          const { list } = condition
-          return Effect.flatMap(resolve(condition.value), (value) => {
-            if (isMissing(value)) return Effect.succeed(null)
-            return isRef(list)
-              ? Effect.map(resolve(list), (items) => oneOfValues(value, toList(items)))
-              : Effect.map(Effect.forEach(list, resolve, { concurrency: 1 }), (items) => oneOfValues(value, items))
-          })
-        }
-        case "IsNull":
-          return Effect.map(resolve(condition.value), isMissing)
-        case "Not":
-          return Effect.map(go(condition.condition), (value) => value === null ? null : !value)
-        case "And":
-        case "Or": {
-          const stop = condition._tag !== "And"
-          const combine = condition._tag === "And" ? andTruth : orTruth
-          return Effect.suspend(() => {
-            const results: Array<Truth> = []
-            const conditions = byCost(condition.conditions)
-            const loop = (index: number): Effect.Effect<Truth, Failure, R | R2> =>
-              index === conditions.length ?
-                Effect.succeed(combine(results)) :
-                Effect.flatMap(go(conditions[index]), (value) => {
-                  if (value === stop) return Effect.succeed(stop)
-                  results.push(value)
-                  return loop(index + 1)
-                })
-            return loop(0)
-          })
-        }
-        case "Related": {
-          const { relation } = condition
-          return both(condition.subject, condition.object, (subject, object) => {
-            if (isMissing(object)) return Effect.succeed(null)
-            if (options.related === undefined) {
-              return Effect.die(new Error(`Condition.evaluate: no relation lookup for "${relation.name}"`))
-            }
-            return options.related(relation, subject, object)
-          })
-        }
-        case "Custom":
-          // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- custom conditions wrap any caller error into CustomConditionError
-          return condition.evaluate({ principal: options.principal, resource: options.resource }).pipe(
-            Effect.mapError((cause) => CustomConditionError.make({ condition: condition.name, cause }))
-          )
-      }
-    }
-    return Effect.map(go(self), (value) => value === true)
-  }
+    any
+  > => Effect.map(evaluateTruth(self, options), (value) => value === true)
 )
 
 /**
@@ -1195,7 +1339,7 @@ export const simplify: {
       const { path, source } = refPath(operand)
       return source === "principal" ? getPath(principal, path) : Effect.succeed(operand)
     }
-    const go = (condition: Condition<any>): Simplified => {
+    const go = (condition: Condition<any>, negated: boolean): Simplified => {
       switch (condition._tag) {
         case "Literal":
         case "Custom":
@@ -1227,7 +1371,13 @@ export const simplify: {
               const known = Arr.filter(list, (item) => !isRef(item))
               const pending = Arr.filter(list, isRef)
               if (!isRef(value) && pending.length === 0) return literal(oneOfValues(value, known))
-              if (isRef(value) && pending.length === 0 && Arr.every(known, isMissing)) return never
+              if (isRef(value) && pending.length === 0) {
+                if (known.length === 0) {
+                  // Under `not`, a null ref evaluates to unknown (deny), so preserve `oneOf(ref, [])`
+                  return negated ? make<OneOf>({ _tag: "OneOf", value, list: [] }) : never
+                }
+                if (Arr.every(known, isMissing)) return unknown
+              }
               return make<OneOf>({ _tag: "OneOf", value, list })
             })
           })
@@ -1238,7 +1388,7 @@ export const simplify: {
           )
         case "Not":
           return Effect.map(
-            go(condition.condition),
+            go(condition.condition, !negated),
             (inner) => inner._tag === "Literal" ? literal(inner.value === null ? null : !inner.value) : not(inner)
           )
         case "And":
@@ -1251,11 +1401,23 @@ export const simplify: {
               if (index === condition.conditions.length) {
                 const rest = Arr.filter(parts, (part) => !(part._tag === "Literal" && part.value === isAnd))
                 if (rest.length === 0) return Effect.succeed(isAnd ? always : never)
+                if (!negated && isAnd && Arr.some(rest, (part) => part._tag === "Literal" && part.value === null)) {
+                  return Effect.succeed(unknown)
+                }
+                if (!negated && !isAnd) {
+                  const nonNull = Arr.filter(rest, (part) => !(part._tag === "Literal" && part.value === null))
+                  if (nonNull.length === 0) return Effect.succeed(unknown)
+                  if (nonNull.length === 1) return Effect.succeed(nonNull[0])
+                  return Effect.succeed(or(...nonNull))
+                }
                 if (rest.length === 1) return Effect.succeed(rest[0])
                 return Effect.succeed(isAnd ? and(...rest) : or(...rest))
               }
-              return Effect.flatMap(go(condition.conditions[index]), (simplified) => {
+              return Effect.flatMap(go(condition.conditions[index], negated), (simplified) => {
                 if (simplified._tag === "Literal" && simplified.value === !isAnd) return Effect.succeed(decided)
+                if (!negated && isAnd && simplified._tag === "Literal" && simplified.value === null) {
+                  return Effect.succeed(unknown)
+                }
                 if (simplified._tag === condition._tag) {
                   parts.push(...simplified.conditions)
                 } else {
@@ -1278,6 +1440,6 @@ export const simplify: {
           )
       }
     }
-    return go(self)
+    return go(self, false)
   }
 )

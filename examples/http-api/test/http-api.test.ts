@@ -1,5 +1,5 @@
 import { assert, describe, expect, it } from "@effect/vitest"
-import { Permission, PermissionMiddleware } from "@jpowersdev/effect-permission"
+import { PermissionMap, PermissionMiddleware } from "@jpowersdev/effect-permission"
 import { Effect } from "effect"
 import { OpenApi } from "effect/http-api"
 import { makeWebHandler } from "../src/App.ts"
@@ -34,7 +34,7 @@ const jsonRequest = (
 describe("@examples/http-api", () => {
   it("validates that every endpoint across all groups is annotated and guarded", () => {
     assert.deepStrictEqual(
-      PermissionMiddleware.validateHttpApi(IntegrationsApi, AuthorizeHttpMiddleware, Permissions),
+      PermissionMiddleware.validateHttpApi(AuthorizeHttpMiddleware, Permissions, IntegrationsApi),
       []
     )
   })
@@ -210,11 +210,11 @@ describe("@examples/http-api", () => {
     ))
 
   it("matches the checked-in permissions.json snapshot", async () => {
-    const map = PermissionMiddleware.describeHttpApi(IntegrationsApi, Permissions, {
+    const map = PermissionMiddleware.describeHttpApi(Permissions, IntegrationsApi, {
       app: "@examples/http-api",
       description: "Multi-tenant integrations HTTP API (connections, sync jobs, webhooks, and ops).",
       middleware: AuthorizeHttpMiddleware
     })
-    await expect(`${Permission.format(map, { format: "json" })}\n`).toMatchFileSnapshot("../permissions.json")
+    await expect(`${PermissionMap.format(map, { format: "json" })}\n`).toMatchFileSnapshot("../permissions.json")
   })
 })

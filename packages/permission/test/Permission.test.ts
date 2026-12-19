@@ -1,5 +1,12 @@
 import { assert, describe, it } from "@effect/vitest"
-import { Authorizer, Condition, Permission, type PermissionError, Principal } from "@jpowersdev/effect-permission"
+import {
+  Authorizer,
+  Condition,
+  Permission,
+  type PermissionError,
+  PermissionMap,
+  Principal
+} from "@jpowersdev/effect-permission"
 import { Context, Effect, Layer, pipe, Schema } from "effect"
 import {
   admin,
@@ -74,6 +81,61 @@ describe("Permission", () => {
         )
         assert.strictEqual(managerLimit, "PermissionDenied:Limit")
       }))
+
+    it.effect("supports data-last require for piping fetched resources", () =>
+      Effect.gen(function*() {
+        const [u1, , u3] = units
+        const authorized = yield* Effect.succeed(u1).pipe(
+          Effect.flatMap(Permissions.require("units:read")),
+          as(nurse)
+        )
+        assert.strictEqual(authorized, u1)
+        const denied = yield* denial(
+          Effect.succeed(u3).pipe(Effect.flatMap(Permissions.require("units:read")), as(nurse))
+        )
+        assert.strictEqual(denied, "PermissionDenied:NoPermission")
+      }))
+
+    it.effect("resolves the authenticated principal and rejects guests via authenticated", () =>
+      Effect.gen(function*() {
+        const authed = yield* Permissions.authenticated().pipe(as(nurse))
+        assert.strictEqual(authed.subject.id, "p-nurse")
+
+        const guestErr = yield* Effect.flip(Permissions.authenticated("units:read").pipe(as(Principal.guest)))
+        assert.strictEqual(guestErr._tag, "Unauthenticated")
+        assert.strictEqual(guestErr.action, "units:read")
+
+        const systemErr = yield* Effect.flip(
+          Permissions.authenticated("units:read").pipe(as(Principal.system("cron")))
+        )
+        assert.strictEqual(systemErr._tag, "Unauthenticated")
+        assert.strictEqual(systemErr.action, "units:read")
+      }))
+
+    it.effect("provides a contextually typed custom helper in rule callbacks", () =>
+      Effect.gen(function*() {
+        const CustomUnitRules = Permission.resource(
+          CurrentPrincipal,
+          "units",
+          Unit,
+          ({ custom }) => ({
+            read: custom(
+              "same-hospital-fn",
+              ({ principal, resource: unit }) => Effect.succeed(unit.hospitalId === principal.attributes.homeHospitalId)
+            )
+          })
+        )
+        const CustomPerms = Permission.make(CurrentPrincipal, { rules: [CustomUnitRules] })
+        const run =
+          (principal: Principal.Principal<Member>) =>
+          <A, E>(effect: Effect.Effect<A, E, CurrentPrincipal | Authorizer.Authorizer>) =>
+            effect.pipe(Effect.provideService(CurrentPrincipal, principal), Effect.provide(CustomPerms.layer))
+
+        const sameHospital = yield* CustomPerms.can("units:read", units[0]).pipe(run(nurse))
+        const otherHospital = yield* CustomPerms.can("units:read", units[1]).pipe(run(nurse))
+        assert.isTrue(sameHospital)
+        assert.isFalse(otherHospital)
+      }))
   })
 
   describe("can, decide, and canAny", () => {
@@ -146,6 +208,87 @@ describe("Permission", () => {
         assert.isTrue(Condition.isNever(nurseUpdate))
         assert.isTrue(Condition.isNever(guestRead))
       }))
+
+    it.effect("matches check and plan across three-valued logic edge cases including forbid", () =>
+      Effect.gen(function*() {
+        class Doc extends Schema.Class<Doc, { readonly brand: unique symbol }>("Doc")({
+          id: Schema.String,
+          blocked: Schema.UndefinedOr(Schema.Boolean),
+          tag: Schema.UndefinedOr(Schema.String)
+        }) {}
+
+        interface UserAttrs {
+          readonly mfaVerified: boolean | undefined
+        }
+
+        class UserPrincipal extends Context.Service<
+          UserPrincipal,
+          Principal.Principal<UserAttrs>
+        >()("@jpowersdev/effect-permission/test/Permission.test/UserPrincipal") {}
+
+        const DocRules = Permission.resource(UserPrincipal, "docs", Doc, ({ principal, resource: doc }) => ({
+          read: {
+            check: Condition.always,
+            forbid: doc.blocked
+          },
+          write: {
+            check: Condition.always,
+            forbid: Condition.not(principal.attributes.mfaVerified)
+          },
+          tag: Condition.not(Condition.oneOf(doc.tag, []))
+        }))
+        const DocPerms = Permission.make(UserPrincipal, { rules: [DocRules] })
+
+        const callers = [
+          Principal.make({ subject: "u-true", attributes: { mfaVerified: true } }),
+          Principal.make({ subject: "u-false", attributes: { mfaVerified: false } }),
+          Principal.make({ subject: "u-undef", attributes: { mfaVerified: undefined } })
+        ]
+        const docs = [
+          Doc.make({ id: "d-1", blocked: false, tag: "a" }),
+          Doc.make({ id: "d-2", blocked: true, tag: undefined }),
+          Doc.make({ id: "d-3", blocked: undefined, tag: "b" })
+        ]
+        const actions = ["docs:read", "docs:write", "docs:tag"] as const
+
+        for (const caller of callers) {
+          for (const action of actions) {
+            const planned = yield* DocPerms.plan(action).pipe(
+              Effect.provideService(UserPrincipal, caller),
+              Effect.provide(DocPerms.layer)
+            )
+            for (const doc of docs) {
+              const checked = yield* DocPerms.can(action, doc).pipe(
+                Effect.provideService(UserPrincipal, caller),
+                Effect.provide(DocPerms.layer)
+              )
+              const fromPlan = yield* Condition.evaluate(planned, { principal: undefined, resource: doc })
+              assert.strictEqual(
+                checked,
+                fromPlan,
+                `mismatch for ${caller.subject.id} / ${action} / ${doc.id}: check=${checked}, plan=${fromPlan}`
+              )
+            }
+          }
+        }
+
+        // Specifically verify fail-closed forbid when blocked or mfaVerified is undefined
+        const undefBlocked = yield* DocPerms.decide("docs:read", docs[2]).pipe(
+          Effect.provideService(UserPrincipal, callers[0]),
+          Effect.provide(DocPerms.layer)
+        )
+        assert.deepStrictEqual(undefBlocked, Authorizer.deny("docs:read", "Forbidden"))
+
+        const undefMfa = yield* DocPerms.decide("docs:write", docs[0]).pipe(
+          Effect.provideService(UserPrincipal, callers[2]),
+          Effect.provide(DocPerms.layer)
+        )
+        assert.deepStrictEqual(undefMfa, Authorizer.deny("docs:write", "Forbidden"))
+      }))
+
+    it("memoizes Permissions.layer so repeated accesses return the same layer instance", () => {
+      assert.strictEqual(Permissions.layer, Permissions.layer)
+    })
   })
 
   describe("lazy attributes", () => {
@@ -236,6 +379,40 @@ describe("Permission", () => {
       assert.throws(
         () => Permission.make(CurrentPrincipal, { rules: [a, b] }),
         /declared twice/
+      )
+    })
+
+    it("rejects aliases that collide with actions, reference unknown entries, or form cycles", () => {
+      const a = Permission.resource(CurrentPrincipal, "units", Unit, () => ({
+        read: Condition.always,
+        update: Condition.always
+      }))
+      assert.throws(
+        () =>
+          Permission.make(CurrentPrincipal, {
+            rules: [a],
+            aliases: { "units:read": ["units:update"] } as any
+          }),
+        /collides with declared action/
+      )
+      assert.throws(
+        () =>
+          Permission.make(CurrentPrincipal, {
+            rules: [a],
+            aliases: { "units:all": ["units:missing"] } as any
+          }),
+        /unknown action or alias/
+      )
+      assert.throws(
+        () =>
+          Permission.make(CurrentPrincipal, {
+            rules: [a],
+            aliases: {
+              "units:a": ["units:b"],
+              "units:b": ["units:a"]
+            } as any
+          }),
+        /contains a cycle/
       )
     })
   })
@@ -459,7 +636,7 @@ describe("Permission", () => {
 
   describe("introspection", () => {
     it("describes actions, relations, custom checks, and aliases as a Schema-validated PermissionMap", () => {
-      const map = Permission.describe(Permissions, {
+      const map = PermissionMap.describe(Permissions, {
         app: "hospital-api",
         description: "Shift swap and unit authorization rules."
       })
@@ -478,31 +655,41 @@ describe("Permission", () => {
       assert.strictEqual(map.actions[4].forbid, "caller.isImpersonating")
       assert.deepStrictEqual(map.aliases, { "swaps:respond": ["swaps:read", "swaps:accept"] })
 
-      const json = Permission.format(map, { format: "json" })
-      const decoded = Schema.decodeSync(Schema.fromJsonString(Permission.PermissionMap))(json)
+      const json = PermissionMap.format(map, { format: "json" })
+      const decoded = Schema.decodeSync(Schema.fromJsonString(PermissionMap.PermissionMap))(json)
       assert.deepStrictEqual(decoded, map)
 
-      const jsonSchema = Schema.toJsonSchemaDocument(Permission.PermissionMap)
+      const jsonSchema = Schema.toJsonSchemaDocument(PermissionMap.PermissionMap)
       assert.strictEqual(jsonSchema.dialect, "draft-2020-12")
     })
 
-    it("extracts customChecks from custom conditions in Permission.describe", () => {
+    it("escapes control characters cleanly in JSON output", () => {
+      const map = PermissionMap.describe(Permissions, {
+        app: "ctrl\b\f\u0001app",
+        description: "Line 1\nLine 2\t\"quoted\""
+      })
+      const json = PermissionMap.format(map, { format: "json" })
+      const decoded = Schema.decodeSync(Schema.fromJsonString(PermissionMap.PermissionMap))(json)
+      assert.deepStrictEqual(decoded, map)
+    })
+
+    it("extracts customChecks from custom conditions in PermissionMap.describe", () => {
       const CustomRules = Permission.resource(CurrentPrincipal, "units", Unit, () => ({
         audit: Condition.custom("audit-window", () => Effect.succeed(true))
       }))
       const CustomPermissions = Permission.make(CurrentPrincipal, { rules: [CustomRules] })
-      const map = Permission.describe(CustomPermissions)
+      const map = PermissionMap.describe(CustomPermissions)
       assert.deepStrictEqual(map.actions[0].customChecks, ["audit-window"])
     })
 
     it("formats permission maps as indented trees in text and Markdown", () => {
-      const text = Permission.format(Permissions)
+      const text = PermissionMap.format(Permissions)
       assert.include(text, "Actions\n  units:read (Unit)")
       assert.include(text, "    allow when any of:\n      caller.isSuperAdmin")
       assert.include(text, "    forbid when caller.isImpersonating")
       assert.include(text, "Aliases\n  swaps:respond  -> swaps:read, swaps:accept")
 
-      const markdown = Permission.format(Permissions, { format: "markdown" })
+      const markdown = PermissionMap.format(Permissions, { format: "markdown" })
       assert.include(markdown, "## Actions\n\n```")
       assert.include(markdown, "units:read (Unit)\n  allow when any of:\n    caller.isSuperAdmin")
       assert.include(markdown, "  forbid when caller.isImpersonating")
