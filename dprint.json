@@ -8,6 +8,8 @@
     "**/build",
     "**/node_modules",
     "**/CHANGELOG.md",
+    "site/src/content",
+    "site/node_modules",
     "**/.*",
     "!.agents",
     "!.agents/**/*",

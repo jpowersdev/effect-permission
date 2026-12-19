@@ -5,7 +5,7 @@ const testRules = vitestTestOverride.overrides?.[0]?.rules
 
 const config: OxlintConfig = defineConfig({
   extends: [preset, vitestTestOverride],
-  ignorePatterns: ["**/dist/**", "node_modules"],
+  ignorePatterns: ["**/dist/**", "node_modules", "site"],
   overrides: [
     {
       files: ["packages/*/src/**"],

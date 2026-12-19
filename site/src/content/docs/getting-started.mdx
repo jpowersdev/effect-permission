@@ -1,0 +1,142 @@
+---
+title: "Getting started"
+description: "Install @jpowersdev/effect-permission, declare your first resource rules, and enforce them in Effect."
+---
+
+import { Tabs, TabItem } from "@astrojs/starlight/components"
+
+Typed authorization for Effect 4 (`>= 4.2.0`). Zero runtime dependencies beyond `effect`.
+
+## Install
+
+<Tabs syncKey="pkg">
+  <TabItem label="pnpm">
+
+```sh
+pnpm add @jpowersdev/effect-permission effect
+```
+
+  </TabItem>
+  <TabItem label="npm">
+
+```sh
+npm install @jpowersdev/effect-permission effect
+```
+
+  </TabItem>
+  <TabItem label="bun">
+
+```sh
+bun add @jpowersdev/effect-permission effect
+```
+
+  </TabItem>
+</Tabs>
+
+## First rules
+
+Define your caller service (`CurrentPrincipal`), declare rules against your domain schemas, and combine them into a typed `Permissions` object:
+
+```ts
+import { Condition, Permission, Principal } from "@jpowersdev/effect-permission"
+import { Context, Effect, Schema } from "effect"
+
+class Document extends Schema.Class<Document, { readonly brand: unique symbol }>("Document")({
+  id: Schema.String,
+  orgId: Schema.String,
+  ownerId: Schema.String,
+  archived: Schema.Boolean
+}) {}
+
+class CurrentPrincipal extends Context.Service<
+  CurrentPrincipal,
+  Principal.Principal<{
+    readonly orgId: string
+    readonly roles: ReadonlyArray<"viewer" | "editor" | "admin">
+  }>
+>()("app/CurrentPrincipal") {}
+
+const DocumentRules = Permission.resource(
+  CurrentPrincipal,
+  "documents",
+  Document,
+  ({ principal, resource: doc }) => {
+    const sameOrg = Condition.eq(doc.orgId, principal.attributes.orgId)
+    return {
+      read: sameOrg,
+      edit: Condition.and(
+        sameOrg,
+        Condition.eq(doc.archived, false),
+        Condition.or(
+          Condition.oneOf("admin", principal.attributes.roles),
+          Condition.eq(doc.ownerId, principal.subject.id)
+        )
+      ),
+      delete: {
+        check: Condition.and(sameOrg, Condition.oneOf("admin", principal.attributes.roles)),
+        forbid: doc.archived
+      }
+    }
+  }
+)
+
+const Permissions = Permission.make(CurrentPrincipal, {
+  rules: [DocumentRules]
+})
+```
+
+## Enforce in handlers
+
+Provide `CurrentPrincipal` (from your auth layer) and `Permissions.layer` (the in-process `Authorizer`), then call `require`, `guard`, `filter`, or `can`:
+
+```ts
+const deleteFromRepo = (doc: Permission.Authorized<"documents:delete", Document>) =>
+  Effect.log(`Deleted ${doc.id}`)
+
+const program = Effect.gen(function*() {
+  // 1. Require and pass the branded Authorized resource to a repository
+  const authorized = yield* Permissions.require("documents:delete", doc)
+  yield* deleteFromRepo(authorized)
+
+  // 2. Or pipe directly after loading a record
+  const readable = yield* fetchDocument("doc-1").pipe(
+    Effect.flatMap(Permissions.require("documents:read"))
+  )
+
+  // 3. Guard any Effect so it only runs when allowed
+  yield* Effect.log(`Editing ${readable.id}`).pipe(
+    Permissions.guard("documents:edit", readable)
+  )
+
+  // 4. Filter an in-memory collection with the same rule
+  const visible = yield* Permissions.filter("documents:read", allDocs)
+  return visible
+})
+
+const alice = Principal.make({
+  subject: "user-1",
+  attributes: { orgId: "org-1", roles: ["admin"] }
+})
+
+Effect.runPromise(
+  program.pipe(
+    Effect.provideService(CurrentPrincipal, alice),
+    Effect.provide(Permissions.layer)
+  )
+)
+```
+
+## Core model
+
+- **No imposed user model.** `Principal` carries whatever attributes and branded subject IDs your app already uses.
+- **Rules are inspectable data.** `Condition` builds an expression tree using SQL three-valued logic, so the same rule runs in memory, simplifies for query plans, and formats cleanly.
+- **Typed failures, never silent booleans.** `require` and `guard` fail with `Unauthenticated` (401), `PermissionDenied` (403), or `PermissionUnavailable` (503).
+- **Swappable engine.** Handlers call `Permissions.*`, which delegates to the `Authorizer` service. Swap `Permissions.layer` for test doubles or a remote engine without touching handlers.
+
+## Next steps
+
+- [Principals and conditions](/effect-permission/guides/principals-and-conditions/): branded IDs, lazy attributes, credential limits, relations, and custom checks
+- [RBAC and multi-tenancy](/effect-permission/guides/rbac-and-tenancy/): global roles, `Permission.scoped`, per-tenant role buckets, and relation graphs
+- [Guarding HttpApi and Rpc](/effect-permission/guides/http-and-rpc/): middleware enforcement, startup coverage checks, and status code mapping
+- [Permission maps and debugging](/effect-permission/guides/maps-and-debugging/): `permissions.json` snapshots, `explain`, and server-side denial logging
+- [API reference](/effect-permission/api/): generated reference for all 7 modules

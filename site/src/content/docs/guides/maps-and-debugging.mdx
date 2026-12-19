@@ -1,0 +1,130 @@
+---
+title: "Permission maps and debugging"
+description: "Export checked-in permissions.json snapshots, trace denials clause by clause with explain, and log denials safely on the server."
+sidebar:
+  order: 4
+---
+
+When rules live as data instead of inline `if` statements, you get two things for free: a single generated map of everything your app enforces, and per-clause explanations whenever a request is denied.
+
+## Exporting a permission map (`permissions.json`)
+
+`PermissionMap.describe` turns your declared actions and aliases into a versioned, `Schema`-validated JSON structure. Combine it with `PermissionMiddleware.describeHttpApi` or `describeRpc` to include every endpoint or RPC boundary:
+
+```ts
+import { PermissionMap, PermissionMiddleware } from "@jpowersdev/effect-permission"
+import { Schema } from "effect"
+
+const httpMap = PermissionMiddleware.describeHttpApi(Permissions, Api, {
+  app: "my-api",
+  description: "Multi-tenant HTTP API.",
+  middleware: AuthorizeMiddleware
+})
+
+// Natural-language tree, Markdown table, or pretty-printed JSON
+console.log(PermissionMap.format(httpMap))
+console.log(PermissionMap.format(httpMap, { format: "markdown" }))
+console.log(PermissionMap.format(httpMap, { format: "json" }))
+
+// JSON Schema for external tooling
+const jsonSchema = Schema.toJsonSchemaDocument(PermissionMap.PermissionMap)
+```
+
+Keep a checked-in `permissions.json` snapshot in sync with a one-line Vitest test so policy changes show up cleanly in code review and coding agents have one file to read:
+
+```ts
+it("matches checked-in permissions.json", async () => {
+  const json = `${PermissionMap.format(httpMap, { format: "json" })}\n`
+  await expect(json).toMatchFileSnapshot("../permissions.json")
+})
+```
+
+`PermissionMap.format(httpMap)` prints the routes, actions, and aliases from the same AST that runs in production:
+
+```text
+my-api
+Multi-tenant HTTP API.
+
+Endpoints
+  GET     /health           Health.check      -> Public
+  GET     /documents/:id    Documents.get     -> documents:read
+  DELETE  /documents/:id    Documents.remove  -> documents:delete
+  GET     /ops/diagnostics  Ops.diagnostics   -> ops:diagnostics
+
+Actions
+  documents:read (Document)
+    allow when document.orgId is attributes.orgId
+
+  documents:delete (Document)
+    allow when all of:
+      document.orgId is attributes.orgId
+      "admin" is in attributes.roles
+    forbid when document.locked
+
+  ops:diagnostics
+    allow when "admin" is in attributes.roles
+```
+
+## Tracing a single decision with `explain`
+
+When a check returns `PermissionDenied` and you want to see which clause passed, failed, evaluated to `unknown`, or was short-circuited (`skipped`), call `Permissions.explain`:
+
+```ts
+import { Authorizer } from "@jpowersdev/effect-permission"
+import { Effect } from "effect"
+
+const trace = Effect.gen(function*() {
+  const explanation = yield* Permissions.explain("documents:delete", doc)
+  console.log(Authorizer.formatExplanation(explanation))
+  return explanation
+})
+```
+
+Output:
+
+```text
+DENY documents:delete (NoPermission)
+  forbid:
+    [false] document.locked
+  check:
+    [false] all of:
+      [true] document.orgId is attributes.orgId
+      [false] "admin" is in attributes.roles
+```
+
+`explanation` is plain JSON (`{ decision, source, forbid?, check? }`) containing only field paths and rule literals, never raw principal secrets or resource values. Short-circuited clauses are marked `"skipped"` without loading lazy attributes or calling custom checks.
+
+## Server-side denial logging without wire leaks
+
+`PermissionDenied` only sends `{ action, reason }` over HTTP and RPC, so clients never see internal rule structure. To get the full clause trace in your server logs automatically, wrap your authorizer layer with `Authorizer.logDenials`:
+
+```ts
+import { Authorizer } from "@jpowersdev/effect-permission"
+
+// Logs formatted denial trees at "Debug" (zero explanation overhead when Debug is disabled)
+const AppAuthorizer = Permissions.layer.pipe(Authorizer.logDenials())
+
+// Or log at a higher severity
+const WarnAuthorizer = Permissions.layer.pipe(Authorizer.logDenials({ level: "Warn" }))
+```
+
+`Authorizer.logDenials` checks `LogLevel.isEnabled(level)` before running `explain`:
+
+- When disabled on the current fiber (for example, `MinimumLogLevel` is `"Info"` in production), `check` runs the normal fast path with zero explanation allocation.
+- When enabled, `check` delegates to `explain` **once** (never double-evaluating relations or custom checks), logs the formatted tree with `permission.action`, `permission.reason`, and `permission.source` annotations, and returns the plain `Decision`.
+
+## Forwarding explanations to an audit sink (`Authorizer.tap`)
+
+To route structured `Authorizer.Explanation` values to an audit log, queue, or metrics service instead of Effect's logger, use `Authorizer.tap`:
+
+```ts
+const AuditedAuthorizer = Permissions.layer.pipe(
+  Authorizer.tap((explanation, request) =>
+    explanation.decision._tag === "Deny"
+      ? Effect.flatMap(AuditLog, (audit) => audit.recordDenial(request.action, explanation))
+      : Effect.void
+  )
+)
+```
+
+Services required inside the callback (`AuditLog` above) propagate into the wrapped layer's requirements automatically, and direct `Permissions.explain` calls do not re-trigger `tap`.

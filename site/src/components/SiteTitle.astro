@@ -1,0 +1,70 @@
+---
+import { logos } from "virtual:starlight/user-images"
+import config from "virtual:starlight/user-config"
+
+const { siteTitleHref } = Astro.locals.starlightRoute
+---
+
+<a href={siteTitleHref} class="ep-site-title sl-flex">
+  {config.logo && logos.dark && (
+    <img
+      class="ep-logo-dark"
+      alt={config.logo.alt}
+      src={logos.dark.src}
+      width={logos.dark.width}
+      height={logos.dark.height}
+    />
+  )}
+  {config.logo && logos.light && (
+    <img
+      class="ep-logo-light"
+      alt={config.logo.alt}
+      src={logos.light.src}
+      width={logos.light.width}
+      height={logos.light.height}
+    />
+  )}
+  <span class="ep-site-wordmark" translate="no">
+    effect<span class="ep-site-wordmark-muted">-permission</span>
+  </span>
+</a>
+
+<style>
+  .ep-site-title {
+    align-items: center;
+    gap: 0.6rem;
+    text-decoration: none;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .ep-site-title img {
+    height: 1.75rem;
+    width: auto;
+    object-fit: contain;
+    flex-shrink: 0;
+  }
+  .ep-logo-light {
+    display: none;
+  }
+  :global(:root[data-theme="light"]) .ep-logo-dark {
+    display: none;
+  }
+  :global(:root[data-theme="light"]) .ep-logo-light {
+    display: block;
+  }
+  .ep-site-wordmark {
+    font-size: 1.0625rem;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    line-height: 1;
+    color: var(--sl-color-white);
+  }
+  .ep-site-wordmark-muted {
+    font-weight: 400;
+    color: var(--sl-color-gray-3);
+    transition: color 0.14s ease;
+  }
+  .ep-site-title:hover .ep-site-wordmark-muted {
+    color: var(--sl-color-gray-2);
+  }
+</style>

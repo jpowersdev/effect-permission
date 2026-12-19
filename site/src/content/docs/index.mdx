@@ -1,0 +1,234 @@
+---
+title: "effect-permission"
+description: "Authorization for Effect. Rules you can compose, enforce, and audit."
+template: splash
+editUrl: false
+---
+
+<section class="ep-hero not-content">
+  <div class="ep-hero-copy">
+    <div class="ep-pkg-pill">
+      <span class="ep-pkg-dot" aria-hidden="true"></span>
+      <span>@jpowersdev/effect-permission</span>
+    </div>
+
+    <h1 class="ep-hero-title">effect<span class="ep-hero-title-muted">-permission</span></h1>
+
+    <p class="ep-hero-tagline">Authorization for Effect. Rules you can compose, enforce, and audit.</p>
+
+    <div class="ep-hero-actions">
+      <a class="ep-btn ep-btn-primary" href="/effect-permission/getting-started/">
+        <span>Get started</span>
+        <svg class="ep-btn-icon ep-btn-arrow" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M3.25 8h9.5M8.75 4l4 4-4 4" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </a>
+      <a class="ep-btn ep-btn-secondary" href="/effect-permission/api/">API reference</a>
+      <a class="ep-btn ep-btn-secondary" href="https://github.com/jpowersdev/effect-permission">
+        <span>GitHub</span>
+        <svg class="ep-btn-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M4.75 11.25L11.25 4.75M6 4.75h5.25V10" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </a>
+    </div>
+  </div>
+
+  <div class="ep-hero-art">
+    <svg class="ep-vault-rings" viewBox="0 0 460 460" fill="none" aria-hidden="true">
+      <circle cx="230" cy="230" r="134" class="ep-ring ep-ring-accent" />
+      <circle cx="230" cy="230" r="172" class="ep-ring ep-ring-mid" />
+      <circle cx="230" cy="230" r="212" class="ep-ring ep-ring-outer" />
+    </svg>
+    <div class="ep-hero-tile">
+      <img class="ep-hero-logo-dark" src="/effect-permission/logo-dark.svg" alt="effect-permission logo" />
+      <img class="ep-hero-logo-light" src="/effect-permission/logo.svg" alt="effect-permission logo" />
+    </div>
+  </div>
+</section>
+
+<section class="home-block">
+  <div class="home-block-header">
+    <h2>Declare once, enforce everywhere</h2>
+    <p>Rules are typed data, not scattered conditionals. The same definition drives runtime checks, endpoint middleware, printed permission maps, and denial traces.</p>
+  </div>
+
+  <div class="ep-code-grid">
+    <div class="ep-code-window">
+      <div class="ep-code-bar">
+        <span class="ep-code-bar-label">permissions.ts</span>
+        <span class="ep-code-bar-tag">Rule definition &amp; check</span>
+      </div>
+
+```ts
+import { Condition, Permission } from "@jpowersdev/effect-permission"
+import { Effect } from "effect"
+
+const DocumentRules = Permission.resource(
+  CurrentPrincipal,
+  "documents",
+  Document,
+  ({ principal, resource: doc }) => {
+    const sameOrg = Condition.eq(doc.orgId, principal.attributes.orgId)
+    const isAdmin = Condition.oneOf("admin", principal.attributes.roles)
+    return {
+      read: sameOrg,
+      delete: {
+        check: Condition.and(sameOrg, isAdmin),
+        forbid: doc.locked
+      }
+    }
+  }
+)
+
+const Permissions = Permission.make(CurrentPrincipal, {
+  rules: [DocumentRules]
+})
+
+const removeDocument = (doc: Document) =>
+  Permissions.require("documents:delete", doc).pipe(
+    Effect.flatMap(repo.delete)
+  )
+```
+
+    </div>
+
+    <div class="ep-code-window not-content">
+      <div class="ep-code-bar">
+        <span class="ep-code-bar-label">PermissionMap.format</span>
+        <span class="ep-code-bar-tag">Rendered from AST</span>
+      </div>
+      <div class="ep-map-body">
+        <div class="ep-map-section">
+          <div><span class="ep-map-allow">GET</span>    /documents/:id  <span class="ep-map-muted">-&gt;</span> documents:read</div>
+          <div><span class="ep-map-allow">DELETE</span> /documents/:id  <span class="ep-map-muted">-&gt;</span> documents:delete</div>
+        </div>
+        <div class="ep-map-section">
+          <div><span class="ep-map-heading">documents:read</span> <span class="ep-map-muted">(Document)</span></div>
+          <div>  <span class="ep-map-allow">allow</span> when document.orgId is attributes.orgId</div>
+        </div>
+        <div class="ep-map-section">
+          <div><span class="ep-map-heading">documents:delete</span> <span class="ep-map-muted">(Document)</span></div>
+          <div>  <span class="ep-map-allow">allow</span> when all of:</div>
+          <div>    document.orgId is attributes.orgId</div>
+          <div>    "admin" is in attributes.roles</div>
+          <div>  <span class="ep-map-forbid">forbid</span> when document.locked</div>
+        </div>
+      </div>
+      <div class="ep-code-bar ep-code-bar-mid">
+        <span class="ep-code-bar-label">Authorizer.formatExplanation</span>
+        <span class="ep-code-bar-tag">Per-clause trace</span>
+      </div>
+      <div class="ep-map-body">
+        <div class="ep-map-section">
+          <div><span class="ep-map-forbid">DENY</span> documents:delete <span class="ep-map-muted">(NoPermission)</span></div>
+          <div>  forbid:</div>
+          <div>    <span class="ep-map-muted">[false]</span> document.locked</div>
+          <div>  check:</div>
+          <div>    <span class="ep-map-forbid">[false]</span> all of:</div>
+          <div>      <span class="ep-map-allow">[true]</span> document.orgId is attributes.orgId</div>
+          <div>      <span class="ep-map-forbid">[false]</span> "admin" is in attributes.roles</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="home-code-footer">
+    Zero runtime dependencies beyond <code>effect</code>. See <a href="/effect-permission/getting-started/">Getting started</a>.
+  </div>
+</section>
+
+<section class="home-block">
+  <div class="home-block-header">
+    <h2>Modules</h2>
+    <p>Seven modules built on Effect's services, layers, <code>Schema</code>, <code>HttpApi</code>, and <code>Rpc</code>.</p>
+  </div>
+
+  <div class="ep-grid not-content">
+    <div class="ep-card">
+      <div class="ep-card-header">
+        <div class="ep-card-title">Callers &amp; conditions</div>
+        <div class="ep-card-sub">Principal &middot; Condition</div>
+      </div>
+      <p class="ep-card-desc">Branded subject IDs, lazy attributes, credential limits, and 3VL conditions with relations and custom checks.</p>
+      <div class="ep-card-links">
+        <a href="/effect-permission/api/principal/">Principal</a>
+        <a href="/effect-permission/api/condition/">Condition</a>
+        <a class="ep-card-guide" href="/effect-permission/guides/principals-and-conditions/">
+          <span>Guide</span>
+          <svg class="ep-btn-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3.25 8h9.5M8.75 4l4 4-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </a>
+      </div>
+    </div>
+
+    <div class="ep-card">
+      <div class="ep-card-header">
+        <div class="ep-card-title">Rules &amp; enforcement</div>
+        <div class="ep-card-sub">Permission &middot; Authorizer</div>
+      </div>
+      <p class="ep-card-desc">Declare resource, tenant-scoped, and capability actions. Enforce with <code>require</code>, <code>guard</code>, <code>filter</code>, and branded <code>Authorized</code> values.</p>
+      <div class="ep-card-links">
+        <a href="/effect-permission/api/permission/">Permission</a>
+        <a href="/effect-permission/api/authorizer/">Authorizer</a>
+        <a class="ep-card-guide" href="/effect-permission/guides/rbac-and-tenancy/">
+          <span>Guide</span>
+          <svg class="ep-btn-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3.25 8h9.5M8.75 4l4 4-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </a>
+      </div>
+    </div>
+
+    <div class="ep-card">
+      <div class="ep-card-header">
+        <div class="ep-card-title">HTTP &amp; RPC boundaries</div>
+        <div class="ep-card-sub">PermissionMiddleware &middot; PermissionError</div>
+      </div>
+      <p class="ep-card-desc">Annotate <code>HttpApi</code> and <code>Rpc</code> routes, validate coverage at startup, and map denials to 401, 403, and 503.</p>
+      <div class="ep-card-links">
+        <a href="/effect-permission/api/permissionmiddleware/">PermissionMiddleware</a>
+        <a href="/effect-permission/api/permissionerror/">PermissionError</a>
+        <a class="ep-card-guide" href="/effect-permission/guides/http-and-rpc/">
+          <span>Guide</span>
+          <svg class="ep-btn-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3.25 8h9.5M8.75 4l4 4-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </a>
+      </div>
+    </div>
+
+    <div class="ep-card">
+      <div class="ep-card-header">
+        <div class="ep-card-title">Maps &amp; debugging</div>
+        <div class="ep-card-sub">PermissionMap &middot; explain &middot; logDenials</div>
+      </div>
+      <p class="ep-card-desc">Snapshot <code>permissions.json</code> in CI, inspect denials with <code>explain</code>, and log traces on the server without wire leaks.</p>
+      <div class="ep-card-links">
+        <a href="/effect-permission/api/permissionmap/">PermissionMap</a>
+        <a href="/effect-permission/api/authorizer/#logdenials">logDenials</a>
+        <a class="ep-card-guide" href="/effect-permission/guides/maps-and-debugging/">
+          <span>Guide</span>
+          <svg class="ep-btn-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3.25 8h9.5M8.75 4l4 4-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="home-block home-pillars not-content">
+  <a class="home-pillar" href="/effect-permission/guides/rbac-and-tenancy/">
+    <span class="home-pillar-title">RBAC &amp; multi-tenancy</span>
+    <span class="home-pillar-body">Global roles, single-tenant isolation with <code>Permission.scoped</code>, per-tenant role buckets, and relation graphs.</span>
+  </a>
+  <a class="home-pillar" href="/effect-permission/guides/http-and-rpc/">
+    <span class="home-pillar-title">End-to-end enforcement</span>
+    <span class="home-pillar-body">Preflight middleware at the route boundary, record-level <code>require</code> in handlers, and startup coverage validation.</span>
+  </a>
+  <a class="home-pillar" href="/effect-permission/guides/maps-and-debugging/">
+    <span class="home-pillar-title">Auditable by construction</span>
+    <span class="home-pillar-body">Snapshot <code>permissions.json</code> in CI and trace any denial down to the exact clause that failed or short-circuited.</span>
+  </a>
+</section>

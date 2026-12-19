@@ -1,0 +1,5 @@
+dist/
+.astro/
+node_modules/
+# Generated from ../.data/jsdocs.json by scripts/api.ts
+src/content/docs/api/

@@ -1,0 +1,139 @@
+---
+title: "RBAC and multi-tenancy"
+description: "Model global roles, single-tenant isolation with Permission.scoped, per-tenant role buckets, and large dynamic memberships."
+sidebar:
+  order: 2
+---
+
+Because `Principal` does not lock you into a fixed user or organization schema, the same rule primitives handle plain RBAC, strict tenant isolation, and multi-tenant role matrices. Pick the simplest shape that matches how requests work in your app.
+
+## 1. Global RBAC (single or multiple roles)
+
+If roles apply globally across your application, put `role` or `roles` on your principal attributes and match them with `Condition.eq` or `Condition.oneOf`:
+
+```ts
+import { Condition, Permission } from "@jpowersdev/effect-permission"
+
+type Role = "viewer" | "editor" | "admin"
+
+// Single role per caller (`attributes: { readonly role: Role }`)
+const ArticleRules = Permission.resource(
+  CurrentPrincipal,
+  "articles",
+  Article,
+  ({ principal }) => ({
+    read: Condition.oneOf(principal.attributes.role, ["viewer", "editor", "admin"]),
+    edit: Condition.oneOf(principal.attributes.role, ["editor", "admin"]),
+    delete: Condition.eq(principal.attributes.role, "admin")
+  })
+)
+
+// Multiple roles per caller (`attributes: { readonly roles: ReadonlyArray<Role> }`)
+const OpsRules = Permission.actions(CurrentPrincipal, "ops", ({ principal }) => ({
+  diagnostics: Condition.oneOf("admin", principal.attributes.roles)
+}))
+```
+
+`Condition.oneOf` accepts both literal lists (`oneOf(ref, ["editor", "admin"])`) and a `Ref` to an array or `Set` on the principal (`oneOf("admin", principal.attributes.roles)`).
+
+## 2. Active tenant per request (`Permission.scoped`)
+
+Most multi-tenant APIs resolve one active tenant per request (from a subdomain, header, JWT claim, or route param) alongside the caller's role in that tenant.
+
+Use `Permission.scoped` to enforce tenant isolation across every resource and action automatically. Any resource schema passed to the scoped builder must include the base fields at compile time:
+
+```ts
+import { Condition, Permission } from "@jpowersdev/effect-permission"
+import { Schema } from "effect"
+
+const TenantOwned = Schema.Struct({ tenantId: TenantId })
+
+const TenantPermission = Permission.scoped(
+  CurrentPrincipal,
+  TenantOwned,
+  ({ principal, resource }) => ({
+    check: Condition.eq(resource.tenantId, principal.attributes.tenantId),
+    forbid: principal.attributes.isImpersonating
+  })
+)
+
+// Compile-time error if `Connection` lacks `tenantId: TenantId`.
+// Every action inherits the tenant check and base forbid automatically.
+const ConnectionRules = TenantPermission.resource(
+  "connections",
+  Connection,
+  ({ principal }) => ({
+    read: Condition.oneOf(principal.attributes.role, ["viewer", "operator", "tenant_admin"]),
+    update: Condition.eq(principal.attributes.role, "tenant_admin")
+  })
+)
+```
+
+No single action can accidentally forget the `tenantId` predicate, and every `Condition.simplify` / `Permissions.plan` output carries the tenant filter automatically.
+
+## 3. Different roles per tenant in one request (`Principal.lazy` + `Condition.oneOf`)
+
+Sometimes a single caller holds different roles across multiple tenants (for example, `admin` on workspace A and `viewer` on workspace B) and a single request lists or mutates records across them.
+
+Bucket tenant IDs by role in a `Principal.lazy` attribute:
+
+```ts
+interface StaffAttributes {
+  readonly isSuperAdmin: boolean
+  readonly rolesByWorkspace: Principal.Lazy<{
+    readonly admin: ReadonlyArray<WorkspaceId>
+    readonly viewer: ReadonlyArray<WorkspaceId>
+  }>
+}
+
+const WorkspaceRules = Permission.resource(
+  StaffPrincipal,
+  "workspaces",
+  Workspace,
+  ({ principal, resource: ws }) => ({
+    read: Condition.or(
+      principal.attributes.isSuperAdmin,
+      Condition.oneOf(ws.id, principal.attributes.rolesByWorkspace.viewer),
+      Condition.oneOf(ws.id, principal.attributes.rolesByWorkspace.admin)
+    ),
+    update: Condition.or(
+      principal.attributes.isSuperAdmin,
+      Condition.oneOf(ws.id, principal.attributes.rolesByWorkspace.admin)
+    )
+  })
+)
+```
+
+Two nice properties fall out of this automatically:
+
+- Super-admins short-circuit on `principal.attributes.isSuperAdmin` before `rolesByWorkspace` is ever loaded.
+- When `admin` is empty (`[]`), `Condition.simplify` folds `Condition.oneOf(ws.id, [])` to `Condition.never`, so `PermissionMiddleware` rejects viewer-only callers at the route boundary with 403 before the handler queries the database.
+
+## 4. Large or dynamic tenant memberships (`Condition.relation`)
+
+If a user can belong to hundreds or thousands of tenants (too large to load into an array on `Principal`), model each role as a `Condition.relation` and answer lookups on demand through `Authorizer.Relations`:
+
+```ts
+const WorkspaceAdmin = Condition.relation<UserId, WorkspaceId>("workspace:admin")
+const WorkspaceViewer = Condition.relation<UserId, WorkspaceId>("workspace:viewer")
+
+const WorkspaceRules = Permission.resource(
+  CurrentPrincipal,
+  "workspaces",
+  Workspace,
+  ({ principal, resource: ws }) => ({
+    read: Condition.or(
+      Condition.related(WorkspaceAdmin, principal.subject.id, ws.id),
+      Condition.related(WorkspaceViewer, principal.subject.id, ws.id)
+    ),
+    update: Condition.related(WorkspaceAdmin, principal.subject.id, ws.id)
+  })
+)
+```
+
+| Scenario | Recommended pattern |
+| --- | --- |
+| Global roles | `Condition.eq(principal.attributes.role, ...)` or `Condition.oneOf("admin", principal.attributes.roles)` |
+| One active tenant per request | `Permission.scoped` on a shared `{ tenantId }` schema |
+| Multiple tenants per request (small set) | `Principal.lazy` role buckets + `Condition.oneOf` |
+| Many or highly dynamic memberships | Per-role `Condition.relation` + `Authorizer.Relations` store |
