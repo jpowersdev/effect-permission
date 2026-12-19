@@ -3,7 +3,7 @@
  *
  * `Principal` is the caller a check is about. `Condition` is the inspectable
  * expression language rules are written in. `Permission` declares rules per
- * resource type and builds the application's typed `Permissions` object.
+ * resource type and builds the application's typed `Policy` object.
  * `Authorizer` is the service that makes decisions, in process or through a
  * remote engine. `PermissionError` holds the errors checks fail with.
  * `PermissionMap` describes and formats declared rules for humans and tools.

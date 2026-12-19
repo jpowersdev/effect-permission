@@ -5,10 +5,10 @@
  * application's principal, provides the `Authorizer` to handlers, and fails
  * with the permission errors: 401 for guests, 403 for callers who aren't
  * allowed, and 503 when a decision can't be made. Annotate each endpoint,
- * group, or RPC with the action it requires using `Permissions.Required`, or
+ * group, or RPC with the action it requires using `Policy.Required`, or
  * with `Permission.Public`. {@link layerHttpApi} and {@link layerRpc}
  * implement the middleware. Handlers may fail with the middleware's errors,
- * so `Permissions.require` and `Permissions.guard` work inside them.
+ * so `Policy.require` and `Policy.guard` work inside them.
  *
  * **Details**
  *
@@ -75,7 +75,7 @@ type Required = string | Permission.Public | undefined
 
 // The problems with one endpoint or RPC, once its required action is known
 const problemsOf = <I, A, Id extends string, U extends Permission.Any, Aliases extends string>(
-  permissions: Permission.Permissions<I, A, Id, U, Aliases>,
+  policy: Permission.Policy<I, A, Id, U, Aliases>,
   middleware: Context.Key<any, any>,
   label: string,
   required: Required,
@@ -86,14 +86,14 @@ const problemsOf = <I, A, Id extends string, U extends Permission.Any, Aliases e
   }
   if (required === Permission.Public) return []
   const problems: Array<string> = []
-  if (!permissions.actions.has(required)) problems.push(`${label} requires the unknown action "${required}"`)
+  if (!policy.actions.has(required)) problems.push(`${label} requires the unknown action "${required}"`)
   if (!guarded) problems.push(`${label} requires "${required}" but is not guarded by ${middleware.key}`)
   return problems
 }
 
 // Both middleware make the same decision; only where the annotation lives differs
 const enforce = <I, A, Id extends string, U extends Permission.Any, Aliases extends string, X, E, R>(
-  permissions: Permission.Permissions<I, A, Id, U, Aliases>,
+  policy: Permission.Policy<I, A, Id, U, Aliases>,
   authorizer: Authorizer.Authorizer["Service"],
   label: string,
   required: Required,
@@ -109,7 +109,7 @@ const enforce = <I, A, Id extends string, U extends Permission.Any, Aliases exte
     if (required === undefined) {
       return yield* PermissionError.PermissionDenied.make({ action: label, reason: "NoPermission" })
     }
-    const principal = yield* permissions.principal
+    const principal = yield* policy.principal
     const decision = yield* authorizer.plan({ principal, action: required })
     if (decision._tag === "Deny") {
       return yield* Authorizer.toError(decision)
@@ -140,15 +140,14 @@ const make = <Self>(
 // -----------------------------------------------------------------------------
 
 const requiredFor = <I, A, Id extends string, U extends Permission.Any, Aliases extends string>(
-  permissions: Permission.Permissions<I, A, Id, U, Aliases>,
+  policy: Permission.Policy<I, A, Id, U, Aliases>,
   endpoint: Context.Context<never>,
   group: Context.Context<never>
-): Required =>
-  Context.getOrUndefined(endpoint, permissions.Required) ?? Context.getOrUndefined(group, permissions.Required)
+): Required => Context.getOrUndefined(endpoint, policy.Required) ?? Context.getOrUndefined(group, policy.Required)
 
 /**
  * Lists the configuration problems of one or more `HttpApi`s: endpoints with
- * no `Permissions.Required` annotation, endpoints that require an action but
+ * no `Policy.Required` annotation, endpoints that require an action but
  * are not guarded by the middleware, and endpoints that require an unknown
  * action.
  *
@@ -171,7 +170,7 @@ export const validateHttpApi = <
   Groups extends HttpApiGroup.Constraint
 >(
   middleware: Context.Key<any, any>,
-  permissions: Permission.Permissions<I, A, Id, U, Aliases>,
+  policy: Permission.Policy<I, A, Id, U, Aliases>,
   api: HttpApi.HttpApi<ApiId, Groups> | ReadonlyArray<HttpApi.HttpApi<any, any>>
 ): ReadonlyArray<string> => {
   const apis = Arr.ensure(api)
@@ -181,8 +180,8 @@ export const validateHttpApi = <
       onGroup() {},
       onEndpoint({ endpoint, group, mergedAnnotations, middleware: guards }) {
         const label = `${group.identifier}.${endpoint.identifier}`
-        const required = requiredFor(permissions, endpoint.annotations, group.annotations)
-        if (required === undefined && Context.getOrUndefined(mergedAnnotations, permissions.Required) !== undefined) {
+        const required = requiredFor(policy, endpoint.annotations, group.annotations)
+        if (required === undefined && Context.getOrUndefined(mergedAnnotations, policy.Required) !== undefined) {
           problems.push(
             `${label} is annotated on the HttpApi, which middleware never sees; annotate the group or endpoint`
           )
@@ -190,7 +189,7 @@ export const validateHttpApi = <
         }
         problems.push(
           ...problemsOf(
-            permissions,
+            policy,
             middleware,
             label,
             required,
@@ -230,7 +229,7 @@ export const describeHttpApi = <
   ApiId extends string,
   Groups extends HttpApiGroup.Constraint
 >(
-  permissions: Permission.Permissions<I, A, Id, U, Aliases>,
+  policy: Permission.Policy<I, A, Id, U, Aliases>,
   api: HttpApi.HttpApi<ApiId, Groups> | ReadonlyArray<HttpApi.HttpApi<any, any>>,
   options?: {
     readonly app?: string | undefined
@@ -244,7 +243,7 @@ export const describeHttpApi = <
     HttpApi.reflect(current, {
       onGroup() {},
       onEndpoint({ endpoint, group, middleware: guards }) {
-        const required = requiredFor(permissions, endpoint.annotations, group.annotations)
+        const required = requiredFor(policy, endpoint.annotations, group.annotations)
         endpoints.push({
           api: current.identifier,
           group: group.identifier,
@@ -259,7 +258,7 @@ export const describeHttpApi = <
       }
     })
   }
-  return PermissionMap.describe(permissions, {
+  return PermissionMap.describe(policy, {
     app: options?.app,
     description: options?.description,
     endpoints
@@ -296,7 +295,7 @@ export const layerHttpApi = <
   Groups extends HttpApiGroup.Constraint = never
 >(
   middleware: Context.Key<Self, any>,
-  permissions: Permission.Permissions<I, A, Id, U, Aliases>,
+  policy: Permission.Policy<I, A, Id, U, Aliases>,
   options?: {
     readonly api?: HttpApi.HttpApi<ApiId, Groups> | ReadonlyArray<HttpApi.HttpApi<any, any>> | undefined
   }
@@ -305,14 +304,14 @@ export const layerHttpApi = <
   return make(
     "layerHttpApi",
     middleware,
-    api === undefined ? undefined : () => validateHttpApi(middleware, permissions, api),
+    api === undefined ? undefined : () => validateHttpApi(middleware, policy, api),
     (authorizer): HttpApiMiddleware.HttpApiMiddleware<Authorizer.Authorizer, any, I> =>
     (httpEffect, { endpoint, group }) =>
       enforce(
-        permissions,
+        policy,
         authorizer,
         `${group.identifier}.${endpoint.identifier}`,
-        requiredFor(permissions, endpoint.annotations, group.annotations),
+        requiredFor(policy, endpoint.annotations, group.annotations),
         httpEffect
       )
   )
@@ -324,7 +323,7 @@ export const layerHttpApi = <
 
 /**
  * Lists the configuration problems of one or more RPC groups: RPCs with no
- * `Permissions.Required` annotation, RPCs that require an action but are not
+ * `Policy.Required` annotation, RPCs that require an action but are not
  * guarded by the middleware, and RPCs that require an unknown action.
  *
  * @stability experimental
@@ -340,7 +339,7 @@ export const validateRpc = <
   Rpcs extends Rpc.Any
 >(
   middleware: Context.Key<any, any>,
-  permissions: Permission.Permissions<I, A, Id, U, Aliases>,
+  policy: Permission.Policy<I, A, Id, U, Aliases>,
   group: RpcGroup.RpcGroup<Rpcs> | ReadonlyArray<RpcGroup.RpcGroup<any>>
 ): ReadonlyArray<string> => {
   const groups = Arr.ensure(group)
@@ -349,10 +348,10 @@ export const validateRpc = <
     (current) =>
       Arr.flatMap(Array.from(current.requests.values() as Iterable<Rpc.AnyWithProps>), (rpc) =>
         problemsOf(
-          permissions,
+          policy,
           middleware,
           rpc._tag,
-          Context.getOrUndefined(rpc.annotations, permissions.Required),
+          Context.getOrUndefined(rpc.annotations, policy.Required),
           rpc.middlewares.has(middleware as RpcMiddleware.AnyServiceWithProps)
         ))
   )
@@ -381,7 +380,7 @@ export const describeRpc = <
   Aliases extends string,
   Rpcs extends Rpc.Any
 >(
-  permissions: Permission.Permissions<I, A, Id, U, Aliases>,
+  policy: Permission.Policy<I, A, Id, U, Aliases>,
   group: RpcGroup.RpcGroup<Rpcs> | ReadonlyArray<RpcGroup.RpcGroup<any>>,
   options?: {
     readonly app?: string | undefined
@@ -394,7 +393,7 @@ export const describeRpc = <
     groups,
     (current) =>
       Arr.map(Array.from(current.requests.values() as Iterable<Rpc.AnyWithProps>), (rpc) => {
-        const required = Context.getOrUndefined(rpc.annotations, permissions.Required)
+        const required = Context.getOrUndefined(rpc.annotations, policy.Required)
         return {
           rpc: rpc._tag,
           required: toRequiredValue(required),
@@ -404,7 +403,7 @@ export const describeRpc = <
         }
       })
   )
-  return PermissionMap.describe(permissions, {
+  return PermissionMap.describe(policy, {
     app: options?.app,
     description: options?.description,
     rpcs
@@ -440,7 +439,7 @@ export const layerRpc = <
   Rpcs extends Rpc.Any = never
 >(
   middleware: Context.Key<Self, any>,
-  permissions: Permission.Permissions<I, A, Id, U, Aliases>,
+  policy: Permission.Policy<I, A, Id, U, Aliases>,
   options?: {
     readonly group?: RpcGroup.RpcGroup<Rpcs> | ReadonlyArray<RpcGroup.RpcGroup<any>> | undefined
   }
@@ -449,14 +448,14 @@ export const layerRpc = <
   return make(
     "layerRpc",
     middleware,
-    group === undefined ? undefined : () => validateRpc(middleware, permissions, group),
+    group === undefined ? undefined : () => validateRpc(middleware, policy, group),
     (authorizer): RpcMiddleware.RpcMiddleware<Authorizer.Authorizer, PermissionError.PermissionError, I> =>
     (effect, { rpc }) =>
       enforce(
-        permissions,
+        policy,
         authorizer,
         rpc._tag,
-        Context.getOrUndefined(rpc.annotations, permissions.Required),
+        Context.getOrUndefined(rpc.annotations, policy.Required),
         effect
       )
   )

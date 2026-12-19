@@ -28,7 +28,7 @@
  *
  * ```ts
  * class PermissionsSql extends PermissionSql.Service<PermissionsSql>()("app/PermissionsSql", {
- *   permissions: Permissions,
+ *   policy: Policy,
  *   tables: [PermissionSql.table(Unit, "units")],
  *   relations: [PermissionSql.relation(UnitMembership, { table: "profile_units", subject: "profile_id", object: "unit_id" })]
  * }) {}
@@ -319,7 +319,7 @@ export interface Shape<I, U extends Permission.Any> {
  * @since 0.1.0
  */
 export const make = <I, A, Id extends string, U extends Permission.Any, Aliases extends string>(
-  permissions: Permission.Permissions<I, A, Id, U, Aliases>,
+  policy: Permission.Policy<I, A, Id, U, Aliases>,
   options: {
     readonly tables: Iterable<Table<any>>
     readonly relations?: Iterable<RelationTable> | undefined
@@ -340,8 +340,8 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
       Effect.sync(() => compile(condition, tableFor(resource, "this condition"), relations))
 
     const filter = Effect.fnUntraced(function*(action: string) {
-      const condition = yield* permissions.plan(action as any)
-      const resource = permissions.actions.get(action)?.resource
+      const condition = yield* policy.plan(action as any)
+      const resource = policy.actions.get(action)?.resource
       if (resource === undefined) {
         throw new Error(`PermissionSql: "${action}" has no resource table`)
       }
@@ -440,14 +440,14 @@ export type ServiceClass<Self, Id extends string, I, U extends Permission.Any> =
   }
 
 /**
- * Declares the application's SQL permission service for a `Permissions`
+ * Declares the application's SQL permission service for a `Permission.Policy`
  * object and its table mappings.
  *
  * **Details**
  *
  * The service's `layer` closes over the SQL client and the mappings, so its
  * methods never require them. It also provides the relation store, so provide
- * it to the authorizer layer as well: `Permissions.layer.pipe(Layer.provideMerge(PermissionsSql.layer))`.
+ * it to the authorizer layer as well: `Policy.layer.pipe(Layer.provideMerge(PermissionsSql.layer))`.
  *
  * @stability experimental
  * @category constructors
@@ -458,14 +458,14 @@ export const Service =
   <const Id extends string, I, A, PrincipalId extends string, U extends Permission.Any, Aliases extends string>(
     id: Id,
     options: {
-      readonly permissions: Permission.Permissions<I, A, PrincipalId, U, Aliases>
+      readonly policy: Permission.Policy<I, A, PrincipalId, U, Aliases>
       readonly tables: Iterable<Table<any>>
       readonly relations?: Iterable<RelationTable> | undefined
     }
   ): ServiceClass<Self, Id, I, U> => {
     /** @effect-diagnostics-next-line classSelfMismatch:off */
     class PermissionSqlService extends Context.Service<Self, Shape<I, U>>()(id) {}
-    const service = Layer.effect(PermissionSqlService, make(options.permissions, options))
+    const service = Layer.effect(PermissionSqlService, make(options.policy, options))
     const store = Layer.effect(
       Authorizer.Relations,
       PermissionSqlService.pipe(Effect.map((self): Authorizer.RelationStore => ({ has: self.related })))

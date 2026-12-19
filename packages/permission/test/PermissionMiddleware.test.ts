@@ -26,7 +26,7 @@ import {
   type Member,
   memberships,
   nurse,
-  Permissions,
+  Policy,
   swap,
   SwapRequest,
   Unit,
@@ -55,14 +55,14 @@ class Authorize extends HttpApiMiddleware.Service<
 const UnitsGroup = HttpApiGroup.make("units")
   .add(
     HttpApiEndpoint.get("list", "/units", { success: Schema.Array(Unit) })
-      .annotate(Permissions.Required, "units:read"),
+      .annotate(Policy.Required, "units:read"),
     HttpApiEndpoint.patch("rename", "/units/:id", {
       params: { id: Schema.String },
       payload: Schema.Struct({ name: Schema.String }),
       success: Unit
-    }).annotate(Permissions.Required, "units:update"),
+    }).annotate(Policy.Required, "units:update"),
     HttpApiEndpoint.get("health", "/health", { success: Schema.String })
-      .annotate(Permissions.Required, Permission.Public)
+      .annotate(Policy.Required, Permission.Public)
   )
   .middleware(Authorize)
   .middleware(Authentication)
@@ -71,11 +71,11 @@ const Api = HttpApi.make("api").add(UnitsGroup)
 
 const UnitsLive = HttpApiBuilder.group(Api, "units", (handlers) =>
   handlers
-    .handle("list", () => Permissions.filter("units:read", units).pipe(Effect.orDie))
+    .handle("list", () => Policy.filter("units:read", units).pipe(Effect.orDie))
     .handle("rename", ({ params, payload }) =>
       Effect.gen(function*() {
         const existing = units.find((unit) => unit.id === params.id)!
-        yield* Permissions.require("units:update", existing)
+        yield* Policy.require("units:update", existing)
         return Unit.make({ id: existing.id, hospitalId: existing.hospitalId, name: payload.name })
       }))
     .handle("health", () => Effect.succeed("ok")))
@@ -84,8 +84,8 @@ const TestServices = Layer.mergeAll(Path.layer, Etag.layerWeak, HttpPlatform.lay
   Layer.provideMerge(FileSystem.layerNoop({}))
 )
 
-const HttpAuthLayer = PermissionMiddleware.layerHttpApi(Authorize, Permissions, { api: Api }).pipe(
-  Layer.provide(Permissions.layer),
+const HttpAuthLayer = PermissionMiddleware.layerHttpApi(Authorize, Policy, { api: Api }).pipe(
+  Layer.provide(Policy.layer),
   Layer.provide(Authorizer.layerRelationsMemory(memberships))
 )
 
@@ -127,13 +127,13 @@ const AcceptSwap = Rpc.make("AcceptSwap", {
   success: SwapRequest,
   error: PermissionError.PermissionError
 })
-  .annotate(Permissions.Required, "swaps:accept")
+  .annotate(Policy.Required, "swaps:accept")
 const ApproveSwap = Rpc.make("ApproveSwap", {
   payload: { id: Schema.String },
   success: SwapRequest,
   error: PermissionError.PermissionError
 })
-  .annotate(Permissions.Required, "swaps:approve")
+  .annotate(Policy.Required, "swaps:approve")
 
 const SwapRpcs = RpcGroup.make(AcceptSwap, ApproveSwap).middleware(RpcAuthorize).middleware(RpcAuthentication)
 
@@ -141,12 +141,12 @@ const swaps = [swap({ id: "s-1" }), swap({ id: "s-2", status: "accepted" })]
 const find = (id: string) => swaps.find((swap) => swap.id === id)!
 
 const SwapsLive = SwapRpcs.toLayer({
-  AcceptSwap: ({ id }) => Permissions.require("swaps:accept", find(id)),
-  ApproveSwap: ({ id }) => Permissions.require("swaps:approve", find(id))
+  AcceptSwap: ({ id }) => Policy.require("swaps:accept", find(id)),
+  ApproveSwap: ({ id }) => Policy.require("swaps:approve", find(id))
 })
 
-const RpcAuthLayer = PermissionMiddleware.layerRpc(RpcAuthorize, Permissions, { group: SwapRpcs }).pipe(
-  Layer.provide(Permissions.layer),
+const RpcAuthLayer = PermissionMiddleware.layerRpc(RpcAuthorize, Policy, { group: SwapRpcs }).pipe(
+  Layer.provide(Policy.layer),
   Layer.provide(Authorizer.layerRelationsMemory(memberships))
 )
 
@@ -210,14 +210,14 @@ describe("PermissionMiddleware", () => {
         const { dispose, handler } = HttpRouter.toWebHandler(
           HttpApiBuilder.layer(Api).pipe(
             Layer.provide(UnitsLive),
-            Layer.provide(PermissionMiddleware.layerHttpApi(Authorize, Permissions, { api: Api })),
+            Layer.provide(PermissionMiddleware.layerHttpApi(Authorize, Policy, { api: Api })),
             Layer.provide(
               Layer.succeed(
                 Authentication,
                 (httpEffect) => Effect.provideService(httpEffect, CurrentPrincipal, principal)
               )
             ),
-            Layer.provide(Permissions.layer.pipe(Layer.provide(Authorizer.layerRelationsMemory(memberships)))),
+            Layer.provide(Policy.layer.pipe(Layer.provide(Authorizer.layerRelationsMemory(memberships)))),
             Layer.provide(TestServices)
           ),
           { disableLogger: true }
@@ -245,18 +245,18 @@ describe("PermissionMiddleware", () => {
         const Unguarded = HttpApi.make("unguarded").add(
           HttpApiGroup.make("units").add(
             HttpApiEndpoint.get("list", "/units", { success: Schema.String }).annotate(
-              Permissions.Required,
+              Policy.Required,
               "units:read"
             ),
             HttpApiEndpoint.get("other", "/other", { success: Schema.String })
           )
         )
-        assert.deepStrictEqual(PermissionMiddleware.validateHttpApi(Authorize, Permissions, Unguarded), [
+        assert.deepStrictEqual(PermissionMiddleware.validateHttpApi(Authorize, Policy, Unguarded), [
           "units.list requires \"units:read\" but is not guarded by test/permission/Authorize",
           "units.other has no required action; annotate it with an action or Permission.Public"
         ])
         const exit = yield* Effect.exit(
-          PermissionMiddleware.layerHttpApi(Authorize, Permissions, { api: [Api, Unguarded] }).pipe(
+          PermissionMiddleware.layerHttpApi(Authorize, Policy, { api: [Api, Unguarded] }).pipe(
             Layer.build,
             Effect.provide(Authorizer.layerDenyAll),
             Effect.scoped
@@ -268,7 +268,7 @@ describe("PermissionMiddleware", () => {
     it.effect("evaluates relations on resource-less actions at the middleware boundary", () =>
       Effect.gen(function*() {
         const OpsGrant = Condition.relation<string, string>("ops:grant")
-        const OpsPerms = Permission.make(CurrentPrincipal, {
+        const OpsPerms = Permission.policy(CurrentPrincipal, {
           rules: [
             Permission.actions(CurrentPrincipal, "ops", ({ principal }) => ({
               deploy: Condition.related(OpsGrant, principal.subject.id, "prod")
@@ -337,11 +337,11 @@ describe("PermissionMiddleware", () => {
     it.effect("fails to start when an RPC is not covered", () =>
       Effect.gen(function*() {
         const Unannotated = RpcGroup.make(Rpc.make("Ping", { success: Schema.String })).middleware(RpcAuthorize)
-        assert.deepStrictEqual(PermissionMiddleware.validateRpc(RpcAuthorize, Permissions, Unannotated), [
+        assert.deepStrictEqual(PermissionMiddleware.validateRpc(RpcAuthorize, Policy, Unannotated), [
           "Ping has no required action; annotate it with an action or Permission.Public"
         ])
         const exit = yield* Effect.exit(
-          PermissionMiddleware.layerRpc(RpcAuthorize, Permissions, { group: [SwapRpcs, Unannotated] }).pipe(
+          PermissionMiddleware.layerRpc(RpcAuthorize, Policy, { group: [SwapRpcs, Unannotated] }).pipe(
             Layer.build,
             Effect.provide(Authorizer.layerDenyAll),
             Effect.scoped
@@ -353,7 +353,7 @@ describe("PermissionMiddleware", () => {
 
   describe("describeHttpApi and describeRpc", () => {
     it("describes HttpApi endpoints and formats them alongside actions and aliases", () => {
-      const map = PermissionMiddleware.describeHttpApi(Permissions, Api, { middleware: Authorize })
+      const map = PermissionMiddleware.describeHttpApi(Policy, Api, { middleware: Authorize })
       assert.deepStrictEqual(map.endpoints, [
         {
           api: "api",
@@ -398,7 +398,7 @@ describe("PermissionMiddleware", () => {
 
     it("describes RPC groups including missing annotations", () => {
       const Unannotated = RpcGroup.make(Rpc.make("Status", { success: Schema.String }))
-      const map = PermissionMiddleware.describeRpc(Permissions, [SwapRpcs, Unannotated], { middleware: RpcAuthorize })
+      const map = PermissionMiddleware.describeRpc(Policy, [SwapRpcs, Unannotated], { middleware: RpcAuthorize })
       assert.deepStrictEqual(map.rpcs, [
         { rpc: "AcceptSwap", required: "swaps:accept", guarded: true },
         { rpc: "ApproveSwap", required: "swaps:approve", guarded: true },

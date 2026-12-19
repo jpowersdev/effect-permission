@@ -3,7 +3,7 @@ import { Context, Effect, Layer, pipe, String as Str } from "effect"
 import type { Headers } from "effect/http/Headers"
 import { OrgId, UserId, WorkspaceId } from "../contracts/Domain.ts"
 import { SessionRpcMiddleware } from "../contracts/Middleware.ts"
-import { CurrentPrincipal, type Member } from "../contracts/Permissions.ts"
+import { CurrentPrincipal, type Member } from "../contracts/Policy.ts"
 
 export interface TokenRecord {
   readonly userId: UserId

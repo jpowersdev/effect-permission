@@ -25,7 +25,7 @@ class CurrentPrincipal extends Context.Service<
 
 const UnitMembership = Condition.relation<string, string>("unit:member")
 
-const Permissions = Permission.make(CurrentPrincipal, {
+const Policy = Permission.policy(CurrentPrincipal, {
   rules: [
     Permission.resource(CurrentPrincipal, "units", Unit, ({ principal, resource: unit }) => ({
       read: Condition.or(
@@ -67,14 +67,14 @@ const Seeded = Layer.effectDiscard(Effect.gen(function*() {
 // The service closes over the SQL client and the mappings, and also answers
 // the authorizer's relation lookups
 class PermissionsSql extends PermissionSql.Service<PermissionsSql>()("test/PermissionsSql", {
-  permissions: Permissions,
+  policy: Policy,
   tables: [PermissionSql.table(Unit, "unit", { hospitalId: "hospital_id" })],
   relations: [
     PermissionSql.relation(UnitMembership, { table: "profile_unit", subject: "profile_id", object: "unit_id" })
   ]
 }) {}
 
-const TestLayer = Permissions.layer.pipe(
+const TestLayer = Policy.layer.pipe(
   Layer.provideMerge(PermissionsSql.layer),
   Layer.provideMerge(Seeded),
   Layer.provideMerge(SqliteClient.layer({ filename: ":memory:" })),
@@ -109,7 +109,7 @@ const lookups = Effect.fnUntraced(function*<A, E, R>(effect: Effect.Effect<A, E,
 })
 
 const canRead = (principal: Principal.Principal<Member>, unit: Unit) =>
-  Permissions.can("units:read", unit).pipe(
+  Policy.can("units:read", unit).pipe(
     Effect.provideService(CurrentPrincipal, principal)
   )
 
@@ -132,7 +132,7 @@ describe("Permission with SQLite", () => {
       for (const principal of principals) {
         const visible = yield* visibleUnitIds.pipe(Effect.provideService(CurrentPrincipal, principal))
         for (const unit of units) {
-          const allowed = yield* Permissions.can("units:read", unit).pipe(
+          const allowed = yield* Policy.can("units:read", unit).pipe(
             Effect.provideService(CurrentPrincipal, principal)
           )
           assert.strictEqual(

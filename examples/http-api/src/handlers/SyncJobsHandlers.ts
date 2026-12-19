@@ -3,7 +3,7 @@ import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
 import { IntegrationsApi } from "../contracts/Api.ts"
 import { SyncJob } from "../contracts/Domain.ts"
-import { CurrentPrincipal, Permissions } from "../contracts/Permissions.ts"
+import { CurrentPrincipal, Policy } from "../contracts/Policy.ts"
 import { IntegrationStore } from "../services/IntegrationStore.ts"
 
 export const SyncJobsHandlersLive = HttpApiBuilder.group(
@@ -17,12 +17,12 @@ export const SyncJobsHandlersLive = HttpApiBuilder.group(
         .handle("list", () =>
           Effect.gen(function*() {
             const all = yield* store.listSyncJobs
-            return yield* Permissions.filter("sync-jobs:read", all)
+            return yield* Policy.filter("sync-jobs:read", all)
           }))
         .handle("get", ({ params }) =>
           Effect.gen(function*() {
             const job = yield* store.getSyncJob(params.syncJobId)
-            return yield* Permissions.require("sync-jobs:read", job)
+            return yield* Policy.require("sync-jobs:read", job)
           }))
         .handle("trigger", ({ payload }) =>
           Effect.gen(function*() {
@@ -31,7 +31,7 @@ export const SyncJobsHandlersLive = HttpApiBuilder.group(
               return yield* PermissionError.Unauthenticated.make({ action: "sync-jobs:trigger" })
             }
             const connection = yield* store.getConnection(payload.connectionId)
-            yield* Permissions.require("connections:read", connection)
+            yield* Policy.require("connections:read", connection)
             const id = yield* store.nextSyncJobId
             const draft = SyncJob.make({
               id,
@@ -41,7 +41,7 @@ export const SyncJobsHandlersLive = HttpApiBuilder.group(
               triggeredBy: caller.subject.id,
               status: "queued"
             })
-            const authorized = yield* Permissions.require("sync-jobs:trigger", draft)
+            const authorized = yield* Policy.require("sync-jobs:trigger", draft)
             return yield* store.insertSyncJob(authorized)
           }))
     })

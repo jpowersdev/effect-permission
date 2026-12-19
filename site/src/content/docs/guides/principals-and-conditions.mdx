@@ -45,7 +45,7 @@ const caller = Principal.make({
 })
 ```
 
-In handlers that need the signed-in caller directly, call `Permissions.authenticated()`. It returns the narrowed `Principal.Authenticated` or fails with `Unauthenticated` for guests and system principals.
+In handlers that need the signed-in caller directly, call `Policy.authenticated()`. It returns the narrowed `Principal.Authenticated` or fails with `Unauthenticated` for guests and system principals.
 
 ## Avoiding over-fetching with `Principal.lazy`
 
@@ -83,10 +83,10 @@ Because `Condition.or` short-circuits, super-admins never trigger `projectStore.
 
 ## Narrowing API keys and scoped tokens with `limit`
 
-API keys, OAuth tokens, and CI credentials often act on behalf of a user with a narrower set of actions. Declare action aliases in `Permission.make` and intersect limits with `Permissions.limit`:
+API keys, OAuth tokens, and CI credentials often act on behalf of a user with a narrower set of actions. Declare action aliases in `Permission.policy` and intersect limits with `Policy.limit`:
 
 ```ts
-const Permissions = Permission.make(CurrentPrincipal, {
+const Policy = Permission.policy(CurrentPrincipal, {
   rules: [DocumentRules, OpsRules],
   aliases: {
     "documents:readonly": ["documents:read"],
@@ -95,7 +95,7 @@ const Permissions = Permission.make(CurrentPrincipal, {
 })
 
 // Intersects with any existing limits; cannot widen a restricted token
-const apiKeyCaller = Permissions.limit(caller, ["documents:readonly"])
+const apiKeyCaller = Policy.limit(caller, ["documents:readonly"])
 ```
 
 A caller blocked by a limit fails with `PermissionDenied` (`reason: "Limit"`), even if the underlying rule would allow the action. Alias names are checked at compile time and validated against cycles and collisions with action names at startup.
@@ -141,7 +141,7 @@ const WorkspaceRules = Permission.resource(
 )
 ```
 
-Using `Condition.related` adds `Authorizer.Relations` to `Permissions.layer`'s service requirements (`R`). Provide an in-memory store in tests or your own database-backed `RelationStore` in production:
+Using `Condition.related` adds `Authorizer.Relations` to `Policy.layer`'s service requirements (`R`). Provide an in-memory store in tests or your own database-backed `RelationStore` in production:
 
 ```ts
 import { Authorizer } from "@jpowersdev/effect-permission"
@@ -178,4 +178,4 @@ const DocumentRules = Permission.resource(
 )
 ```
 
-Evaluation runs cheap field comparisons first, then relations, then custom conditions, stopping as soon as the outcome is decided. Any service required inside `custom` propagates automatically to `Permissions.layer`, and failures turn into `PermissionUnavailable`.
+Evaluation runs cheap field comparisons first, then relations, then custom conditions, stopping as soon as the outcome is decided. Any service required inside `custom` propagates automatically to `Policy.layer`, and failures turn into `PermissionUnavailable`.

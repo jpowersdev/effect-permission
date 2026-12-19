@@ -14,13 +14,13 @@ import {
   WebhookEvent
 } from "./Domain.ts"
 import { AuthorizeHttpMiddleware, SessionHttpMiddleware } from "./Middleware.ts"
-import { Permissions } from "./Permissions.ts"
+import { Policy } from "./Policy.ts"
 
 export const HealthGroup = HttpApiGroup.make("Health")
   .add(
     HttpApiEndpoint.get("check", "/health", {
       success: Schema.Struct({ status: Schema.Literal("ok") })
-    }).annotate(Permissions.Required, Permission.Public)
+    }).annotate(Policy.Required, Permission.Public)
   )
   .middleware(AuthorizeHttpMiddleware)
   .middleware(SessionHttpMiddleware)
@@ -30,12 +30,12 @@ export const ConnectionsGroup = HttpApiGroup.make("Connections")
   .add(
     HttpApiEndpoint.get("list", "/connections", {
       success: Schema.Array(Connection)
-    }).annotate(Permissions.Required, "connections:read"),
+    }).annotate(Policy.Required, "connections:read"),
     HttpApiEndpoint.get("get", "/connections/:connectionId", {
       params: { connectionId: ConnectionId },
       success: Connection,
       error: ConnectionNotFound
-    }).annotate(Permissions.Required, "connections:read"),
+    }).annotate(Policy.Required, "connections:read"),
     HttpApiEndpoint.post("create", "/connections", {
       payload: Schema.Struct({
         provider: Provider,
@@ -43,7 +43,7 @@ export const ConnectionsGroup = HttpApiGroup.make("Connections")
         endpointUrl: Schema.String
       }),
       success: Connection
-    }).annotate(Permissions.Required, "connections:create"),
+    }).annotate(Policy.Required, "connections:create"),
     HttpApiEndpoint.patch("update", "/connections/:connectionId", {
       params: { connectionId: ConnectionId },
       payload: Schema.Struct({
@@ -53,7 +53,7 @@ export const ConnectionsGroup = HttpApiGroup.make("Connections")
       }),
       success: Connection,
       error: ConnectionNotFound
-    }).annotate(Permissions.Required, "connections:update")
+    }).annotate(Policy.Required, "connections:update")
   )
   .prefix("/api/v1")
   .middleware(AuthorizeHttpMiddleware)
@@ -65,12 +65,12 @@ export const SyncJobsGroup = HttpApiGroup.make("SyncJobs")
   .add(
     HttpApiEndpoint.get("list", "/sync-jobs", {
       success: Schema.Array(SyncJob)
-    }).annotate(Permissions.Required, "sync-jobs:read"),
+    }).annotate(Policy.Required, "sync-jobs:read"),
     HttpApiEndpoint.get("get", "/sync-jobs/:syncJobId", {
       params: { syncJobId: SyncJobId },
       success: SyncJob,
       error: SyncJobNotFound
-    }).annotate(Permissions.Required, "sync-jobs:read"),
+    }).annotate(Policy.Required, "sync-jobs:read"),
     HttpApiEndpoint.post("trigger", "/sync-jobs", {
       payload: Schema.Struct({
         connectionId: ConnectionId,
@@ -78,7 +78,7 @@ export const SyncJobsGroup = HttpApiGroup.make("SyncJobs")
       }),
       success: SyncJob,
       error: ConnectionNotFound
-    }).annotate(Permissions.Required, "sync-jobs:trigger")
+    }).annotate(Policy.Required, "sync-jobs:trigger")
   )
   .prefix("/api/v1")
   .middleware(AuthorizeHttpMiddleware)
@@ -95,10 +95,10 @@ export const WebhooksGroup = HttpApiGroup.make("Webhooks")
         eventType: Schema.String
       }),
       success: WebhookEvent
-    }).annotate(Permissions.Required, "webhooks:ingest"),
+    }).annotate(Policy.Required, "webhooks:ingest"),
     HttpApiEndpoint.get("listDeliveries", "/webhooks/deliveries", {
       success: Schema.Array(WebhookEvent)
-    }).annotate(Permissions.Required, "webhooks:read")
+    }).annotate(Policy.Required, "webhooks:read")
   )
   .prefix("/api/v1")
   .middleware(AuthorizeHttpMiddleware)
@@ -120,7 +120,7 @@ export const OpsGroup = HttpApiGroup.make("Ops")
     })
   )
   .prefix("/api/v1/ops")
-  .annotate(Permissions.Required, "ops:admin")
+  .annotate(Policy.Required, "ops:admin")
   .middleware(AuthorizeHttpMiddleware)
   .middleware(SessionHttpMiddleware)
   .annotate(OpenApi.Title, "Ops")

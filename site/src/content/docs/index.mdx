@@ -55,7 +55,7 @@ editUrl: false
   <div class="ep-code-grid">
     <div class="ep-code-window">
       <div class="ep-code-bar">
-        <span class="ep-code-bar-label">permissions.ts</span>
+        <span class="ep-code-bar-label">policy.ts</span>
         <span class="ep-code-bar-tag">Rule definition &amp; check</span>
       </div>
 
@@ -80,12 +80,12 @@ const DocumentRules = Permission.resource(
   }
 )
 
-const Permissions = Permission.make(CurrentPrincipal, {
+const Policy = Permission.policy(CurrentPrincipal, {
   rules: [DocumentRules]
 })
 
 const removeDocument = (doc: Document) =>
-  Permissions.require("documents:delete", doc).pipe(
+  Policy.require("documents:delete", doc).pipe(
     Effect.flatMap(repo.delete)
   )
 ```

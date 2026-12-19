@@ -40,7 +40,7 @@ const DocumentRules = Permission.resource(
   }
 )
 
-const Permissions = Permission.make(CurrentPrincipal, {
+const Policy = Permission.policy(CurrentPrincipal, {
   rules: [DocumentRules]
 })
 
@@ -59,7 +59,7 @@ const renameDocument = (document: Document, title: string) =>
       archived: document.archived
     })
   ).pipe(
-    Permissions.guard("documents:edit", document)
+    Policy.guard("documents:edit", document)
   )
 
 const alice = Principal.make({
@@ -69,14 +69,14 @@ const alice = Principal.make({
 
 const program = Effect.gen(function*() {
   // Check a single record: fails with PermissionDenied if not allowed
-  const authorized = yield* Permissions.require("documents:read", documents[0])
+  const authorized = yield* Policy.require("documents:read", documents[0])
   yield* Effect.log(`alice may read: ${authorized.title}`)
 
   // Filter a list in memory using the same rule
-  const visible = yield* Permissions.filter("documents:read", documents)
+  const visible = yield* Policy.filter("documents:read", documents)
   yield* Effect.log(`alice sees: ${Arr.join(Arr.map(visible, (document) => document.title), ", ")}`)
 
-  // Guard an Effect function with Permissions.guard
+  // Guard an Effect function with Policy.guard
   const renamed = yield* renameDocument(documents[0], "Q4 Roadmap (Final)")
   yield* Effect.log(`alice renamed to: ${renamed.title}`)
 
@@ -90,7 +90,7 @@ const program = Effect.gen(function*() {
 
   // Guests fail with Unauthenticated (401)
   const guestRead = yield* Effect.flip(
-    Permissions.require("documents:read", documents[0]).pipe(
+    Policy.require("documents:read", documents[0]).pipe(
       Effect.provideService(CurrentPrincipal, Principal.guest)
     )
   )
@@ -98,7 +98,7 @@ const program = Effect.gen(function*() {
 }).pipe(
   Effect.provideService(CurrentPrincipal, alice),
   // oxlint-disable-next-line effecttsgo/strict-effect-provide -- application entry point
-  Effect.provide(Permissions.layer)
+  Effect.provide(Policy.layer)
 )
 
 NodeRuntime.runMain(program)

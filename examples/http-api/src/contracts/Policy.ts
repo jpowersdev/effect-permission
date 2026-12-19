@@ -20,7 +20,7 @@ export interface Caller {
 export class CurrentPrincipal extends Context.Service<
   CurrentPrincipal,
   Principal.Principal<Caller>
->()("@examples/http-api/contracts/Permissions/CurrentPrincipal") {}
+>()("@examples/http-api/contracts/Policy/CurrentPrincipal") {}
 
 const TenantOwned = Schema.Struct({ tenantId: TenantId })
 
@@ -98,7 +98,7 @@ export const OpsRules = Permission.actions(CurrentPrincipal, "ops", ({ principal
   admin: principal.attributes.isSuperAdmin
 }))
 
-export const Permissions = Permission.make(CurrentPrincipal, {
+export const Policy = Permission.policy(CurrentPrincipal, {
   rules: [ConnectionRules, SyncJobRules, WebhookRules, OpsRules],
   aliases: {
     "api:readonly": ["connections:read", "sync-jobs:read"],

@@ -4,8 +4,8 @@
  * {@link resource} declares namespaced actions for one resource schema,
  * {@link scoped} builds a reusable `resource` helper with a shared base scope
  * (such as tenant isolation), and {@link actions} declares namespaced
- * resource-less capability actions. {@link make} combines rule sets into the
- * application's typed `Permissions` object:
+ * resource-less capability actions. {@link policy} combines rule sets into the
+ * application's typed {@link Policy} object:
  *
  * - `can` returns `boolean` without failing, for conditionals and UI checks.
  * - `decide` returns the full `Authorizer.Decision` (`Allow` or `Deny` with reason).
@@ -44,13 +44,13 @@
  *   read: Condition.or(principal.attributes.admin, Condition.eq(resource.ownerId, principal.subject.id))
  * }))
  *
- * const Permissions = Permission.make(CurrentPrincipal, { rules: [DocumentRules] })
+ * const Policy = Permission.policy(CurrentPrincipal, { rules: [DocumentRules] })
  *
  * const doc = Document.make({ id: "d1", ownerId: "u1" })
  * const program = Effect.succeed(doc.id).pipe(
- *   Permissions.guard("documents:read", doc),
+ *   Policy.guard("documents:read", doc),
  *   Effect.provideService(CurrentPrincipal, Principal.make({ subject: "u1", attributes: { admin: false } })),
- *   Effect.provide(Permissions.layer)
+ *   Effect.provide(Policy.layer)
  * )
  * ```
  *
@@ -71,12 +71,11 @@ import * as PermissionError from "./PermissionError.ts"
 import * as Principal from "./Principal.ts"
 
 const RulesTypeId = "~@jpowersdev/effect-permission/Permission/Rules" as const
-const PermissionsTypeId = "~@jpowersdev/effect-permission/Permission" as const
+const PolicyTypeId = "~@jpowersdev/effect-permission/Permission/Policy" as const
 const AuthorizedTypeId = "~@jpowersdev/effect-permission/Permission/Authorized" as const
 
 /** @internal */
-export const isPermissions = (u: unknown): u is Permissions<any, any, any, any, any> =>
-  Predicate.hasProperty(u, PermissionsTypeId)
+export const isPolicy = (u: unknown): u is Policy<any, any, any, any, any> => Predicate.hasProperty(u, PolicyTypeId)
 
 /**
  * Marks an endpoint or RPC as needing no permission, so the authorization
@@ -90,10 +89,10 @@ export const isPermissions = (u: unknown): u is Permissions<any, any, any, any, 
  * import { Permission, type Principal } from "@jpowersdev/effect-permission"
  *
  * class CurrentPrincipal extends Context.Service<CurrentPrincipal, Principal.Principal<{}>>()("app/CurrentPrincipal") {}
- * const Permissions = Permission.make(CurrentPrincipal, { rules: [] })
+ * const Policy = Permission.policy(CurrentPrincipal, { rules: [] })
  *
  * const health = HttpApiEndpoint.get("health", "/health", { success: Schema.String })
- *   .annotate(Permissions.Required, Permission.Public)
+ *   .annotate(Policy.Required, Permission.Public)
  * ```
  *
  * @stability experimental
@@ -116,7 +115,7 @@ export type Public = typeof Public
 // -----------------------------------------------------------------------------
 
 /**
- * The parameter type of `Permissions.plan` when the action is declared without
+ * The parameter type of `Policy.plan` when the action is declared without
  * a resource schema, so the error names the action.
  *
  * @stability experimental
@@ -128,7 +127,7 @@ export interface HasNoResource<Action extends string> {
 }
 
 /**
- * The value type for an alias entry in `Permission.make` when the alias name
+ * The value type for an alias entry in `Permission.policy` when the alias name
  * collides with a declared action name.
  *
  * @stability experimental
@@ -537,7 +536,7 @@ export interface Scoped<A, Id extends string, Base extends Schema.Top, BaseR = n
  *
  * The returned rule sets are ordinary {@link ResourceRules} and mix freely
  * with unscoped {@link resource} and {@link actions} rule sets in
- * {@link make}.
+ * {@link policy}.
  *
  * **Example** (Enforcing tenant isolation across resources)
  *
@@ -709,14 +708,14 @@ type ValidAliases<Actions extends string, Aliases extends Readonly<Record<string
 }
 
 /**
- * The typed object created by {@link make}.
+ * The typed policy object created by {@link policy}.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export interface Permissions<I, A, Id extends string, U extends Any, Aliases extends string = never> {
-  readonly [PermissionsTypeId]: typeof PermissionsTypeId
+export interface Policy<I, A, Id extends string, U extends Any, Aliases extends string = never> {
+  readonly [PolicyTypeId]: typeof PolicyTypeId
   /**
    * The application's principal service.
    */
@@ -816,7 +815,7 @@ export interface Permissions<I, A, Id extends string, U extends Any, Aliases ext
   ): Effect.Effect<Authorized<Ac, Resource>, PermissionError.PermissionError, I | Authorizer.Authorizer>
   /**
    * Data-last form of `require` for resource actions, for piping after loading
-   * a record (e.g. `store.get(id).pipe(Effect.flatMap(Permissions.require("docs:read")))`).
+   * a record (e.g. `store.get(id).pipe(Effect.flatMap(Policy.require("docs:read")))`).
    */
   require<Ac extends ResourceActionsOf<U>>(
     action: Ac
@@ -881,11 +880,11 @@ const validateAliases = (
 ): void => {
   for (const [alias, members] of aliases) {
     if (actionsMap.has(alias)) {
-      throw new Error(`Permission.make: alias "${alias}" collides with declared action "${alias}"`)
+      throw new Error(`Permission.policy: alias "${alias}" collides with declared action "${alias}"`)
     }
     for (const member of members) {
       if (!actionsMap.has(member) && !aliases.has(member)) {
-        throw new Error(`Permission.make: alias "${alias}" refers to unknown action or alias "${member}"`)
+        throw new Error(`Permission.policy: alias "${alias}" refers to unknown action or alias "${member}"`)
       }
     }
   }
@@ -894,7 +893,7 @@ const validateAliases = (
   const checkCycle = (name: string): void => {
     if (visited.has(name)) return
     if (visiting.has(name)) {
-      throw new Error(`Permission.make: alias "${name}" contains a cycle`)
+      throw new Error(`Permission.policy: alias "${name}" contains a cycle`)
     }
     visiting.add(name)
     for (const member of aliases.get(name) ?? []) {
@@ -907,11 +906,11 @@ const validateAliases = (
 }
 
 /**
- * Combines rule sets into the application's typed `Permissions` object.
+ * Combines rule sets into the application's typed {@link Policy} object.
  *
  * **Details**
  *
- * Every rule set must match the `principal` passed to `make`.
+ * Every rule set must match the `principal` passed to `policy`.
  *
  * `aliases` names lists of actions for principal limits: if a limit includes
  * an alias, it includes every action the alias stands for. Aliases may stand
@@ -925,7 +924,7 @@ const validateAliases = (
  * @category constructors
  * @since 0.1.0
  */
-export const make = <
+export const policy = <
   I,
   A,
   Id extends string,
@@ -937,11 +936,11 @@ export const make = <
     readonly rules: Rs
     readonly aliases?: (Aliases & ValidAliases<ActionsOf<Rs[number]>, Aliases>) | undefined
   }
-): Permissions<I, A, Id, Rs[number], keyof Aliases & string> => {
+): Policy<I, A, Id, Rs[number], keyof Aliases & string> => {
   const actionsMap = new Map<string, Action>()
   for (const ruleSet of options.rules) {
     for (const [name, action] of ruleSet.actions) {
-      if (actionsMap.has(name)) throw new Error(`Permission.make: "${name}" is declared twice`)
+      if (actionsMap.has(name)) throw new Error(`Permission.policy: "${name}" is declared twice`)
       actionsMap.set(name, action)
     }
   }
@@ -993,8 +992,8 @@ export const make = <
 
   let cachedLayer: Layer.Layer<Authorizer.Authorizer, never, ServicesOf<Rs[number]>> | undefined
 
-  const self: Permissions<I, A, Id, Rs[number], keyof Aliases & string> = {
-    [PermissionsTypeId]: PermissionsTypeId,
+  const self: Policy<I, A, Id, Rs[number], keyof Aliases & string> = {
+    [PolicyTypeId]: PolicyTypeId,
     principal,
     Required: Context.Reference<any>(`${principal.key}/Required`, { defaultValue: () => undefined }),
     actions: actionsMap,

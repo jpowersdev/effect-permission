@@ -35,10 +35,10 @@ const DocumentRules = Permission.rules(CurrentPrincipal, Document)
       Condition.or(principal.attributes.isAdmin, Condition.eq(document.ownerId, principal.subject.id))
   })
 
-const Permissions = Permission.make(CurrentPrincipal, { rules: [DocumentRules] })
+const Policy = Permission.policy(CurrentPrincipal, { rules: [DocumentRules] })
 
 class PermissionsSql extends PermissionSql.Service<PermissionsSql>()("app/PermissionsSql", {
-  permissions: Permissions,
+  policy: Policy,
   tables: [PermissionSql.table(Document, "documents", { ownerId: "owner_id" })]
 }) {}
 
