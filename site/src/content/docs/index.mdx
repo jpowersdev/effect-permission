@@ -69,7 +69,7 @@ const DocumentRules = Permission.resource(
   Document,
   ({ principal, resource: doc }) => {
     const sameOrg = Condition.eq(doc.orgId, principal.attributes.orgId)
-    const isAdmin = Condition.oneOf("admin", principal.attributes.roles)
+    const isAdmin = Condition.contains(principal.attributes.roles, "admin")
     return {
       read: sameOrg,
       delete: {

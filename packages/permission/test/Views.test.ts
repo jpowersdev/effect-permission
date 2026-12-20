@@ -447,15 +447,15 @@ describe("Resource views", () => {
 
       // readStrict has only nurse+treating and billing -> frontdesk folds to Condition.never
       const deskStrictPlan = yield* PatientPolicy.plan("patients:readStrict").pipe(runAs(desk))
-      const deskCanAny = yield* PatientPolicy.canAny("patients:readStrict").pipe(runAs(desk))
+      const deskPreflight = yield* PatientPolicy.preflight("patients:readStrict").pipe(runAs(desk))
       assert.isTrue(Condition.isNever(deskStrictPlan))
-      assert.isFalse(deskCanAny)
+      assert.isFalse(deskPreflight)
 
       // Billing matches Billing view -> plan folds to hospitalId === "h-1"
       const billingStrictPlan = yield* PatientPolicy.plan("patients:readStrict").pipe(runAs(billing))
-      const billingCanAny = yield* PatientPolicy.canAny("patients:readStrict").pipe(runAs(billing))
+      const billingPreflight = yield* PatientPolicy.preflight("patients:readStrict").pipe(runAs(billing))
       assert.isFalse(Condition.isNever(billingStrictPlan))
-      assert.isTrue(billingCanAny)
+      assert.isTrue(billingPreflight)
     }))
 
   it.effect("explains view selection and keeps decisions identical with Authorizer.tap and logDenials", () =>
@@ -692,7 +692,7 @@ describe("Resource views", () => {
         assert.strictEqual(err._tag, "PermissionUnavailable")
       }
 
-      // Wrong-action and view-bearing plan decisions fail closed on plan, canAny, and PermissionMiddleware
+      // Wrong-action and view-bearing plan decisions fail closed on plan, preflight, and PermissionMiddleware
       for (
         const badPlan of [
           Authorizer.allow("patients:other"),
@@ -710,12 +710,12 @@ describe("Resource views", () => {
         )
         assert.strictEqual(planErr._tag, "PermissionUnavailable")
 
-        const canAnyErr = yield* PlainPolicy.canAny("patients:archive").pipe(
+        const preflightErr = yield* PlainPolicy.preflight("patients:archive").pipe(
           Effect.flip,
           Effect.provideService(StaffPrincipal, desk),
           Effect.provide(BadPlanAuthorizer)
         )
-        assert.strictEqual(canAnyErr._tag, "PermissionUnavailable")
+        assert.strictEqual(preflightErr._tag, "PermissionUnavailable")
 
         class AuthMiddleware extends HttpApiMiddleware.Service<
           AuthMiddleware,
@@ -1554,7 +1554,7 @@ describe("Resource views", () => {
           (() => ({ read: { check: Condition.always, extra: true } })) as any
         ),
       () =>
-        Permission.actions(
+        Permission.capabilities(
           StaffPrincipal,
           "ops",
           (() => ({

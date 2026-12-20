@@ -58,7 +58,7 @@ const NoteRules = Permission.resource(CurrentPrincipal, "notes", Note, ({ princi
   edit: Condition.eq(note.authorId, principal.subject.id)
 }))
 
-const OpsRules = Permission.actions(CurrentPrincipal, "ops", ({ principal }) => {
+const OpsRules = Permission.capabilities(CurrentPrincipal, "ops", ({ principal }) => {
   const diagnostics = principal.attributes.editor
   return {
     diagnostics,
@@ -272,7 +272,7 @@ describe("rules", () => {
 })
 
 describe("Policy", () => {
-  it("types can, decide, canAny, require, guard, filter, plan, and limit", () => {
+  it("types can, decide, preflight, require, guard, filter, plan, Public, and limit", () => {
     expect(Policy.can("posts:read", post)).type.toBe<
       Effect.Effect<boolean, PermissionError.PermissionUnavailable, CurrentPrincipal | Authorizer.Authorizer>
     >()
@@ -290,7 +290,8 @@ describe("Policy", () => {
         CurrentPrincipal | Authorizer.Authorizer
       >
     >()
-    expect(Policy.canAny("posts:read")).type.toBe<
+    expect(Policy.Public).type.toBe<Permission.Public>()
+    expect(Policy.preflight("posts:read")).type.toBe<
       Effect.Effect<boolean, PermissionError.PermissionUnavailable, CurrentPrincipal | Authorizer.Authorizer>
     >()
     expect(Policy.require("posts:read", post)).type.toBe<
@@ -453,6 +454,21 @@ describe("Condition combinators", () => {
     expect(Condition.all(inputGenerator())).type.toBe<Condition.Condition<SvcA>>()
     const compareNode = condPure as Condition.Compare
     expect(Condition.and(compareNode, condA)).type.toBe<Condition.Condition<SvcA>>()
+
+    // Condition.contains checks branded types identically to oneOf
+    const brandedRefs = Condition.refs<
+      { readonly allowedProfiles: ReadonlyArray<ProfileId>; readonly roles: ReadonlyArray<"admin" | "viewer"> },
+      { readonly authorId: ProfileId; readonly tenantId: TenantId }
+    >()
+    expect(Condition.contains(brandedRefs.principal.allowedProfiles, brandedRefs.resource.authorId)).type.toBe<
+      Condition.Condition<never>
+    >()
+    expect(Condition.contains(brandedRefs.principal.allowedProfiles, "plain-literal")).type.toBe<
+      Condition.Condition<never>
+    >()
+    expect(Condition.contains(brandedRefs.principal.roles, "admin")).type.toBe<Condition.Condition<never>>()
+    // @ts-expect-error Property 'ProfileId' is missing
+    Condition.contains(brandedRefs.principal.allowedProfiles, brandedRefs.resource.tenantId)
 
     // Permission.scoped object rules do not leak `any` into services when mixing Ref<boolean>
     const Authored = Schema.Struct({ authorId: ProfileId })
@@ -777,11 +793,11 @@ describe("Resource views", () => {
         views: [{ schema: PatientPublic, when: Condition.always }]
       }
     }))
-    Permission.actions(CurrentPrincipal, "ops", () => ({
+    Permission.capabilities(CurrentPrincipal, "ops", () => ({
       // @ts-expect-error is not assignable to type 'undefined'
       bad: { views: [{ schema: PatientPublic, when: Condition.always }] }
     }))
-    Permission.actions(CurrentPrincipal, "ops", () => ({
+    Permission.capabilities(CurrentPrincipal, "ops", () => ({
       badWithCheck: {
         check: Condition.always,
         // @ts-expect-error is not assignable to type 'undefined'
@@ -792,7 +808,7 @@ describe("Resource views", () => {
       check: Condition.always,
       views: [{ schema: PatientPublic, when: Condition.always }]
     } as const
-    Permission.actions(CurrentPrincipal, "ops", () => ({
+    Permission.capabilities(CurrentPrincipal, "ops", () => ({
       // @ts-expect-error Types of property 'views' are incompatible
       prebound: preboundWithViews
     }))

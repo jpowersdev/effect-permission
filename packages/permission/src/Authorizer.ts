@@ -128,11 +128,22 @@ export const deny = (action: string, reason: DenyReason): Decision => ({
 /**
  * Returns `true` when a decision allows the request.
  *
+ * @see {@link isDeny}
  * @stability experimental
  * @category guards
  * @since 0.1.0
  */
 export const isAllow = (self: Decision): self is Allow => self._tag === "Allow"
+
+/**
+ * Returns `true` when a decision denies the request.
+ *
+ * @see {@link isAllow}
+ * @stability experimental
+ * @category guards
+ * @since 0.3.0
+ */
+export const isDeny = (self: Decision): self is Deny => self._tag === "Deny"
 
 /**
  * Converts a denial into the error to fail with: `Unauthenticated` (401) for

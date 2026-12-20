@@ -77,8 +77,8 @@ const HospitalPermission = Permission.scoped(
 )
 
 const PatientRules = HospitalPermission.resource("patients", Patient, ({ principal, resource: patient }) => {
-  const isClinician = Condition.oneOf("clinician", principal.attributes.roles)
-  const isBilling = Condition.oneOf("billing", principal.attributes.roles)
+  const isClinician = Condition.contains(principal.attributes.roles, "clinician")
+  const isBilling = Condition.contains(principal.attributes.roles, "billing")
   const isTreating = Condition.related(TreatingProvider, principal.subject.id, patient.id)
 
   return {

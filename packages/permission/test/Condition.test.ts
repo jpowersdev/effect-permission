@@ -95,6 +95,20 @@ describe("Condition", () => {
         assert.isTrue(negatedWithoutNull)
       }))
 
+    it.effect("checks contains as the collection-first counterpart of oneOf", () =>
+      Effect.gen(function*() {
+        const cond = Condition.contains(principal.unitIds, resource.id)
+        assert.deepStrictEqual(cond, Condition.oneOf(resource.id, principal.unitIds))
+        const inField = yield* evaluate(cond)
+        const missing = yield* evaluate(Condition.contains(principal.unitIds, "missing"))
+        const inList = yield* evaluate(Condition.contains(["d1", "d2"], resource.id))
+        const inEmpty = yield* evaluate(Condition.contains([], resource.id))
+        assert.isTrue(inField)
+        assert.isFalse(missing)
+        assert.isTrue(inList)
+        assert.isFalse(inEmpty)
+      }))
+
     it.effect("looks up relations via explicit callback or Authorizer.Relations service", () =>
       Effect.gen(function*() {
         const isMember = Condition.related(Membership, principal.id, resource.id)

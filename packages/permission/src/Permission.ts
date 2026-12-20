@@ -3,15 +3,15 @@
  *
  * {@link resource} declares namespaced actions for one resource schema,
  * {@link scoped} builds a reusable `resource` helper with a shared base scope
- * (such as tenant isolation), and {@link actions} declares namespaced
- * resource-less capability actions. {@link policy} combines rule sets into the
- * application's typed {@link Policy} object:
+ * (such as tenant isolation), and {@link capabilities} declares namespaced
+ * capability actions that are not tied to an entity schema. {@link policy}
+ * combines rule sets into the application's typed {@link Policy} object:
  *
  * - `can` returns `boolean` without failing, for conditionals and UI checks.
  * - `decide` returns the full `Authorizer.Decision` (`Allow` or `Deny` with reason).
- * - `canAny` returns whether the principal could perform the action at all
- *   (exact for resource-less actions; conservative preflight check for
- *   resource-bound actions).
+ * - `preflight` returns whether the principal could perform the action at all
+ *   without loading a resource (exact for capabilities; conservative preflight
+ *   check for resource-bound actions).
  * - `require` fails unless allowed (`Unauthenticated` for guests,
  *   `PermissionDenied` otherwise) and brands resources as {@link Authorized}
  *   (supports data-first and data-last for resource actions). Actions that
@@ -28,7 +28,8 @@
  *   be passed through `filter` or `require` to project).
  * - `limit` narrows an authenticated principal with compile-time checked action
  *   and alias names.
- * - `Required` is the annotation key that the HttpApi and RPC middleware read.
+ * - `Required` is the annotation key that the HttpApi and RPC middleware read,
+ *   and `Public` marks an endpoint or RPC as requiring no permission.
  *
  * **Example** (Declaring rules and guarding an effect)
  *
@@ -101,7 +102,7 @@ export const isPolicy = (u: unknown): u is Policy<any, any, any, any, any> => Pr
  * const Policy = Permission.policy(CurrentPrincipal, { rules: [] })
  *
  * const health = HttpApiEndpoint.get("health", "/health", { success: Schema.String })
- *   .annotate(Policy.Required, Permission.Public)
+ *   .annotate(Policy.Required, Policy.Public)
  * ```
  *
  * @stability experimental
@@ -177,15 +178,15 @@ export interface ResourceInput<A, Id extends string, Resource> {
 }
 
 /**
- * What an {@link actions} rule builder receives: typed references to the
+ * What a {@link capabilities} rule builder receives: typed references to the
  * principal's fields, plus a contextually typed `custom` helper for effectful
  * checks.
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.3.0
  */
-export interface ActionsInput<A, Id extends string> {
+export interface CapabilitiesInput<A, Id extends string> {
   readonly principal: Principal.Refs<A, Id>
   /**
    * Creates a {@link Condition.custom} condition with the rule's real
@@ -200,8 +201,8 @@ export interface ActionsInput<A, Id extends string> {
 }
 
 /**
- * The definition of one action inside {@link actions} or the base scope of
- * {@link scoped}: either a condition directly, or `{ check, forbid? }` when
+ * The definition of one action inside {@link capabilities} or the base scope
+ * of {@link scoped}: either a condition directly, or `{ check, forbid? }` when
  * the action also has an override denial rule.
  *
  * **Details**
@@ -452,7 +453,7 @@ export interface ResourceRules<
     readonly _Id: Types.Invariant<Id>
     readonly _S: Types.Covariant<S>
     readonly _Actions: Types.Covariant<Actions>
-    readonly _Globals: Types.Covariant<never>
+    readonly _Capabilities: Types.Covariant<never>
     readonly _R: Types.Covariant<R>
     readonly _Views: Types.Invariant<Views>
   }
@@ -462,14 +463,14 @@ export interface ResourceRules<
 }
 
 /**
- * Resource-less capability rules created by {@link actions}, for conceptual
- * grants that are not tied to an entity schema.
+ * Capability rules created by {@link capabilities}, for grants that are not
+ * tied to an entity schema.
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.3.0
  */
-export interface ActionRules<
+export interface CapabilityRules<
   A,
   Id extends string,
   Actions extends string,
@@ -480,7 +481,7 @@ export interface ActionRules<
     readonly _Id: Types.Invariant<Id>
     readonly _S: Types.Covariant<undefined>
     readonly _Actions: Types.Covariant<Actions>
-    readonly _Globals: Types.Covariant<Actions>
+    readonly _Capabilities: Types.Covariant<Actions>
     readonly _R: Types.Covariant<R>
   }
   readonly name: string
@@ -497,7 +498,7 @@ export interface ActionRules<
  */
 export type RulesFor<A, Id extends string> =
   | ResourceRules<A, Id, any, any, any, any>
-  | ActionRules<A, Id, any, any>
+  | CapabilityRules<A, Id, any, any>
 
 /**
  * Any rule set.
@@ -520,13 +521,13 @@ export type ActionsOf<U> = U extends { readonly [RulesTypeId]: { readonly _Actio
   : never
 
 /**
- * The names of the resource-less actions declared by a union of rule sets.
+ * The names of the capability actions declared by a union of rule sets.
  *
  * @stability experimental
  * @category utility types
- * @since 0.1.0
+ * @since 0.3.0
  */
-export type GlobalActionsOf<U> = U extends ActionRules<any, any, infer Actions, any> ? Actions : never
+export type CapabilityActionsOf<U> = U extends CapabilityRules<any, any, infer Actions, any> ? Actions : never
 
 /**
  * The names of the resource-bound actions declared by a union of rule sets.
@@ -535,7 +536,7 @@ export type GlobalActionsOf<U> = U extends ActionRules<any, any, infer Actions, 
  * @category utility types
  * @since 0.1.0
  */
-export type ResourceActionsOf<U> = Exclude<ActionsOf<U>, GlobalActionsOf<U>>
+export type ResourceActionsOf<U> = Exclude<ActionsOf<U>, CapabilityActionsOf<U>>
 
 /**
  * The resource type of an action.
@@ -1423,7 +1424,7 @@ const RulesVariance = {
   _Id: (_: any) => _,
   _S: (_: never) => _,
   _Actions: (_: never) => _,
-  _Globals: (_: never) => _,
+  _Capabilities: (_: never) => _,
   _R: (_: never) => _,
   _Views: (_: never) => _
 }
@@ -1461,7 +1462,7 @@ const makeResourceInput = (): ResourceInput<any, any, any> => ({
   custom: Condition.custom
 })
 
-const makeActionsInput = (): ActionsInput<any, any> => ({
+const makeCapabilitiesInput = (): CapabilitiesInput<any, any> => ({
   principal: Condition.refs<unknown, unknown>().principal as any,
   // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- custom conditions accept any caller error and wrap it in CustomConditionError
   custom: (name, evaluate) => Condition.custom(name, ({ principal }) => evaluate({ principal }))
@@ -1599,7 +1600,7 @@ export interface Scoped<A, Id extends string, Base extends Schema.Top, BaseR = n
  * and cannot declare `views`.
  *
  * The returned rule sets are ordinary {@link ResourceRules} and mix freely
- * with unscoped {@link resource} and {@link actions} rule sets in
+ * with unscoped {@link resource} and {@link capabilities} rule sets in
  * {@link policy}.
  *
  * **Example** (Enforcing tenant isolation across resources)
@@ -1691,8 +1692,8 @@ export const scoped = <
 }
 
 /**
- * Declares namespaced resource-less capability rules for conceptual or
- * group-level grants that are not tied to an entity schema.
+ * Declares namespaced capability rules for grants that are not tied to an
+ * entity schema.
  *
  * **Details**
  *
@@ -1700,7 +1701,7 @@ export const scoped = <
  * action (for example, `"ops:diagnostics"`). `define` is called once with
  * typed references to the principal's fields.
  *
- * **Example** (Declaring resource-less capability rules)
+ * **Example** (Declaring capability rules)
  *
  * ```ts
  * import { Context } from "effect"
@@ -1711,7 +1712,7 @@ export const scoped = <
  *   Principal.Principal<{ readonly isAdmin: boolean; readonly isImpersonating: boolean }>
  * >()("app/CurrentPrincipal") {}
  *
- * const OpsRules = Permission.actions(CurrentPrincipal, "ops", ({ principal }) => ({
+ * const OpsRules = Permission.capabilities(CurrentPrincipal, "ops", ({ principal }) => ({
  *   diagnostics: principal.attributes.isAdmin,
  *   bustCache: {
  *     check: principal.attributes.isAdmin,
@@ -1722,9 +1723,9 @@ export const scoped = <
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.3.0
  */
-export const actions = <
+export const capabilities = <
   I,
   A,
   Id extends string,
@@ -1733,9 +1734,9 @@ export const actions = <
 >(
   _principal: Context.Key<I, Principal.Principal<A, Id>>,
   name: Name,
-  define: (input: ActionsInput<A, Id>) => Actions
-): ActionRules<A, Id, `${Name}:${keyof Actions & string}`, RulesServices<Actions>> => {
-  const compiled = compileActions("actions", name, undefined, define(makeActionsInput() as any), false)
+  define: (input: CapabilitiesInput<A, Id>) => Actions
+): CapabilityRules<A, Id, `${Name}:${keyof Actions & string}`, RulesServices<Actions>> => {
+  const compiled = compileActions("capabilities", name, undefined, define(makeCapabilitiesInput() as any), false)
   return {
     [RulesTypeId]: RulesVariance as any,
     name,
@@ -1770,7 +1771,7 @@ export type Authorized<Action extends string, A> = Action extends string
   ? A & { readonly [AuthorizedTypeId]: { readonly [K in Action]: true } }
   : never
 
-type HasResource<U, Ac extends string> = Ac extends GlobalActionsOf<U> ? HasNoResource<Ac> : Ac
+type HasResource<U, Ac extends string> = Ac extends CapabilityActionsOf<U> ? HasNoResource<Ac> : Ac
 
 type AuthorizedOutput<U, Ac extends string, Resource> = Ac extends string ? Authorized<Ac, OutputOf<U, Ac, Resource>>
   : never
@@ -1801,6 +1802,11 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
    */
   readonly Required: Context.Reference<ActionsOf<U> | Public | undefined>
   /**
+   * Marks an endpoint or RPC as needing no permission (alias of
+   * {@link Public}).
+   */
+  readonly Public: Public
+  /**
    * Every action, by name.
    */
   readonly actions: ReadonlyMap<string, Action>
@@ -1821,9 +1827,9 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
   ): Effect.Effect<Principal.Authenticated<A, Id>, PermissionError.Unauthenticated, I>
   /**
    * Returns the full `Authorizer.Decision` (`Allow` or `Deny` with reason) for
-   * a resource-less action, without failing on a deny.
+   * a capability action, without failing on a deny.
    */
-  decide<Ac extends GlobalActionsOf<U>>(
+  decide<Ac extends CapabilityActionsOf<U>>(
     action: Ac
   ): Effect.Effect<Authorizer.Decision, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
   /**
@@ -1835,11 +1841,11 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
     resource: ResourceOf<U, Ac>
   ): Effect.Effect<Authorizer.Decision, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
   /**
-   * Evaluates a resource-less action and returns a structured
+   * Evaluates a capability action and returns a structured
    * `Authorizer.Explanation` showing why it was allowed or denied, without
    * failing on a deny.
    */
-  explain<Ac extends GlobalActionsOf<U>>(
+  explain<Ac extends CapabilityActionsOf<U>>(
     action: Ac
   ): Effect.Effect<Authorizer.Explanation, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
   /**
@@ -1852,9 +1858,9 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
     resource: ResourceOf<U, Ac>
   ): Effect.Effect<Authorizer.Explanation, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
   /**
-   * Returns `true` when the principal may perform a resource-less action.
+   * Returns `true` when the principal may perform a capability action.
    */
-  can<Ac extends GlobalActionsOf<U>>(
+  can<Ac extends CapabilityActionsOf<U>>(
     action: Ac
   ): Effect.Effect<boolean, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
   /**
@@ -1865,19 +1871,19 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
     resource: ResourceOf<U, Ac>
   ): Effect.Effect<boolean, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
   /**
-   * Returns `true` when the principal could perform the action at all. Exact
-   * for resource-less actions; conservative preflight check for resource-bound
-   * actions (relations and custom conditions are not evaluated without a
-   * resource).
+   * Runs a preflight check via `Authorizer.plan` and returns `true` when the
+   * principal could perform the action at all. Exact for capability actions;
+   * conservative preflight check for resource-bound actions (relations and
+   * custom conditions are not evaluated without a resource).
    */
-  canAny<Ac extends ActionsOf<U>>(
+  preflight<Ac extends ActionsOf<U>>(
     action: Ac
   ): Effect.Effect<boolean, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
   /**
-   * Fails unless the principal may perform a resource-less action:
+   * Fails unless the principal may perform a capability action:
    * `Unauthenticated` for guests, `PermissionDenied` otherwise.
    */
-  require<Ac extends GlobalActionsOf<U>>(
+  require<Ac extends CapabilityActionsOf<U>>(
     action: Ac
   ): Effect.Effect<void, PermissionError.PermissionError, I | Authorizer.Authorizer>
   /**
@@ -1907,10 +1913,10 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
     I | Authorizer.Authorizer
   >
   /**
-   * Guards an `Effect` with a resource-less permission check, running the
-   * effect only when allowed.
+   * Guards an `Effect` with a capability permission check, running the effect
+   * only when allowed.
    */
-  guard<Ac extends GlobalActionsOf<U>>(
+  guard<Ac extends CapabilityActionsOf<U>>(
     action: Ac
   ): <X, E, R>(
     effect: Effect.Effect<X, E, R>
@@ -2160,6 +2166,7 @@ export const policy = <
     [PolicyTypeId]: PolicyTypeId,
     principal,
     Required: Context.Reference<any>(`${principal.key}/Required`, { defaultValue: () => undefined }),
+    Public,
     actions: actionsMap,
     aliases,
     get layer() {
@@ -2169,7 +2176,7 @@ export const policy = <
     decide: ((action: string, resource?: unknown) => decideImpl(action, resource)) as any,
     explain: ((action: string, resource?: unknown) => explainImpl(action, resource)) as any,
     can: canImpl as any,
-    canAny: (action) => planDecision(action).pipe(Effect.map(Authorizer.isAllow)),
+    preflight: (action) => planDecision(action).pipe(Effect.map(Authorizer.isAllow)),
     require: ((action: string, ...args: Array<unknown>) => {
       if (args.length === 0) {
         const entry = actionsMap.get(action)

@@ -138,22 +138,27 @@ describe("Permission", () => {
       }))
   })
 
-  describe("can, decide, and canAny", () => {
+  describe("can, decide, and preflight", () => {
     it.effect("returns boolean from can and full Decision from decide", () =>
       Effect.gen(function*() {
         const allowed = yield* Policy.can("units:read", units[0]).pipe(as(nurse))
         const denied = yield* Policy.can("units:read", units[2]).pipe(as(nurse))
+        const allowDecision = yield* Policy.decide("units:read", units[0]).pipe(as(nurse))
         const decision = yield* Policy.decide("units:read", units[2]).pipe(as(nurse))
         assert.isTrue(allowed)
         assert.isFalse(denied)
+        assert.isTrue(Authorizer.isAllow(allowDecision))
+        assert.isFalse(Authorizer.isDeny(allowDecision))
+        assert.isTrue(Authorizer.isDeny(decision))
+        assert.isFalse(Authorizer.isAllow(decision))
         assert.deepStrictEqual(decision, Authorizer.deny("units:read", "NoPermission"))
       }))
 
-    it.effect("checks whether a principal could perform an action at all via canAny", () =>
+    it.effect("checks whether a principal could perform an action at all via preflight", () =>
       Effect.gen(function*() {
-        const nurseCanUpdate = yield* Policy.canAny("units:update").pipe(as(nurse))
-        const managerCanUpdate = yield* Policy.canAny("units:update").pipe(as(manager))
-        const guestCanRead = yield* Policy.canAny("units:read").pipe(as(Principal.guest))
+        const nurseCanUpdate = yield* Policy.preflight("units:update").pipe(as(nurse))
+        const managerCanUpdate = yield* Policy.preflight("units:update").pipe(as(manager))
+        const guestCanRead = yield* Policy.preflight("units:read").pipe(as(Principal.guest))
         assert.isFalse(nurseCanUpdate)
         assert.isTrue(managerCanUpdate)
         assert.isFalse(guestCanRead)
@@ -368,7 +373,7 @@ describe("Permission", () => {
         /name must not be empty/
       )
       assert.throws(
-        () => Permission.actions(CurrentPrincipal, "ops", () => ({ "": Condition.always })),
+        () => Permission.capabilities(CurrentPrincipal, "ops", () => ({ "": Condition.always })),
         /action key under "ops" must not be empty/
       )
     })
@@ -420,7 +425,7 @@ describe("Permission", () => {
   describe("resource-less rules", () => {
     const OpsGrant = Condition.relation<string, string>("ops:grant")
 
-    const OpsRules = Permission.actions(CurrentPrincipal, "ops", ({ principal }) => {
+    const OpsRules = Permission.capabilities(CurrentPrincipal, "ops", ({ principal }) => {
       const diagnostics = principal.attributes.isSuperAdmin
       return {
         diagnostics,
@@ -467,11 +472,11 @@ describe("Permission", () => {
         assert.strictEqual(nurseDenial, "PermissionDenied:NoPermission")
       }))
 
-    it.effect("evaluates relations during plan/canAny for resource-less actions", () =>
+    it.effect("evaluates relations during plan/preflight for capability actions", () =>
       Effect.gen(function*() {
         // Manager has the OpsGrant relation, nurse does not
-        const managerCanDeploy = yield* OpsPolicy.canAny("ops:deploy").pipe(asOps(manager))
-        const nurseCanDeploy = yield* OpsPolicy.canAny("ops:deploy").pipe(asOps(nurse))
+        const managerCanDeploy = yield* OpsPolicy.preflight("ops:deploy").pipe(asOps(manager))
+        const nurseCanDeploy = yield* OpsPolicy.preflight("ops:deploy").pipe(asOps(nurse))
         assert.isTrue(managerCanDeploy)
         assert.isFalse(nurseCanDeploy)
       }))
@@ -606,7 +611,7 @@ describe("Permission", () => {
         )
         assert.strictEqual(viewerUpdate, "PermissionDenied:NoPermission")
 
-        // Viewer-only user is rejected at plan/canAny before loading any connection
+        // Viewer-only user is rejected at plan/preflight before loading any connection
         const viewerOnly = Principal.make({
           subject: "staff-2",
           attributes: {
@@ -614,7 +619,7 @@ describe("Permission", () => {
             rolesByConnection: Principal.lazy(Effect.succeed({ admin: [], viewer: ["conn-b"] }))
           }
         })
-        const canUpdateAny = yield* StaffPolicy.canAny("connections:update").pipe(runAs(viewerOnly))
+        const canUpdateAny = yield* StaffPolicy.preflight("connections:update").pipe(runAs(viewerOnly))
         assert.isFalse(canUpdateAny)
 
         // Super-admin short-circuits before loading rolesByConnection
@@ -779,7 +784,7 @@ describe("Permission", () => {
         assert.strictEqual(unknownForbid.forbid?.outcome, "unknown")
 
         // Resource-less capability
-        const OpsRules = Permission.actions(CurrentPrincipal, "ops", ({ principal }) => ({
+        const OpsRules = Permission.capabilities(CurrentPrincipal, "ops", ({ principal }) => ({
           diagnostics: principal.attributes.isSuperAdmin
         }))
         const OpsPolicy = Permission.policy(CurrentPrincipal, { rules: [OpsRules] })
@@ -869,12 +874,12 @@ describe("Permission", () => {
           CustomPolicy.layer.pipe(Authorizer.logDenials({ level: "Warn" })),
           Logger.layer([captureLogger])
         )
-        const canAny = yield* CustomPolicy.canAny("units:read").pipe(
+        const preflight = yield* CustomPolicy.preflight("units:read").pipe(
           Effect.provideService(CurrentPrincipal, Principal.guest),
           Effect.provide(WarnLayer),
           Effect.provideService(References.MinimumLogLevel, "Info")
         )
-        assert.isFalse(canAny)
+        assert.isFalse(preflight)
         assert.strictEqual(logs.length, 2)
         assert.strictEqual(logs[1].level, "Warn")
         assert.include(logs[1].text, "DENY units:read (Unauthenticated)")
@@ -914,7 +919,7 @@ describe("Permission", () => {
         assert.strictEqual(recorded[0].check?.outcome, "false")
 
         // Plan invokes tap once
-        const canUpdate = yield* Policy.canAny("units:update").pipe(run(nurse))
+        const canUpdate = yield* Policy.preflight("units:update").pipe(run(nurse))
         assert.isFalse(canUpdate)
         assert.strictEqual(recorded.length, 2)
         assert.strictEqual(recorded[1].source, "plan")
