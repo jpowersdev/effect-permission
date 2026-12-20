@@ -24,7 +24,8 @@
     "example": "node examples/getting-started.ts && pnpm --filter @examples/rpc-app start && pnpm --filter @examples/http-api start",
     "check:pack": "node scripts/check-pack.mjs",
     "validate": "pnpm typecheck && pnpm lint && pnpm circular && pnpm test && pnpm test-types && pnpm build && pnpm jsdocs --check && pnpm example && pnpm check:pack",
-    "changeset": "changeset"
+    "changeset": "changeset",
+    "release": "pnpm build && changeset publish"
   },
   "effect-library-kit": {
     "manage": [
