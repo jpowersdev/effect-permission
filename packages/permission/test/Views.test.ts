@@ -10,7 +10,7 @@ import {
 } from "@jpowersdev/effect-permission"
 import { Context, Effect, Exit, FileSystem, Layer, Logger, Path, References, Schema, Struct } from "effect"
 import { Etag, HttpPlatform } from "effect/http"
-import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware, HttpApiTest } from "effect/http-api"
+import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiGroup, HttpApiTest } from "effect/http-api"
 
 const ContactFull = Schema.Struct({
   phone: Schema.String,
@@ -258,6 +258,22 @@ describe("Resource views", () => {
       }
       const canStrict = yield* PatientPolicy.can("patients:readStrict", patient1).pipe(runAs(desk))
       assert.isFalse(canStrict)
+    }))
+
+  it.effect("supports data-last filter for piping viewed resource lists", () =>
+    Effect.gen(function*() {
+      const nurse = makeStaff("u-nurse", { roles: ["nurse"] })
+      const projected = yield* Effect.succeed([patient1, patient2, patientOtherHospital]).pipe(
+        Effect.flatMap(PatientPolicy.filter("patients:read")),
+        runAs(nurse)
+      )
+      assert.deepStrictEqual(
+        projected.map((item) => ({ _tag: item._tag, id: item.id })),
+        [
+          { _tag: "Clinical", id: "pat-1" },
+          { _tag: "Summary", id: "pat-2" }
+        ]
+      )
     }))
 
   it.effect("falls through on unknown view conditions, skips later views on match, and propagates operational failures", () =>
@@ -717,17 +733,9 @@ describe("Resource views", () => {
         )
         assert.strictEqual(preflightErr._tag, "PermissionUnavailable")
 
-        class AuthMiddleware extends HttpApiMiddleware.Service<
-          AuthMiddleware,
-          {
-            requires: StaffPrincipal
-            provides: Authorizer.Authorizer
-          }
-        >()(
+        class AuthMiddleware extends PermissionMiddleware.HttpApi<AuthMiddleware>()(
           "@jpowersdev/effect-permission/test/Views.test/AuthMiddleware",
-          {
-            error: PermissionError.errors
-          }
+          PlainPolicy
         ) {}
         const Api = HttpApi.make("views-test").add(
           HttpApiGroup.make("patients")
@@ -744,7 +752,7 @@ describe("Resource views", () => {
           "patients",
           (handlers) => handlers.handle("archive", () => Effect.succeed("ok"))
         )
-        const MiddlewareLayer = PermissionMiddleware.layerHttpApi(AuthMiddleware, PlainPolicy, { api: Api }).pipe(
+        const MiddlewareLayer = PermissionMiddleware.layer(AuthMiddleware, Api).pipe(
           Layer.provide(BadPlanAuthorizer)
         )
         const TestHttpServices = Layer.mergeAll(Path.layer, Etag.layerWeak, HttpPlatform.layer).pipe(

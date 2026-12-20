@@ -9,11 +9,7 @@ export const ReleasesHandlersLive = ReleasesRpcs.toLayer(
     const store = yield* WorkspaceStore
 
     return {
-      ListReleases: () =>
-        Effect.gen(function*() {
-          const all = yield* store.listReleases
-          return yield* Policy.filter("releases:read", all)
-        }),
+      ListReleases: () => store.listReleases.pipe(Effect.flatMap(Policy.filter("releases:read"))),
 
       CreateRelease: ({ projectId, version }) =>
         Effect.gen(function*() {

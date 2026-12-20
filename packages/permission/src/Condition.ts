@@ -32,7 +32,6 @@
  */
 import * as Arr from "effect/Array"
 import type * as Brand from "effect/Brand"
-import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import { dual, pipe } from "effect/Function"
 import * as Inspectable from "effect/Inspectable"
@@ -41,12 +40,17 @@ import * as Predicate from "effect/Predicate"
 import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import type * as Types from "effect/Types"
+import * as InternalRef from "./internal/ref.ts"
+import * as InternalRelations from "./internal/relations.ts"
 import type * as PermissionError from "./PermissionError.ts"
 import * as Principal from "./Principal.ts"
 
 const TypeId = "~@jpowersdev/effect-permission/Condition" as const
-const RefTypeId = "~@jpowersdev/effect-permission/Condition/Ref" as const
-const RelationTypeId = "~@jpowersdev/effect-permission/Condition/Relation" as const
+const RefTypeId = InternalRef.RefTypeId
+const RelationTypeId = InternalRelations.RelationTypeId
+const makeRef = InternalRef.makeRef
+const Relations = InternalRelations.Relations
+type Relations = InternalRelations.Relations
 
 // -----------------------------------------------------------------------------
 // References
@@ -60,7 +64,7 @@ const RelationTypeId = "~@jpowersdev/effect-permission/Condition/Relation" as co
  * @category models
  * @since 0.1.0
  */
-export type Source = "principal" | "resource"
+export type Source = InternalRef.Source
 
 /**
  * A reference to a field of the principal or the resource, used as an operand
@@ -165,21 +169,6 @@ export const isRef = (u: unknown): u is Ref<unknown> => Predicate.hasProperty(u,
 export const refPath = (ref: Ref<unknown>): { readonly source: Source; readonly path: ReadonlyArray<string> } =>
   ref[RefTypeId]
 
-const makeRef = (source: Source, path: ReadonlyArray<string>): any => {
-  const meta = { source, path }
-  return new Proxy(
-    { [RefTypeId]: meta },
-    {
-      get(_target, key) {
-        if (key === RefTypeId) return meta
-        if (typeof key === "symbol" || key === "then") return undefined
-        if (key === "toJSON") return () => ({ _id: "Ref", source, path })
-        return makeRef(source, [...path, key])
-      }
-    }
-  )
-}
-
 /**
  * Creates root references for writing conditions outside `Permission.resource`
  * or `Permission.capabilities`.
@@ -210,18 +199,7 @@ export const refs = <Principal, Resource>(): {
  * @category models
  * @since 0.1.0
  */
-export interface Relation<in out Subject, in out Object> {
-  readonly [RelationTypeId]: {
-    readonly _Subject: Types.Invariant<Subject>
-    readonly _Object: Types.Invariant<Object>
-  }
-  readonly name: string
-  /**
-   * Creates one fact of this relation, for in-memory relation stores and
-   * tests.
-   */
-  of(subject: Subject, object: Object): RelationTuple
-}
+export type Relation<Subject, Object> = InternalRelations.Relation<Subject, Object>
 
 /**
  * One fact of a {@link Relation}: this subject is related to this object.
@@ -230,11 +208,7 @@ export interface Relation<in out Subject, in out Object> {
  * @category models
  * @since 0.1.0
  */
-export interface RelationTuple {
-  readonly relation: Relation<any, any>
-  readonly subject: unknown
-  readonly object: unknown
-}
+export type RelationTuple = InternalRelations.RelationTuple
 
 /**
  * Declares a relation between subjects and objects.
@@ -259,38 +233,6 @@ export const relation = <Subject, Object>(name: string): Relation<Subject, Objec
   }
   return self
 }
-
-/**
- * Answers relation lookups for {@link related} conditions.
- *
- * @stability experimental
- * @category models
- * @since 0.1.0
- */
-export interface RelationStore {
-  readonly has: (
-    relation: Relation<any, any>,
-    subject: unknown,
-    object: unknown
-  ) => Effect.Effect<boolean, PermissionError.PermissionUnavailable>
-}
-
-/**
- * The relation store service required whenever rules use {@link related}.
- *
- * **Details**
- *
- * Provide a store with `Authorizer.layerRelationsMemory` or a custom
- * `Layer.succeed(Authorizer.Relations, ...)` / `Layer.effect(...)`. Rules that
- * do not use {@link related} do not require this service.
- *
- * @stability experimental
- * @category services
- * @since 0.1.0
- */
-export class Relations extends Context.Service<Relations, RelationStore>()(
-  "@jpowersdev/effect-permission/Condition/Relations"
-) {}
 
 // -----------------------------------------------------------------------------
 // Models
@@ -1458,8 +1400,8 @@ export const evaluateTruth = <R, E = never, R2 = never>(
  *
  * Inexpensive comparisons run first, then relation lookups, then custom
  * conditions, stopping as soon as the result is known. Relation lookups use
- * `options.related` when provided, or the {@link Relations} service from the
- * Effect context otherwise.
+ * `options.related` when provided, or the `Authorizer.Relations` service from
+ * the Effect context otherwise.
  *
  * A `Principal.Lazy` attribute is loaded when evaluation reaches it, so one
  * that comes after the result is known is never loaded. A failed load is a

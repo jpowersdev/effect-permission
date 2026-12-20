@@ -25,9 +25,9 @@ const GroupHandlersLive = Layer.mergeAll(
   OpsHandlersLive
 ).pipe(Layer.provide(IntegrationStoreLive))
 
-const AuthorizationLive = PermissionMiddleware.layerHttpApi(AuthorizeHttpMiddleware, Policy, {
-  api: IntegrationsApi
-}).pipe(Layer.provide(Policy.layer))
+const AuthorizationLive = PermissionMiddleware.layer(AuthorizeHttpMiddleware, IntegrationsApi).pipe(
+  Layer.provide(Policy.layer)
+)
 
 /**
  * Complete `HttpApiBuilder` layer for `IntegrationsApi`. Validates at startup

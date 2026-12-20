@@ -1,6 +1,6 @@
-import { Condition, Permission, type Principal } from "@jpowersdev/effect-permission"
-import { Context } from "effect"
-import { type OrgId, Project, ReleaseRequest, type UserId, type WorkspaceId } from "./Domain.ts"
+import { Condition, Permission, Principal } from "@jpowersdev/effect-permission"
+import { Context, Schema } from "effect"
+import { OrgId, Project, ReleaseRequest, type UserId, type WorkspaceId } from "./Domain.ts"
 
 /**
  * Caller attributes resolved by session middleware.
@@ -27,79 +27,80 @@ export class CurrentPrincipal extends Context.Service<
  */
 export const WorkspaceMembership = Condition.relation<UserId, WorkspaceId>("workspace:member")
 
-export const ProjectRules = Permission.resource(
+const { attributes: caller, subject } = Principal.refs(CurrentPrincipal)
+
+// Support staff impersonating a customer may inspect resources, never mutate or approve them
+const isImpersonating = Condition.isNotNull(caller.impersonation)
+
+const OrgOwned = Schema.Struct({ orgId: OrgId })
+
+/**
+ * Enforces organization isolation on every action declared through `OrgPermission.resource`.
+ */
+const OrgPermission = Permission.scoped(
   CurrentPrincipal,
+  OrgOwned,
+  ({ resource }) => Condition.eq(resource.orgId, caller.activeOrgId)
+)
+
+const isWorkspaceManager = (workspaceId: Condition.Ref<WorkspaceId>) =>
+  Condition.or(
+    caller.isOrgAdmin,
+    Condition.oneOf(workspaceId, caller.managedWorkspaceIds)
+  )
+
+const inWorkspace = (workspaceId: Condition.Ref<WorkspaceId>) =>
+  Condition.or(
+    caller.isOrgAdmin,
+    Condition.related(WorkspaceMembership, subject.id, workspaceId)
+  )
+
+export const ProjectRules = OrgPermission.resource(
   "projects",
   Project,
-  ({ principal, resource: project }) => {
-    const sameOrg = Condition.eq(project.orgId, principal.attributes.activeOrgId)
-    const isWorkspaceManager = Condition.or(
-      principal.attributes.isOrgAdmin,
-      Condition.oneOf(project.workspaceId, principal.attributes.managedWorkspaceIds)
-    )
-    const read = Condition.and(
-      sameOrg,
-      Condition.or(
-        principal.attributes.isOrgAdmin,
-        Condition.related(WorkspaceMembership, principal.subject.id, project.workspaceId)
-      )
-    )
+  ({ resource: project }) => {
+    const read = inWorkspace(project.workspaceId)
     return {
       read,
       create: {
-        check: Condition.and(sameOrg, isWorkspaceManager),
-        // Support staff impersonating a customer may inspect projects, never mutate them
-        forbid: Condition.isNotNull(principal.attributes.impersonation)
+        check: isWorkspaceManager(project.workspaceId),
+        forbid: isImpersonating
       },
       update: {
         check: read.pipe(
           Condition.and(Condition.eq(project.archived, false)),
-          Condition.and(isWorkspaceManager)
+          Condition.and(isWorkspaceManager(project.workspaceId))
         ),
-        // Support staff impersonating a customer may inspect projects, never mutate them
-        forbid: Condition.isNotNull(principal.attributes.impersonation)
+        forbid: isImpersonating
       }
     }
   }
 )
 
-export const ReleaseRules = Permission.resource(
-  CurrentPrincipal,
+export const ReleaseRules = OrgPermission.resource(
   "releases",
   ReleaseRequest,
-  ({ principal, resource: release }) => {
-    const sameOrg = Condition.eq(release.orgId, principal.attributes.activeOrgId)
-    const inWorkspace = Condition.or(
-      principal.attributes.isOrgAdmin,
-      Condition.related(WorkspaceMembership, principal.subject.id, release.workspaceId)
-    )
-    const read = Condition.and(
-      sameOrg,
-      Condition.or(
-        inWorkspace,
-        Condition.eq(release.authorId, principal.subject.id)
-      )
+  ({ resource: release }) => {
+    const memberOfWorkspace = inWorkspace(release.workspaceId)
+    const read = Condition.or(
+      memberOfWorkspace,
+      Condition.eq(release.authorId, subject.id)
     )
     return {
       read,
       create: {
-        check: Condition.and(sameOrg, inWorkspace),
-        // Support staff impersonating a customer may inspect releases, never create them
-        forbid: Condition.isNotNull(principal.attributes.impersonation)
+        check: memberOfWorkspace,
+        forbid: isImpersonating
       },
       approve: {
         check: Condition.all([
           read,
           Condition.eq(release.status, "pending_review"),
-          Condition.notEq(release.authorId, principal.subject.id),
-          principal.attributes.canApproveReleases,
-          Condition.or(
-            principal.attributes.isOrgAdmin,
-            Condition.oneOf(release.workspaceId, principal.attributes.managedWorkspaceIds)
-          )
+          Condition.notEq(release.authorId, subject.id),
+          caller.canApproveReleases,
+          isWorkspaceManager(release.workspaceId)
         ]),
-        // Approval requires a direct user action, never an impersonated session
-        forbid: Condition.isNotNull(principal.attributes.impersonation)
+        forbid: isImpersonating
       }
     }
   }

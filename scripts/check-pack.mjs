@@ -70,6 +70,15 @@ import * as PermissionMapSubpath from "${permissionPkg.name}/PermissionMap"
 if ("PermissionSql" in PermissionPkg) {
   throw new Error("core package unexpectedly exported PermissionSql")
 }
+const internalRefSpecifier: string = "${permissionPkg.name}/internal/ref"
+try {
+  await import(internalRefSpecifier)
+  throw new Error("internal/ref should not be importable")
+} catch (err) {
+  if (typeof err !== "object" || err === null || !("code" in err) || err.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED") {
+    throw err
+  }
+}
 
 class CurrentPrincipal extends Context.Service<
   CurrentPrincipal,

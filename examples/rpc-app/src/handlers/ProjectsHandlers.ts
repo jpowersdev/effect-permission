@@ -11,11 +11,7 @@ export const ProjectsHandlersLive = ProjectsRpcs.toLayer(
     return {
       Ping: () => Effect.succeed("pong" as const),
 
-      ListProjects: () =>
-        Effect.gen(function*() {
-          const all = yield* store.listProjects
-          return yield* Policy.filter("projects:read", all)
-        }),
+      ListProjects: () => store.listProjects.pipe(Effect.flatMap(Policy.filter("projects:read"))),
 
       GetProject: ({ projectId }) => store.getProject(projectId).pipe(Effect.flatMap(Policy.require("projects:read"))),
 

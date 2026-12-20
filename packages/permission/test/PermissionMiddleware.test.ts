@@ -8,7 +8,7 @@ import {
   PermissionMiddleware,
   Principal
 } from "@jpowersdev/effect-permission"
-import { Effect, Exit, FileSystem, Layer, Path, Schema } from "effect"
+import { Context, Effect, Exit, FileSystem, Layer, Path, Schema } from "effect"
 import { Etag, HttpPlatform, HttpRouter } from "effect/http"
 import {
   HttpApi,
@@ -42,15 +42,7 @@ class Authentication extends HttpApiMiddleware.Service<
   { provides: CurrentPrincipal }
 >()("test/permission/Authentication") {}
 
-class Authorize extends HttpApiMiddleware.Service<
-  Authorize,
-  {
-    requires: CurrentPrincipal
-    provides: Authorizer.Authorizer
-  }
->()("test/permission/Authorize", {
-  error: PermissionError.errors
-}) {}
+class Authorize extends PermissionMiddleware.HttpApi<Authorize>()("test/permission/Authorize", Policy) {}
 
 const UnitsGroup = HttpApiGroup.make("units")
   .add(
@@ -84,7 +76,7 @@ const TestServices = Layer.mergeAll(Path.layer, Etag.layerWeak, HttpPlatform.lay
   Layer.provideMerge(FileSystem.layerNoop({}))
 )
 
-const HttpAuthLayer = PermissionMiddleware.layerHttpApi(Authorize, Policy, { api: Api }).pipe(
+const HttpAuthLayer = PermissionMiddleware.layer(Authorize, Api).pipe(
   Layer.provide(Policy.layer),
   Layer.provide(Authorizer.layerRelationsMemory(memberships))
 )
@@ -110,15 +102,7 @@ class RpcAuthentication extends RpcMiddleware.Service<
   { provides: CurrentPrincipal }
 >()("test/permission/RpcAuthentication") {}
 
-class RpcAuthorize extends RpcMiddleware.Service<
-  RpcAuthorize,
-  {
-    requires: CurrentPrincipal
-    provides: Authorizer.Authorizer
-  }
->()("test/permission/RpcAuthorize", {
-  error: PermissionError.PermissionError
-}) {}
+class RpcAuthorize extends PermissionMiddleware.Rpc<RpcAuthorize>()("test/permission/RpcAuthorize", Policy) {}
 
 // On effect 4.1.2, RPC handlers can only fail with errors their RPC declares,
 // so these RPCs repeat the permission errors
@@ -145,7 +129,7 @@ const SwapsLive = SwapRpcs.toLayer({
   ApproveSwap: ({ id }) => Policy.require("swaps:approve", find(id))
 })
 
-const RpcAuthLayer = PermissionMiddleware.layerRpc(RpcAuthorize, Policy, { group: SwapRpcs }).pipe(
+const RpcAuthLayer = PermissionMiddleware.layer(RpcAuthorize, SwapRpcs).pipe(
   Layer.provide(Policy.layer),
   Layer.provide(Authorizer.layerRelationsMemory(memberships))
 )
@@ -163,7 +147,7 @@ const rpcClient = (principal: Principal.Principal<Member>) =>
   )
 
 describe("PermissionMiddleware", () => {
-  describe("layerHttpApi", () => {
+  describe("HttpApi", () => {
     it("names the permission errors plainly in OpenAPI documents", () => {
       const names = Object.keys(OpenApi.fromApi(Api).components.schemas)
       for (const name of ["UnauthenticatedEncoded", "PermissionDeniedEncoded", "PermissionUnavailableEncoded"]) {
@@ -210,7 +194,7 @@ describe("PermissionMiddleware", () => {
         const { dispose, handler } = HttpRouter.toWebHandler(
           HttpApiBuilder.layer(Api).pipe(
             Layer.provide(UnitsLive),
-            Layer.provide(PermissionMiddleware.layerHttpApi(Authorize, Policy, { api: Api })),
+            Layer.provide(PermissionMiddleware.layer(Authorize, Api)),
             Layer.provide(
               Layer.succeed(
                 Authentication,
@@ -251,12 +235,12 @@ describe("PermissionMiddleware", () => {
             HttpApiEndpoint.get("other", "/other", { success: Schema.String })
           )
         )
-        assert.deepStrictEqual(PermissionMiddleware.validateHttpApi(Authorize, Policy, Unguarded), [
+        assert.deepStrictEqual(PermissionMiddleware.validate(Authorize, Unguarded), [
           "units.list requires \"units:read\" but is not guarded by test/permission/Authorize",
           "units.other has no required action; annotate it with an action or Policy.Public"
         ])
         const exit = yield* Effect.exit(
-          PermissionMiddleware.layerHttpApi(Authorize, Policy, { api: [Api, Unguarded] }).pipe(
+          PermissionMiddleware.layer(Authorize, [Api, Unguarded]).pipe(
             Layer.build,
             Effect.provide(Authorizer.layerDenyAll),
             Effect.scoped
@@ -275,11 +259,15 @@ describe("PermissionMiddleware", () => {
             }))
           ]
         })
+        class OpsAuthorize extends PermissionMiddleware.HttpApi<OpsAuthorize>()(
+          "test/permission/OpsAuthorize",
+          OpsPerms
+        ) {}
         const OpsApi = HttpApi.make("ops").add(
           HttpApiGroup.make("ops")
             .add(HttpApiEndpoint.post("deploy", "/deploy", { success: Schema.String }))
             .annotate(OpsPerms.Required, "ops:deploy")
-            .middleware(Authorize)
+            .middleware(OpsAuthorize)
             .middleware(Authentication)
         )
         const OpsLive = HttpApiBuilder.group(
@@ -287,7 +275,7 @@ describe("PermissionMiddleware", () => {
           "ops",
           (handlers) => handlers.handle("deploy", () => Effect.succeed("deployed"))
         )
-        const OpsAuth = PermissionMiddleware.layerHttpApi(Authorize, OpsPerms, { api: OpsApi }).pipe(
+        const OpsAuth = PermissionMiddleware.layer(OpsAuthorize, OpsApi).pipe(
           Layer.provide(OpsPerms.layer),
           Layer.provide(Authorizer.layerRelationsMemory([OpsGrant.of("p-manager", "prod")]))
         )
@@ -310,7 +298,7 @@ describe("PermissionMiddleware", () => {
       }))
   })
 
-  describe("layerRpc", () => {
+  describe("Rpc", () => {
     it.effect("allows and denies through the middleware and the handler", () =>
       Effect.gen(function*() {
         const asNurse = yield* rpcClient(nurse)
@@ -328,7 +316,7 @@ describe("PermissionMiddleware", () => {
 
     it.effect("applies limits at the middleware", () =>
       Effect.gen(function*() {
-        const viaText = yield* rpcClient(Principal.withLimit(manager, ["swaps:respond"]))
+        const viaText = yield* rpcClient(Policy.limit(manager, ["swaps:respond"]))
         const denied = yield* Effect.flip(viaText.ApproveSwap({ id: "s-2" }))
         assert.strictEqual(denied._tag, "PermissionDenied")
         if (denied._tag === "PermissionDenied") assert.strictEqual(denied.reason, "Limit")
@@ -337,11 +325,11 @@ describe("PermissionMiddleware", () => {
     it.effect("fails to start when an RPC is not covered", () =>
       Effect.gen(function*() {
         const Unannotated = RpcGroup.make(Rpc.make("Ping", { success: Schema.String })).middleware(RpcAuthorize)
-        assert.deepStrictEqual(PermissionMiddleware.validateRpc(RpcAuthorize, Policy, Unannotated), [
+        assert.deepStrictEqual(PermissionMiddleware.validate(RpcAuthorize, Unannotated), [
           "Ping has no required action; annotate it with an action or Policy.Public"
         ])
         const exit = yield* Effect.exit(
-          PermissionMiddleware.layerRpc(RpcAuthorize, Policy, { group: [SwapRpcs, Unannotated] }).pipe(
+          PermissionMiddleware.layer(RpcAuthorize, [SwapRpcs, Unannotated]).pipe(
             Layer.build,
             Effect.provide(Authorizer.layerDenyAll),
             Effect.scoped
@@ -351,9 +339,9 @@ describe("PermissionMiddleware", () => {
       }))
   })
 
-  describe("describeHttpApi and describeRpc", () => {
+  describe("inspection", () => {
     it("describes HttpApi endpoints and formats them alongside actions and aliases", () => {
-      const map = PermissionMiddleware.describeHttpApi(Policy, Api, { middleware: Authorize })
+      const map = PermissionMiddleware.describe(Authorize, Api)
       assert.deepStrictEqual(map.endpoints, [
         {
           api: "api",
@@ -398,7 +386,7 @@ describe("PermissionMiddleware", () => {
 
     it("describes RPC groups including missing annotations", () => {
       const Unannotated = RpcGroup.make(Rpc.make("Status", { success: Schema.String }))
-      const map = PermissionMiddleware.describeRpc(Policy, [SwapRpcs, Unannotated], { middleware: RpcAuthorize })
+      const map = PermissionMiddleware.describe(RpcAuthorize, [SwapRpcs, Unannotated])
       assert.deepStrictEqual(map.rpcs, [
         { rpc: "AcceptSwap", required: "swaps:accept", guarded: true },
         { rpc: "ApproveSwap", required: "swaps:approve", guarded: true },
@@ -413,5 +401,63 @@ describe("PermissionMiddleware", () => {
       assert.include(markdown, "## RPCs")
       assert.include(markdown, "| `Status` | *(missing)* | no |")
     })
+
+    it.effect("rejects unrecognized middleware classes, empty targets, and mismatched targets", () =>
+      Effect.gen(function*() {
+        assert.throws(
+          () => PermissionMiddleware.validate(Authentication as any, Api),
+          /PermissionMiddleware\.validate/
+        )
+        assert.throws(
+          () => PermissionMiddleware.describe(Authentication as any, Api),
+          /PermissionMiddleware\.describe/
+        )
+        assert.throws(
+          () => PermissionMiddleware.layer(Authentication as any, Api),
+          /PermissionMiddleware\.layer/
+        )
+        assert.throws(
+          () => PermissionMiddleware.validate(Authorize, SwapRpcs as any),
+          /PermissionMiddleware\.validate: expected an HttpApi/
+        )
+        assert.throws(
+          () => PermissionMiddleware.describe(RpcAuthorize, Api as any),
+          /PermissionMiddleware\.describe: expected an RpcGroup/
+        )
+        assert.throws(
+          () => PermissionMiddleware.layer(Authorize, SwapRpcs as any),
+          /PermissionMiddleware\.layer: expected an HttpApi/
+        )
+        assert.throws(
+          () =>
+            PermissionMiddleware.validate(RpcAuthorize, { requests: new Map(), annotations: Context.empty() } as any),
+          /PermissionMiddleware\.validate: expected an RpcGroup/
+        )
+
+        assert.deepStrictEqual(PermissionMiddleware.validate(Authorize, []), [
+          "expected at least one HttpApi to validate"
+        ])
+        assert.deepStrictEqual(PermissionMiddleware.validate(RpcAuthorize, []), [
+          "expected at least one RpcGroup to validate"
+        ])
+
+        const emptyHttpExit = yield* Effect.exit(
+          PermissionMiddleware.layer(Authorize, []).pipe(
+            Layer.build,
+            Effect.provide(Authorizer.layerDenyAll),
+            Effect.scoped
+          )
+        )
+        assert.isTrue(Exit.hasDies(emptyHttpExit))
+
+        const emptyRpcExit = yield* Effect.exit(
+          PermissionMiddleware.layer(RpcAuthorize, []).pipe(
+            Layer.build,
+            Effect.provide(Authorizer.layerDenyAll),
+            Effect.scoped
+          )
+        )
+        assert.isTrue(Exit.hasDies(emptyRpcExit))
+      }))
   })
 })

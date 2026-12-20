@@ -1,5 +1,15 @@
-import { Authorizer, Condition, Permission, type PermissionError, Principal } from "@jpowersdev/effect-permission"
+import {
+  Authorizer,
+  Condition,
+  Permission,
+  type PermissionError,
+  type PermissionMap,
+  PermissionMiddleware,
+  Principal
+} from "@jpowersdev/effect-permission"
 import { Context, Effect, type Layer, pipe, Schema } from "effect"
+import { HttpApi, HttpApiEndpoint, HttpApiGroup, type HttpApiMiddleware } from "effect/http-api"
+import { Rpc, RpcGroup, type RpcMiddleware } from "effect/rpc"
 import { describe, expect, it } from "tstyche"
 
 const ProfileId = Schema.String.pipe(Schema.brand("ProfileId"))
@@ -329,6 +339,31 @@ describe("Policy", () => {
     expect(Policy.filter("posts:read", [post])).type.toBe<
       Effect.Effect<Array<Post>, PermissionError.PermissionUnavailable, CurrentPrincipal | Authorizer.Authorizer>
     >()
+    expect(Effect.succeed([post] as ReadonlyArray<Post>).pipe(Effect.flatMap(Policy.filter("posts:read")))).type.toBe<
+      Effect.Effect<Array<Post>, PermissionError.PermissionUnavailable, CurrentPrincipal | Authorizer.Authorizer>
+    >()
+    expect(
+      Effect.succeed([post]).pipe(Effect.flatMap(Policy.filter("posts:read", { concurrency: 2 })))
+    ).type.toBe<
+      Effect.Effect<Array<Post>, PermissionError.PermissionUnavailable, CurrentPrincipal | Authorizer.Authorizer>
+    >()
+    expect(Effect.succeed(post).pipe(Effect.flatMap(Policy.can("posts:read")))).type.toBe<
+      Effect.Effect<boolean, PermissionError.PermissionUnavailable, CurrentPrincipal | Authorizer.Authorizer>
+    >()
+    expect(Effect.succeed(post).pipe(Effect.flatMap(Policy.decide("posts:read")))).type.toBe<
+      Effect.Effect<
+        Authorizer.Decision,
+        PermissionError.PermissionUnavailable,
+        CurrentPrincipal | Authorizer.Authorizer
+      >
+    >()
+    expect(Effect.succeed(post).pipe(Effect.flatMap(Policy.explain("posts:read")))).type.toBe<
+      Effect.Effect<
+        Authorizer.Explanation,
+        PermissionError.PermissionUnavailable,
+        CurrentPrincipal | Authorizer.Authorizer
+      >
+    >()
     expect(Policy.plan("posts:read")).type.toBe<
       Effect.Effect<
         Condition.Condition,
@@ -589,6 +624,13 @@ describe("Resource views", () => {
         CurrentPrincipal | Authorizer.Authorizer
       >
     >()
+    expect(Effect.succeed([patient]).pipe(Effect.flatMap(ViewPolicy.filter("patients:read")))).type.toBe<
+      Effect.Effect<
+        Array<PatientFull | PatientPublic>,
+        PermissionError.PermissionUnavailable,
+        CurrentPrincipal | Authorizer.Authorizer
+      >
+    >()
 
     // Ordinary action on the same resource preserves original Patient type
     expect(ViewPolicy.require("patients:archive", patient)).type.toBe<
@@ -819,5 +861,83 @@ describe("Resource views", () => {
     }))
     // @ts-expect-error Types of property 'views' are incompatible
     Permission.scoped(CurrentPrincipal, Schema.Struct({ tenantId: TenantId }), () => preboundWithViews)
+  })
+})
+
+describe("ergonomics and surface contracts", () => {
+  it("types Principal.refs with branded ids and unwrapped lazy fields", () => {
+    const caller = Principal.refs(CurrentPrincipal)
+    expect(caller.subject.id).type.toBe<Condition.Ref<ProfileId>>()
+    expect(caller.attributes.editor).type.toBe<Condition.Ref<boolean>>()
+
+    const lazyCaller = Principal.refs(LazyPrincipal)
+    expect(lazyCaller.attributes.teamIds).type.toBe<Condition.Ref<ReadonlyArray<string>>>()
+
+    Principal.make({
+      subject: ProfileId.make("p-1"),
+      attributes: { editor: true },
+      // @ts-expect-error Type 'string[]' is not assignable to type 'never'
+      limit: ["posts:read"]
+    })
+    const legacyOpts = {
+      subject: ProfileId.make("p-1"),
+      attributes: { editor: true },
+      limit: [] as ReadonlyArray<string>
+    }
+    // @ts-expect-error Types of property 'limit' are incompatible
+    Principal.make(legacyOpts)
+  })
+
+  it("types Authorizer.Reason and optional Unauthenticated.action", () => {
+    expect<Authorizer.Reason>().type.toBe<"NoPermission" | "Forbidden" | "Limit" | "Unauthenticated">()
+    expect<PermissionError.DenyReason>().type.toBe<"NoPermission" | "Forbidden" | "Limit">()
+    expect<PermissionError.Unauthenticated["action"]>().type.toBe<string | undefined>()
+  })
+
+  it("types PermissionMiddleware.HttpApi, Rpc, layer, validate, and describe", () => {
+    class Authorize extends PermissionMiddleware.HttpApi<Authorize>()("typetest/Authorize", Policy) {}
+    class RpcAuthorize extends PermissionMiddleware.Rpc<RpcAuthorize>()("typetest/RpcAuthorize", Policy) {}
+
+    expect(Authorize).type.toBeAssignableTo<PermissionMiddleware.HttpApiService<Authorize>>()
+    expect(Authorize).type.toBeAssignableTo<PermissionMiddleware.HttpApiService<Authorize, CurrentPrincipal>>()
+    expect(RpcAuthorize).type.toBeAssignableTo<PermissionMiddleware.RpcService<RpcAuthorize>>()
+    expect(RpcAuthorize).type.toBeAssignableTo<PermissionMiddleware.RpcService<RpcAuthorize, CurrentPrincipal>>()
+
+    expect<HttpApiMiddleware.Requires<Authorize>>().type.toBe<CurrentPrincipal>()
+    expect<HttpApiMiddleware.Provides<Authorize>>().type.toBe<Authorizer.Authorizer>()
+    expect<HttpApiMiddleware.Error<Authorize>>().type.toBe<PermissionError.PermissionError>()
+
+    expect<RpcMiddleware.Requires<RpcAuthorize>>().type.toBe<CurrentPrincipal>()
+    expect<RpcMiddleware.Provides<RpcAuthorize>>().type.toBe<Authorizer.Authorizer>()
+    expect<RpcMiddleware.Error<RpcAuthorize>>().type.toBe<PermissionError.PermissionError>()
+
+    const Api = HttpApi.make("api").add(
+      HttpApiGroup.make("posts")
+        .add(
+          HttpApiEndpoint.get("list", "/posts", { success: Schema.Array(Post) }).annotate(Policy.Required, "posts:read")
+        )
+        .middleware(Authorize)
+    )
+    const Group = RpcGroup.make(
+      Rpc.make("ListPosts", { success: Schema.Array(Post) }).annotate(Policy.Required, "posts:read")
+    ).middleware(RpcAuthorize)
+
+    expect(PermissionMiddleware.layer(Authorize, Api)).type.toBe<Layer.Layer<Authorize, never, Authorizer.Authorizer>>()
+    expect(PermissionMiddleware.layer(RpcAuthorize, Group)).type.toBe<
+      Layer.Layer<RpcAuthorize, never, Authorizer.Authorizer>
+    >()
+    expect(PermissionMiddleware.validate(Authorize, Api)).type.toBe<ReadonlyArray<string>>()
+    expect(PermissionMiddleware.validate(RpcAuthorize, Group)).type.toBe<ReadonlyArray<string>>()
+    expect(PermissionMiddleware.describe(Authorize, Api)).type.toBe<PermissionMap.PermissionMap>()
+    expect(PermissionMiddleware.describe(RpcAuthorize, Group)).type.toBe<PermissionMap.PermissionMap>()
+
+    // @ts-expect-error No overload matches this call
+    PermissionMiddleware.layer(Authorize, Group)
+    // @ts-expect-error No overload matches this call
+    PermissionMiddleware.layer(RpcAuthorize, Api)
+    // @ts-expect-error No overload matches this call
+    PermissionMiddleware.validate(Authorize, Group)
+    // @ts-expect-error No overload matches this call
+    PermissionMiddleware.describe(RpcAuthorize, Api)
   })
 })

@@ -34,12 +34,14 @@
  * @since 0.1.0
  */
 import type * as Brand from "effect/Brand"
+import type * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Effectable from "effect/Effectable"
 import { dual, identity } from "effect/Function"
 import * as Predicate from "effect/Predicate"
 import type * as Types from "effect/Types"
 import type * as Condition from "./Condition.ts"
+import { makeRef } from "./internal/ref.ts"
 import * as PermissionError from "./PermissionError.ts"
 
 const LazyTypeId = "~@jpowersdev/effect-permission/Principal/Lazy" as const
@@ -130,6 +132,49 @@ export interface Fields<A, Id extends string = string> {
  * @since 0.1.0
  */
 export type Refs<A, Id extends string = string> = Condition.Refs<Fields<A, Id>>
+
+/**
+ * Creates typed principal field references for defining shared predicates
+ * outside individual `Permission.resource`, `Permission.scoped`, or
+ * `Permission.capabilities` callbacks.
+ *
+ * **When to use**
+ *
+ * Use when several resources or rules share the same principal checks (such as
+ * `isAdmin`, role checks, or impersonation forbids) and you want to define them
+ * once at module level.
+ *
+ * **Example** (Sharing principal predicates across rule sets)
+ *
+ * ```ts
+ * import { Context, Schema } from "effect"
+ * import { Condition, Principal } from "@jpowersdev/effect-permission"
+ *
+ * class Member extends Schema.Class<Member>("app/Member")({
+ *   role: Schema.Literals(["admin", "member"]),
+ *   isSuperAdmin: Schema.Boolean
+ * }) {}
+ *
+ * class CurrentPrincipal extends Context.Service<
+ *   CurrentPrincipal,
+ *   Principal.Principal<Member>
+ * >()("app/CurrentPrincipal") {}
+ *
+ * const { attributes: caller } = Principal.refs(CurrentPrincipal)
+ *
+ * const isAdmin = Condition.or(
+ *   caller.isSuperAdmin,
+ *   Condition.eq(caller.role, "admin")
+ * )
+ * ```
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.4.0
+ */
+export const refs = <I, A, Id extends string = string>(
+  _principal: Context.Key<I, Principal<A, Id>>
+): Refs<A, Id> => makeRef("principal", [])
 
 /**
  * An attribute created with {@link lazy}. It is loaded the first time
@@ -302,13 +347,20 @@ type IdOf<Id extends string> = Id extends Brand.Brand<any> ? Id : string
 export const make = <A, Id extends string = string>(options: {
   readonly subject: Subject<Id> | Id
   readonly attributes: A & LazyOnly<A>
-  readonly limit?: Iterable<string> | undefined
-}): Authenticated<A, IdOf<Id>> => ({
-  _tag: "Authenticated",
-  subject: toSubject(options.subject as Subject<IdOf<Id>> | IdOf<Id>),
-  attributes: options.attributes,
-  limits: options.limit === undefined ? [] : [Array.from(options.limit)]
-})
+  readonly limit?: never
+}): Authenticated<A, IdOf<Id>> => {
+  if ("limit" in options && (options as { readonly limit?: unknown }).limit !== undefined) {
+    throw new Error(
+      "Principal.make: the untyped `limit` option was removed; pipe the principal into `Policy.limit(...)` (or `Principal.withLimit(...)` for dynamic scopes) instead."
+    )
+  }
+  return {
+    _tag: "Authenticated",
+    subject: toSubject(options.subject as Subject<IdOf<Id>> | IdOf<Id>),
+    attributes: options.attributes,
+    limits: []
+  }
+}
 
 /**
  * The anonymous principal.
@@ -360,6 +412,12 @@ export const isSystem = <A, Id extends string>(self: Principal<A, Id>): self is 
 /**
  * Adds a limit to an authenticated principal. Limits only narrow: the request
  * may use an action only if every limit includes it.
+ *
+ * **When to use**
+ *
+ * Use when narrowing a principal with dynamic action or alias names decoded at
+ * runtime (such as scopes from a JWT or database). Prefer `Policy.limit` when
+ * action names are known at compile time so typos are caught by TypeScript.
  *
  * @stability experimental
  * @category combinators

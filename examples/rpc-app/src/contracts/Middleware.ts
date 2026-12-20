@@ -1,6 +1,6 @@
-import { type Authorizer, PermissionError } from "@jpowersdev/effect-permission"
+import { PermissionMiddleware } from "@jpowersdev/effect-permission"
 import { RpcMiddleware } from "effect/rpc"
-import type { CurrentPrincipal } from "./Policy.ts"
+import { type CurrentPrincipal, Policy } from "./Policy.ts"
 
 /**
  * Resolves the caller's session/token headers into a `CurrentPrincipal`
@@ -15,12 +15,7 @@ export class SessionRpcMiddleware extends RpcMiddleware.Service<
  * Checks the RPC's `Policy.Required` annotation before the handler runs
  * and provides `Authorizer` to the handler for record-level checks.
  */
-export class AuthorizeRpcMiddleware extends RpcMiddleware.Service<
-  AuthorizeRpcMiddleware,
-  {
-    requires: CurrentPrincipal
-    provides: Authorizer.Authorizer
-  }
->()("rpc-app/AuthorizeRpcMiddleware", {
-  error: PermissionError.PermissionError
-}) {}
+export class AuthorizeRpcMiddleware extends PermissionMiddleware.Rpc<AuthorizeRpcMiddleware>()(
+  "rpc-app/AuthorizeRpcMiddleware",
+  Policy
+) {}

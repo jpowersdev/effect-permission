@@ -28,6 +28,7 @@
     "./package.json": "./package.json",
     ".": "./src/index.ts",
     "./*": "./src/*.ts",
+    "./internal/*": null,
     "./index": null
   },
   "files": [
@@ -43,6 +44,7 @@
       "./package.json": "./package.json",
       ".": "./dist/index.js",
       "./*": "./dist/*.js",
+      "./internal/*": null,
       "./index": null
     }
   },

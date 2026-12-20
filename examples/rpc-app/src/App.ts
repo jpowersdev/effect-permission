@@ -8,9 +8,7 @@ import { ReleasesHandlersLive } from "./handlers/ReleasesHandlers.ts"
 import { AuthenticatorLive, SessionRpcMiddlewareLive } from "./services/Authenticator.ts"
 import { initialMemberships, WorkspaceStoreLive } from "./services/WorkspaceStore.ts"
 
-const AuthorizationLive = PermissionMiddleware.layerRpc(AuthorizeRpcMiddleware, Policy, {
-  group: AppRpcs
-}).pipe(
+const AuthorizationLive = PermissionMiddleware.layer(AuthorizeRpcMiddleware, AppRpcs).pipe(
   Layer.provide(Policy.layer),
   Layer.provide(Authorizer.layerRelationsMemory(initialMemberships))
 )
