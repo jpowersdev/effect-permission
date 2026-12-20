@@ -62,7 +62,7 @@ const UnitsGroup = HttpApiGroup.make("units")
       success: Unit
     }).annotate(Policy.Required, "units:update"),
     HttpApiEndpoint.get("health", "/health", { success: Schema.String })
-      .annotate(Policy.Required, Permission.Public)
+      .annotate(Policy.Required, Policy.Public)
   )
   .middleware(Authorize)
   .middleware(Authentication)
@@ -253,7 +253,7 @@ describe("PermissionMiddleware", () => {
         )
         assert.deepStrictEqual(PermissionMiddleware.validateHttpApi(Authorize, Policy, Unguarded), [
           "units.list requires \"units:read\" but is not guarded by test/permission/Authorize",
-          "units.other has no required action; annotate it with an action or Permission.Public"
+          "units.other has no required action; annotate it with an action or Policy.Public"
         ])
         const exit = yield* Effect.exit(
           PermissionMiddleware.layerHttpApi(Authorize, Policy, { api: [Api, Unguarded] }).pipe(
@@ -270,7 +270,7 @@ describe("PermissionMiddleware", () => {
         const OpsGrant = Condition.relation<string, string>("ops:grant")
         const OpsPerms = Permission.policy(CurrentPrincipal, {
           rules: [
-            Permission.actions(CurrentPrincipal, "ops", ({ principal }) => ({
+            Permission.capabilities(CurrentPrincipal, "ops", ({ principal }) => ({
               deploy: Condition.related(OpsGrant, principal.subject.id, "prod")
             }))
           ]
@@ -338,7 +338,7 @@ describe("PermissionMiddleware", () => {
       Effect.gen(function*() {
         const Unannotated = RpcGroup.make(Rpc.make("Ping", { success: Schema.String })).middleware(RpcAuthorize)
         assert.deepStrictEqual(PermissionMiddleware.validateRpc(RpcAuthorize, Policy, Unannotated), [
-          "Ping has no required action; annotate it with an action or Permission.Public"
+          "Ping has no required action; annotate it with an action or Policy.Public"
         ])
         const exit = yield* Effect.exit(
           PermissionMiddleware.layerRpc(RpcAuthorize, Policy, { group: [SwapRpcs, Unannotated] }).pipe(

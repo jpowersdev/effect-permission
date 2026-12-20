@@ -6,7 +6,7 @@
  * with the permission errors: 401 for guests, 403 for callers who aren't
  * allowed, and 503 when a decision can't be made. Annotate each endpoint,
  * group, or RPC with the action it requires using `Policy.Required`, or
- * with `Permission.Public`. {@link layerHttpApi} and {@link layerRpc}
+ * with `Policy.Public`. {@link layerHttpApi} and {@link layerRpc}
  * implement the middleware. Handlers may fail with the middleware's errors,
  * so `Policy.require` and `Policy.guard` work inside them.
  *
@@ -82,7 +82,7 @@ const problemsOf = <I, A, Id extends string, U extends Permission.Any, Aliases e
   guarded: boolean
 ): ReadonlyArray<string> => {
   if (required === undefined) {
-    return [`${label} has no required action; annotate it with an action or Permission.Public`]
+    return [`${label} has no required action; annotate it with an action or Policy.Public`]
   }
   if (required === Permission.Public) return []
   const problems: Array<string> = []
@@ -113,6 +113,20 @@ const enforce = <I, A, Id extends string, U extends Permission.Any, Aliases exte
     const decision = yield* authorizer.plan({ principal, action: required })
     if (decision._tag === "Deny") {
       return yield* Authorizer.toError(decision)
+    }
+    if (decision.action !== required) {
+      yield* Effect.logError("Authorizer allowed a different action than required by middleware", {
+        expectedAction: required,
+        actualAction: decision.action
+      })
+      return yield* PermissionError.PermissionUnavailable.make()
+    }
+    if (decision.view !== undefined) {
+      yield* Effect.logError("Authorizer selected a view on a middleware plan decision", {
+        action: required,
+        view: decision.view
+      })
+      return yield* PermissionError.PermissionUnavailable.make()
     }
     return yield* handler
   })
@@ -271,7 +285,7 @@ export const describeHttpApi = <
  * **Details**
  *
  * For each request the middleware reads the action the endpoint or its group
- * requires, lets `Permission.Public` endpoints through, and asks the
+ * requires, lets `Policy.Public` endpoints through, and asks the
  * authorizer whether the principal may perform the action. An endpoint with no
  * annotation is denied. Allowed requests run with the `Authorizer` provided,
  * so declare `provides: Authorizer.Authorizer` on the middleware.
@@ -416,7 +430,7 @@ export const describeRpc = <
  * **Details**
  *
  * For each request the middleware reads the action the RPC requires, lets
- * `Permission.Public` RPCs through, and asks the authorizer whether the
+ * `Policy.Public` RPCs through, and asks the authorizer whether the
  * principal may perform the action. An RPC with no annotation is denied.
  * Allowed requests run with the `Authorizer` provided, so declare
  * `provides: Authorizer.Authorizer` on the middleware.

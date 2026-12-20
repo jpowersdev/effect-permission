@@ -2,12 +2,12 @@
 title: "Guarding HttpApi and Rpc"
 description: "Enforce permissions at HTTP and RPC boundaries, validate endpoint coverage at startup, and map errors to status codes."
 sidebar:
-  order: 3
+  order: 4
 ---
 
 `PermissionMiddleware` splits authorization into two steps:
 
-1. **At the route or RPC boundary**, for protected routes (anything not annotated `Permission.Public`), the middleware runs `Authorizer.plan` before the handler executes. Guests fail immediately with `401`, disallowed capabilities or provably unsatisfiable rules fail with `403`, and the `Authorizer` service is provided into the handler. `Permission.Public` routes bypass `Authorizer.plan` and allow guests.
+1. **At the route or RPC boundary**, for protected routes (anything not annotated `Policy.Public`), the middleware runs `Authorizer.plan` before the handler executes. Guests fail immediately with `401`, disallowed capabilities or provably unsatisfiable rules fail with `403`, and the `Authorizer` service is provided into the handler. `Policy.Public` routes bypass `Authorizer.plan` and allow guests.
 2. **Inside the handler**, once a record is fetched from your database, `Policy.require` checks the record-specific rule and returns a branded `Authorized<Action, T>` value.
 
 The examples below assume `Policy` includes both `DocumentRules` and a resource-less `OpsRules` capability (`ops:diagnostics`):
@@ -15,8 +15,8 @@ The examples below assume `Policy` includes both `DocumentRules` and a resource-
 ```ts
 import { Condition, Permission } from "@jpowersdev/effect-permission"
 
-const OpsRules = Permission.actions(CurrentPrincipal, "ops", ({ principal }) => ({
-  diagnostics: Condition.oneOf("admin", principal.attributes.roles)
+const OpsRules = Permission.capabilities(CurrentPrincipal, "ops", ({ principal }) => ({
+  diagnostics: Condition.contains(principal.attributes.roles, "admin")
 }))
 
 const Policy = Permission.policy(CurrentPrincipal, {
@@ -55,13 +55,13 @@ class AuthorizeMiddleware extends HttpApiMiddleware.Service<
 }) {}
 ```
 
-Annotate every endpoint or group with `Policy.Required` (an action name or `Permission.Public`):
+Annotate every endpoint or group with `Policy.Required` (an action name or `Policy.Public`):
 
 ```ts
 const HealthGroup = HttpApiGroup.make("Health")
   .add(
     HttpApiEndpoint.get("check", "/health", { success: Schema.String })
-      .annotate(Policy.Required, Permission.Public)
+      .annotate(Policy.Required, Policy.Public)
   )
   .middleware(AuthorizeMiddleware)
   .middleware(SessionMiddleware)
@@ -90,7 +90,7 @@ const OpsGroup = HttpApiGroup.make("Ops")
 const Api = HttpApi.make("Api").add(HealthGroup).add(DocumentsGroup).add(OpsGroup)
 ```
 
-Implement the middleware layer with `PermissionMiddleware.layerHttpApi`. Passing `api` validates at startup that every endpoint is either explicitly `Permission.Public` or annotated with a declared action and guarded by `AuthorizeMiddleware`:
+Implement the middleware layer with `PermissionMiddleware.layerHttpApi`. Passing `api` validates at startup that every endpoint is either explicitly `Policy.Public` or annotated with a declared action and guarded by `AuthorizeMiddleware`:
 
 ```ts
 const AuthorizeLive = PermissionMiddleware.layerHttpApi(AuthorizeMiddleware, Policy, {
@@ -131,7 +131,7 @@ class AuthorizeRpcMiddleware extends RpcMiddleware.Service<
 
 const DocumentRpcs = RpcGroup.make(
   Rpc.make("Ping", { success: Schema.Literal("pong") })
-    .annotate(Policy.Required, Permission.Public),
+    .annotate(Policy.Required, Policy.Public),
   Rpc.make("GetDocument", {
     payload: { id: Schema.String },
     success: Document,

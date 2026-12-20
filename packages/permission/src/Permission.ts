@@ -3,26 +3,33 @@
  *
  * {@link resource} declares namespaced actions for one resource schema,
  * {@link scoped} builds a reusable `resource` helper with a shared base scope
- * (such as tenant isolation), and {@link actions} declares namespaced
- * resource-less capability actions. {@link policy} combines rule sets into the
- * application's typed {@link Policy} object:
+ * (such as tenant isolation), and {@link capabilities} declares namespaced
+ * capability actions that are not tied to an entity schema. {@link policy}
+ * combines rule sets into the application's typed {@link Policy} object:
  *
  * - `can` returns `boolean` without failing, for conditionals and UI checks.
  * - `decide` returns the full `Authorizer.Decision` (`Allow` or `Deny` with reason).
- * - `canAny` returns whether the principal could perform the action at all
- *   (exact for resource-less actions; conservative preflight check for
- *   resource-bound actions).
+ * - `preflight` returns whether the principal could perform the action at all
+ *   without loading a resource (exact for capabilities; conservative preflight
+ *   check for resource-bound actions).
  * - `require` fails unless allowed (`Unauthenticated` for guests,
  *   `PermissionDenied` otherwise) and brands resources as {@link Authorized}
- *   (supports data-first and data-last for resource actions).
+ *   (supports data-first and data-last for resource actions). Actions that
+ *   declare `views` return the projected view rather than the raw resource.
  * - `authenticated` reads the current `Principal.Authenticated` or fails with
  *   `Unauthenticated`.
- * - `guard` wraps any `Effect` with a `require` check in a pipeline.
- * - `filter` keeps only the items in an iterable that the principal may act on.
- * - `plan` returns the simplified `Condition` AST for external query compilers.
+ * - `guard` wraps any `Effect` with a `require` check in a pipeline (disabled
+ *   for view-bearing actions so handlers must consume the projection via
+ *   `require`).
+ * - `filter` keeps only the items in an iterable that the principal may act
+ *   on, projecting each item for view-bearing actions.
+ * - `plan` returns the simplified `Condition` AST for external query compilers
+ *   (rows fetched with a plan for a view-bearing action are still raw and must
+ *   be passed through `filter` or `require` to project).
  * - `limit` narrows an authenticated principal with compile-time checked action
  *   and alias names.
- * - `Required` is the annotation key that the HttpApi and RPC middleware read.
+ * - `Required` is the annotation key that the HttpApi and RPC middleware read,
+ *   and `Public` marks an endpoint or RPC as requiring no permission.
  *
  * **Example** (Declaring rules and guarding an effect)
  *
@@ -57,13 +64,16 @@
  * @stability experimental
  * @since 0.1.0
  */
+import * as Arr from "effect/Array"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import { dual } from "effect/Function"
 import type * as Layer from "effect/Layer"
+import * as Num from "effect/Number"
 import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
-import type * as Schema from "effect/Schema"
+import * as Schema from "effect/Schema"
+import * as SchemaAST from "effect/SchemaAST"
 import type * as Types from "effect/Types"
 import * as Authorizer from "./Authorizer.ts"
 import * as Condition from "./Condition.ts"
@@ -92,7 +102,7 @@ export const isPolicy = (u: unknown): u is Policy<any, any, any, any, any> => Pr
  * const Policy = Permission.policy(CurrentPrincipal, { rules: [] })
  *
  * const health = HttpApiEndpoint.get("health", "/health", { success: Schema.String })
- *   .annotate(Policy.Required, Permission.Public)
+ *   .annotate(Policy.Required, Policy.Public)
  * ```
  *
  * @stability experimental
@@ -168,15 +178,15 @@ export interface ResourceInput<A, Id extends string, Resource> {
 }
 
 /**
- * What an {@link actions} rule builder receives: typed references to the
+ * What a {@link capabilities} rule builder receives: typed references to the
  * principal's fields, plus a contextually typed `custom` helper for effectful
  * checks.
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.3.0
  */
-export interface ActionsInput<A, Id extends string> {
+export interface CapabilitiesInput<A, Id extends string> {
   readonly principal: Principal.Refs<A, Id>
   /**
    * Creates a {@link Condition.custom} condition with the rule's real
@@ -191,9 +201,9 @@ export interface ActionsInput<A, Id extends string> {
 }
 
 /**
- * The definition of one action inside {@link resource} or {@link actions}:
- * either a condition directly, or `{ check, forbid? }` when the action also
- * has an override denial rule.
+ * The definition of one action inside {@link capabilities} or the base scope
+ * of {@link scoped}: either a condition directly, or `{ check, forbid? }` when
+ * the action also has an override denial rule.
  *
  * **Details**
  *
@@ -201,6 +211,7 @@ export interface ActionsInput<A, Id extends string> {
  * - `forbid`: when the action is denied regardless of `check` (fails with
  *   reason `"Forbidden"`). Fails closed on unknown (`null`).
  *
+ * @see {@link ResourceRule}
  * @stability experimental
  * @category models
  * @since 0.1.0
@@ -210,10 +221,114 @@ export type Rule<R = any> =
   | {
     readonly check: Condition.Input<R>
     readonly forbid?: Condition.Input<R> | undefined
+    readonly views?: never
   }
 
 /**
- * One compiled action: its optional resource schema and its conditions.
+ * One projected view entry on a {@link ResourceRule}: a tagged projection
+ * schema and the condition under which that view is selected.
+ *
+ * **Details**
+ *
+ * Order views from most privileged (widest) to least privileged (narrowest).
+ * `when` conditions are evaluated in declaration order and the first view
+ * whose `when` evaluates to `true` wins. `false` and `unknown` (`null`) do not
+ * match and fall through to later views.
+ *
+ * @see {@link ResourceRule}
+ * @stability experimental
+ * @category models
+ * @since 0.3.0
+ */
+export interface View<S extends Schema.Top = Schema.Top, R = any> {
+  readonly schema: S
+  readonly when: Condition.Input<R>
+}
+
+/**
+ * The definition of one action inside {@link resource} (and
+ * {@link Scoped.resource}): a condition directly, `{ check, forbid? }`, or
+ * `{ check?, forbid?, views }` for ordered tagged projections.
+ *
+ * **Details**
+ *
+ * - `check`: whether the principal may perform the action (defaults to
+ *   `Condition.always` when `views` is provided).
+ * - `forbid`: when the action is denied regardless of `check` or `views`
+ *   (fails with reason `"Forbidden"`). Fails closed on unknown (`null`).
+ * - `views`: non-empty ordered list of `{ schema, when }` projections, ordered
+ *   from most privileged (widest) to least privileged (narrowest). Each view
+ *   schema must expose `fields` and `make`, declare a required single-literal
+ *   string `_tag` (via `Schema.TaggedClass`, `Schema.TaggedStruct`, or
+ *   `Schema.Struct({ _tag: Schema.Literal(...) })`) unique within the action
+ *   and distinct from the resource's `_tag`, and declare data fields that are
+ *   a compatible subset of `resource.fields`.
+ * - Views are evaluated in declaration order after `forbid` and `check` pass;
+ *   only `true` matches a view, while `false` and `unknown` (`null`) fall
+ *   through to later views. If no view matches, the request is denied with
+ *   reason `"NoPermission"` (`source: "views"`).
+ * - Overlapping roles (for example a principal with both clinical and billing
+ *   access) need an explicit combined view declared ahead of the narrower
+ *   views, because only the first matching view is selected.
+ * - `Principal.system` bypasses `when` conditions and always receives the
+ *   first view (`views[0]`).
+ *
+ * **Gotchas**
+ *
+ * - Resources passed to view-bearing actions must expose projected fields (and
+ *   nested struct/class fields) as own data properties (accessors, missing
+ *   required properties, non-object values for struct/class fields, and invalid
+ *   values die with a sanitized defect containing no resource values).
+ * - Nested structs (including empty `Schema.Struct({})`) and nested
+ *   `Schema.Class` / `Schema.TaggedClass` values are reconstructed from their
+ *   declared own data properties so undeclared, subclass, and extra own
+ *   properties are stripped. Non-class declarations (such as `Schema.Option` or
+ *   `Schema.Result`) wrapping a struct, class, array, or object union,
+ *   multi-object unions containing an empty struct or class, and structs with
+ *   multiple string index signatures wrapping objects are rejected at
+ *   construction. View field ASTs (including `Schema.suspend` thunks) are
+ *   inspected at rule-construction time. Opaque or open field schemas such as
+ *   `Schema.Unknown`, `Schema.Any`, `Schema.ObjectKeyword`, or `Schema.Record`
+ *   with `Unknown` values pass nested values through as declared.
+ *
+ * @see {@link View}
+ * @see {@link resource}
+ * @stability experimental
+ * @category models
+ * @since 0.3.0
+ */
+export type ResourceRule<R = any> =
+  | Condition.Input<R>
+  | {
+    readonly check: Condition.Input<R>
+    readonly forbid?: Condition.Input<R> | undefined
+    readonly views?: undefined
+  }
+  | {
+    readonly check?: Condition.Input<R> | undefined
+    readonly forbid?: Condition.Input<R> | undefined
+    readonly views: readonly [View<Schema.Top, R>, ...ReadonlyArray<View<Schema.Top, R>>]
+  }
+
+/**
+ * One compiled view on an {@link Action}: its tag name, projection schema,
+ * exposed data fields, selection condition, and precompiled projector.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.3.0
+ */
+export interface ActionView {
+  readonly name: string
+  readonly schema: Schema.Top
+  readonly fields: ReadonlyArray<string>
+  readonly when: Condition.Condition<any>
+  readonly project: (resource: unknown) => unknown
+}
+
+/**
+ * One compiled action: its optional resource schema, its conditions, and any
+ * ordered resource views.
  *
  * @stability experimental
  * @category models
@@ -224,16 +339,99 @@ export interface Action {
   readonly resource: Schema.Top | undefined
   readonly check: Condition.Condition<any>
   readonly forbid: Condition.Condition<any> | undefined
+  readonly views: ReadonlyArray<ActionView> | undefined
 }
 
 type IgnoreAny<R> = 0 extends 1 & R ? never : R
 
-type RuleServices<D> = D extends { readonly check: infer C } ? IgnoreAny<
-    Condition.Services<C> | Condition.Services<D extends { readonly forbid?: infer F } ? F : never>
-  >
-  : IgnoreAny<Condition.Services<D>>
+type ViewServices<Vs> = Vs extends ReadonlyArray<{ readonly when: infer W }> ? IgnoreAny<Condition.Services<W>>
+  : never
+
+type RuleServices<D> =
+  | (D extends { readonly check: infer C } ? IgnoreAny<Condition.Services<C>> : never)
+  | (D extends { readonly forbid?: infer F } ? IgnoreAny<Condition.Services<F>> : never)
+  | (D extends { readonly views: infer Vs } ? ViewServices<Vs> : never)
+  | (D extends Condition.Input<any> ? IgnoreAny<Condition.Services<D>> : never)
 
 type RulesServices<Actions> = RuleServices<Actions[keyof Actions]>
+
+type IsUnion<T, Copy = T> = T extends any ? ([Copy] extends [T] ? false : true) : never
+
+type HasFields = Schema.Top & {
+  readonly fields: Schema.Struct.Fields
+  readonly make: (...args: ReadonlyArray<any>) => any
+}
+
+type LiteralTagOf<S> = S extends {
+  readonly fields: { readonly _tag: unknown }
+  readonly Type: { readonly _tag: infer Tag extends string }
+} ? string extends Tag ? never
+  : IsUnion<Tag> extends true ? never
+  : Tag
+  : never
+
+type DataKeysOf<S extends HasFields> = Exclude<keyof S["fields"] & string, "_tag">
+
+type CompatibleViewFields<S extends HasFields, V extends HasFields> =
+  [Exclude<DataKeysOf<V>, keyof S["fields"] & string>] extends [never]
+    ? Pick<Schema.Struct.Type<S["fields"]>, DataKeysOf<V> & keyof Schema.Struct.Type<S["fields"]>> extends
+      Omit<Schema.Struct.Type<V["fields"]>, "_tag"> ? true
+    : false
+    : false
+
+type ValidViewEntry<S extends Schema.Top, Entry, SeenTags extends string> = S extends HasFields
+  ? Entry extends { readonly schema: infer V; readonly when: Condition.Input<any> }
+    ? V extends HasFields
+      ? [LiteralTagOf<V>] extends [never]
+        ? { readonly schema: { readonly "view schema must declare a required single literal string _tag": true } }
+      : LiteralTagOf<V> extends LiteralTagOf<S>
+        ? { readonly schema: { readonly "view _tag must differ from resource _tag": true } }
+      : LiteralTagOf<V> extends SeenTags ? { readonly schema: { readonly "duplicate view _tag": true } }
+      : CompatibleViewFields<S, V> extends true ? View<V, any>
+      : { readonly schema: { readonly "view fields must be a compatible subset of the resource schema": true } }
+    : { readonly schema: { readonly "view schema must expose fields and make": true } }
+  : View<any, any>
+  : { readonly schema: { readonly "views require a resource schema with fields": true } }
+
+type ValidViewTuple<S extends Schema.Top, Vs extends ReadonlyArray<unknown>, SeenTags extends string = never> =
+  Vs extends readonly [infer Head, ...infer Tail] ? readonly [
+      ValidViewEntry<S, Head, SeenTags>,
+      ...ValidViewTuple<S, Tail, SeenTags | (Head extends { readonly schema: infer V } ? LiteralTagOf<V> : never)>
+    ]
+    : readonly []
+
+type ValidResourceRule<S extends Schema.Top, R> = R extends Condition.Input<any>
+  ? [Extract<keyof R, "check" | "forbid" | "views">] extends [never] ? Condition.Input<any>
+  : { readonly "cannot combine a Condition or Ref directly with check, forbid, or views": true }
+  : R extends object
+    ? [Exclude<keyof R, "check" | "forbid" | "views">] extends [never]
+      ? R extends { readonly views: infer Vs extends ReadonlyArray<unknown> }
+        ? Vs extends readonly [unknown, ...ReadonlyArray<unknown>] ? {
+            readonly check?: Condition.Input<any> | undefined
+            readonly forbid?: Condition.Input<any> | undefined
+            readonly views: ValidViewTuple<S, Vs>
+          }
+        : ResourceRule
+      : ResourceRule
+    : { readonly "rule objects may only declare check, forbid, and views": true }
+  : ResourceRule
+
+type RuleHasViews<Rule> = [Extract<Rule, { readonly views: ReadonlyArray<{ readonly schema: Schema.Top }> }>] extends
+  [never] ? false : true
+
+type RuleOutput<Rule, Resource> = Rule extends {
+  readonly views: ReadonlyArray<{ readonly schema: infer V extends Schema.Top }>
+} ? V["Type"]
+  : Resource
+
+type ViewOutputs<Name extends string, Actions, Resource> = [
+  {
+    readonly [
+      K in keyof Actions & string as RuleHasViews<Actions[K]> extends true ? `${Name}:${K}` : never
+    ]: RuleOutput<Actions[K], Resource>
+  }
+] extends [infer Out extends Partial<Record<string, unknown>>] ? [keyof Out] extends [never] ? {} : Out
+  : {}
 
 /**
  * The rules for one resource schema, created by {@link resource}.
@@ -247,15 +445,17 @@ export interface ResourceRules<
   Id extends string,
   S extends Schema.Top,
   Actions extends string,
-  R
+  R,
+  Views extends Partial<Record<string, unknown>> = {}
 > {
   readonly [RulesTypeId]: {
     readonly _A: Types.Invariant<A>
     readonly _Id: Types.Invariant<Id>
     readonly _S: Types.Covariant<S>
     readonly _Actions: Types.Covariant<Actions>
-    readonly _Globals: Types.Covariant<never>
+    readonly _Capabilities: Types.Covariant<never>
     readonly _R: Types.Covariant<R>
+    readonly _Views: Types.Invariant<Views>
   }
   readonly name: string
   readonly resource: S
@@ -263,14 +463,14 @@ export interface ResourceRules<
 }
 
 /**
- * Resource-less capability rules created by {@link actions}, for conceptual
- * grants that are not tied to an entity schema.
+ * Capability rules created by {@link capabilities}, for grants that are not
+ * tied to an entity schema.
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.3.0
  */
-export interface ActionRules<
+export interface CapabilityRules<
   A,
   Id extends string,
   Actions extends string,
@@ -281,7 +481,7 @@ export interface ActionRules<
     readonly _Id: Types.Invariant<Id>
     readonly _S: Types.Covariant<undefined>
     readonly _Actions: Types.Covariant<Actions>
-    readonly _Globals: Types.Covariant<Actions>
+    readonly _Capabilities: Types.Covariant<Actions>
     readonly _R: Types.Covariant<R>
   }
   readonly name: string
@@ -297,8 +497,8 @@ export interface ActionRules<
  * @since 0.1.0
  */
 export type RulesFor<A, Id extends string> =
-  | ResourceRules<A, Id, any, any, any>
-  | ActionRules<A, Id, any, any>
+  | ResourceRules<A, Id, any, any, any, any>
+  | CapabilityRules<A, Id, any, any>
 
 /**
  * Any rule set.
@@ -321,13 +521,13 @@ export type ActionsOf<U> = U extends { readonly [RulesTypeId]: { readonly _Actio
   : never
 
 /**
- * The names of the resource-less actions declared by a union of rule sets.
+ * The names of the capability actions declared by a union of rule sets.
  *
  * @stability experimental
  * @category utility types
- * @since 0.1.0
+ * @since 0.3.0
  */
-export type GlobalActionsOf<U> = U extends ActionRules<any, any, infer Actions, any> ? Actions : never
+export type CapabilityActionsOf<U> = U extends CapabilityRules<any, any, infer Actions, any> ? Actions : never
 
 /**
  * The names of the resource-bound actions declared by a union of rule sets.
@@ -336,7 +536,7 @@ export type GlobalActionsOf<U> = U extends ActionRules<any, any, infer Actions, 
  * @category utility types
  * @since 0.1.0
  */
-export type ResourceActionsOf<U> = Exclude<ActionsOf<U>, GlobalActionsOf<U>>
+export type ResourceActionsOf<U> = Exclude<ActionsOf<U>, CapabilityActionsOf<U>>
 
 /**
  * The resource type of an action.
@@ -346,8 +546,45 @@ export type ResourceActionsOf<U> = Exclude<ActionsOf<U>, GlobalActionsOf<U>>
  * @since 0.1.0
  */
 export type ResourceOf<U, Action extends string> = U extends
-  ResourceRules<any, any, infer S extends Schema.Top, infer Actions, any> ? [Action] extends [Actions] ? S["Type"]
+  ResourceRules<any, any, infer S extends Schema.Top, infer Actions, any, any> ? [Action] extends [Actions] ? S["Type"]
   : never
+  : never
+
+/**
+ * The names of the resource actions that declare projected `views`.
+ *
+ * @stability experimental
+ * @category utility types
+ * @since 0.3.0
+ */
+export type ViewActionsOf<U> = U extends ResourceRules<any, any, any, any, any, infer Views> ? keyof Views & string
+  : never
+
+/**
+ * The names of the resource actions that do not declare projected `views`.
+ *
+ * @stability experimental
+ * @category utility types
+ * @since 0.3.0
+ */
+export type PlainResourceActionsOf<U> = Exclude<ResourceActionsOf<U>, ViewActionsOf<U>>
+
+type OutputOfMember<U, Action extends string, Resource> = U extends
+  ResourceRules<any, any, any, infer Actions, any, infer Views>
+  ? Action extends Actions ? Action extends keyof Views ? Views[Action] : Resource : never
+  : never
+
+/**
+ * The output type produced by `require` and `filter` for an action: the union
+ * of declared view types for view-bearing actions, or the input resource type
+ * for ordinary resource actions.
+ *
+ * @stability experimental
+ * @category utility types
+ * @since 0.3.0
+ */
+export type OutputOf<U, Action extends string, Resource = ResourceOf<U, Action>> = Action extends string
+  ? OutputOfMember<U, Action, Resource>
   : never
 
 /**
@@ -364,19 +601,821 @@ export type ServicesOf<U> = U extends { readonly [RulesTypeId]: { readonly _R: T
 const toCondition = (input: Condition.Input<any>): Condition.Condition<any> =>
   Condition.isRef(input) ? Condition.all([input]) : input
 
+const extractTagLiteral = (schema: Schema.Top | undefined): string | undefined => {
+  if (schema === undefined) return undefined
+  const fields = (schema as { readonly fields?: Record<string, unknown> }).fields
+  if (fields === undefined || fields === null || typeof fields !== "object") return undefined
+  const tagField = fields._tag as { readonly ast?: SchemaAST.AST } | undefined
+  const ast = tagField?.ast
+  if (ast === undefined || SchemaAST.isOptional(ast)) return undefined
+  if (SchemaAST.isLiteral(ast) && typeof ast.literal === "string") {
+    return ast.literal
+  }
+  return undefined
+}
+
+const isEmptyObjectsAst = (ast: SchemaAST.AST): boolean =>
+  SchemaAST.isObjects(ast) && ast.propertySignatures.length === 0 && ast.indexSignatures.length === 0
+
+const isClassDeclaration = (ast: SchemaAST.AST): boolean =>
+  SchemaAST.isDeclaration(ast) &&
+  ast.typeParameters.length === 1 &&
+  SchemaAST.isObjects(ast.typeParameters[0]) &&
+  typeof (ast.annotations as Record<string, unknown> | undefined)?.["~constructor"] === "function"
+
+const acceptsNonNullObject = (
+  ast: SchemaAST.AST,
+  memo: Map<SchemaAST.AST, boolean> = new Map(),
+  visiting: Set<SchemaAST.AST> = new Set()
+): boolean => {
+  const cached = memo.get(ast)
+  if (cached !== undefined) return cached
+  if (visiting.has(ast)) return true
+  visiting.add(ast)
+  let result: boolean
+  if (SchemaAST.isSuspend(ast)) {
+    result = acceptsNonNullObject(ast.thunk(), memo, visiting)
+  } else if (SchemaAST.isUnion(ast)) {
+    result = Arr.some(ast.types, (member) => acceptsNonNullObject(member, memo, visiting))
+  } else {
+    result = SchemaAST.isObjects(ast) ||
+      SchemaAST.isArrays(ast) ||
+      SchemaAST.isDeclaration(ast) ||
+      SchemaAST.isObjectKeyword(ast) ||
+      SchemaAST.isAny(ast) ||
+      SchemaAST.isUnknown(ast)
+  }
+  visiting.delete(ast)
+  memo.set(ast, result)
+  return result
+}
+
+const isOpaqueAst = (ast: SchemaAST.AST): boolean =>
+  SchemaAST.isUnknown(ast) || SchemaAST.isAny(ast) || SchemaAST.isObjectKeyword(ast)
+
+const directChildrenOf = (ast: SchemaAST.AST): ReadonlyArray<SchemaAST.AST> => {
+  if (SchemaAST.isSuspend(ast)) return [ast.thunk()]
+  if (SchemaAST.isObjects(ast)) {
+    const children: Array<SchemaAST.AST> = []
+    for (const prop of ast.propertySignatures) children.push(prop.type)
+    for (const idx of ast.indexSignatures) children.push(idx.type)
+    return children
+  }
+  if (SchemaAST.isArrays(ast)) return [...ast.elements, ...ast.rest]
+  if (SchemaAST.isDeclaration(ast)) return ast.typeParameters
+  if (SchemaAST.isUnion(ast)) return ast.types
+  return []
+}
+
+const flattenUnionLeaves = (
+  ast: SchemaAST.AST,
+  out: Array<SchemaAST.AST> = [],
+  seen: Set<SchemaAST.AST> = new Set()
+): ReadonlyArray<SchemaAST.AST> => {
+  if (seen.has(ast)) return out
+  seen.add(ast)
+  if (SchemaAST.isSuspend(ast)) {
+    flattenUnionLeaves(ast.thunk(), out, seen)
+  } else if (SchemaAST.isUnion(ast)) {
+    for (const member of ast.types) flattenUnionLeaves(member, out, seen)
+  } else {
+    out.push(ast)
+  }
+  return out
+}
+
+const acceptsSymbolKey = (ast: SchemaAST.AST, seen: Set<SchemaAST.AST> = new Set()): boolean => {
+  if (seen.has(ast)) return false
+  seen.add(ast)
+  if (SchemaAST.isSuspend(ast)) return acceptsSymbolKey(ast.thunk(), seen)
+  if (SchemaAST.isUnion(ast)) return Arr.some(ast.types, (member) => acceptsSymbolKey(member, seen))
+  return SchemaAST.isSymbol(ast) || SchemaAST.isUniqueSymbol(ast)
+}
+
+const flattenAllUnionLeaves = (asts: ReadonlyArray<SchemaAST.AST>): ReadonlyArray<SchemaAST.AST> => {
+  const out: Array<SchemaAST.AST> = []
+  const seen = new Set<SchemaAST.AST>()
+  for (const ast of asts) flattenUnionLeaves(ast, out, seen)
+  return out
+}
+
+const validateNoOpaqueOverlap = (
+  asts: ReadonlyArray<SchemaAST.AST>,
+  hasStructural: ReadonlyMap<SchemaAST.AST, boolean>,
+  actionName: string,
+  tag: string,
+  fieldName: string,
+  visitedSets: Set<string> = new Set(),
+  astIds: Map<SchemaAST.AST, number> = new Map()
+): void => {
+  const leaves = flattenAllUnionLeaves(asts)
+  if (leaves.length < 2) return
+  const ids = Arr.map(leaves, (l) => {
+    let id = astIds.get(l)
+    if (id === undefined) {
+      id = astIds.size
+      astIds.set(l, id)
+    }
+    return id
+  })
+  const key = Arr.join(Arr.map(Arr.sort(ids, Num.Order), String), ",")
+  if (visitedSets.has(key)) return
+  visitedSets.add(key)
+
+  const structural = Arr.filter(leaves, (l) => hasStructural.get(l) === true)
+  if (structural.length === 0) return
+  if (Arr.some(leaves, isOpaqueAst)) {
+    throw new Error(
+      `Permission: "${actionName}" view "${tag}" field "${fieldName}" cannot combine a struct, class, or array with an opaque schema (Unknown, Any, or ObjectKeyword) in a union`
+    )
+  }
+
+  const objBranches = Arr.filter(structural, SchemaAST.isObjects)
+  if (objBranches.length > 1) {
+    const propTypes = new Map<PropertyKey, Array<SchemaAST.AST>>()
+    const indexTypes: Array<SchemaAST.AST> = []
+    for (const branch of objBranches) {
+      for (const prop of branch.propertySignatures) {
+        let list = propTypes.get(prop.name)
+        if (list === undefined) {
+          list = []
+          propTypes.set(prop.name, list)
+        }
+        list.push(prop.type)
+      }
+      for (const idx of branch.indexSignatures) {
+        if (!SchemaAST.isSymbol(idx.parameter)) indexTypes.push(idx.type)
+      }
+    }
+    for (const types of propTypes.values()) {
+      const merged = indexTypes.length > 0 ? [...types, ...indexTypes] : types
+      validateNoOpaqueOverlap(merged, hasStructural, actionName, tag, fieldName, visitedSets, astIds)
+    }
+    if (indexTypes.length > 1) {
+      validateNoOpaqueOverlap(indexTypes, hasStructural, actionName, tag, fieldName, visitedSets, astIds)
+    }
+  }
+
+  const arrBranches = Arr.filter(structural, SchemaAST.isArrays)
+  if (arrBranches.length > 1) {
+    const allItemTypes: Array<SchemaAST.AST> = []
+    for (const branch of arrBranches) {
+      for (const elem of branch.elements) allItemTypes.push(elem)
+      for (const rest of branch.rest) allItemTypes.push(rest)
+    }
+    validateNoOpaqueOverlap(allItemTypes, hasStructural, actionName, tag, fieldName, visitedSets, astIds)
+  }
+}
+
+interface FieldAstAnalysis {
+  readonly needsSanitize: ReadonlyMap<SchemaAST.AST, boolean>
+  readonly hasStructural: ReadonlyMap<SchemaAST.AST, boolean>
+  readonly primitiveBranchGuards: ReadonlyMap<SchemaAST.AST, ReadonlyArray<(u: unknown) => boolean>>
+  readonly declarationGuards: ReadonlyMap<SchemaAST.AST, (u: unknown) => boolean>
+}
+
+const analyzeFieldAst = (
+  rootAst: SchemaAST.AST,
+  actionName: string,
+  tag: string,
+  fieldName: string
+): FieldAstAnalysis => {
+  // Collect all reachable AST nodes (cycle-safe, DAG-safe)
+  const nodes: Array<SchemaAST.AST> = []
+  const visited = new Set<SchemaAST.AST>()
+  const collect = (ast: SchemaAST.AST): void => {
+    if (visited.has(ast)) return
+    visited.add(ast)
+    nodes.push(ast)
+    for (const child of directChildrenOf(ast)) collect(child)
+  }
+  collect(rootAst)
+
+  // Compute exact least fixed points:
+  // - needsSanitize: empty Objects (Effect's make returns them untouched) or Class declarations
+  //   (Effect's make short-circuits instanceof checks, which would preserve subclass/extra fields).
+  // - hasStructural: any Objects, Class, or Arrays (must enforce own-data-property reads so
+  //   nested getters cannot execute during viewSchema.make).
+  const needsSanitize = new Map<SchemaAST.AST, boolean>()
+  const hasStructural = new Map<SchemaAST.AST, boolean>()
+  for (const node of nodes) {
+    const emptyOrClass = isEmptyObjectsAst(node) || isClassDeclaration(node)
+    needsSanitize.set(node, emptyOrClass)
+    hasStructural.set(node, emptyOrClass || SchemaAST.isObjects(node) || SchemaAST.isArrays(node))
+  }
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const node of nodes) {
+      const children = directChildrenOf(node)
+      if (needsSanitize.get(node) !== true && Arr.some(children, (c) => needsSanitize.get(c) === true)) {
+        needsSanitize.set(node, true)
+        changed = true
+      }
+      if (hasStructural.get(node) !== true && Arr.some(children, (c) => hasStructural.get(c) === true)) {
+        hasStructural.set(node, true)
+        changed = true
+      }
+    }
+  }
+
+  const primitiveBranchGuards = new Map<SchemaAST.AST, ReadonlyArray<(u: unknown) => boolean>>()
+  const declarationGuards = new Map<SchemaAST.AST, (u: unknown) => boolean>()
+
+  // Reject unsupported container shapes and precompile exact primitive/declaration guards
+  for (const node of nodes) {
+    if (SchemaAST.isDeclaration(node) && !isClassDeclaration(node)) {
+      if (Arr.some(node.typeParameters, (tp) => hasStructural.get(tp) === true)) {
+        throw new Error(
+          `Permission: "${actionName}" view "${tag}" field "${fieldName}" wraps a struct, class, or array inside an unsupported declaration; use Schema.Struct, Schema.Class, Schema.Array, Schema.Tuple, Schema.Record, or Schema.NullOr`
+        )
+      }
+      declarationGuards.set(node, Schema.is(Schema.make(node)))
+    } else if (SchemaAST.isUnion(node)) {
+      const leaves = flattenUnionLeaves(node)
+      if (needsSanitize.get(node) === true) {
+        let objectBranchCount = 0
+        const primGuards: Array<(u: unknown) => boolean> = []
+        for (const leaf of leaves) {
+          if (acceptsNonNullObject(leaf)) {
+            objectBranchCount++
+          } else {
+            primGuards.push(Schema.is(Schema.make(leaf)))
+          }
+        }
+        if (objectBranchCount > 1) {
+          throw new Error(
+            `Permission: "${actionName}" view "${tag}" field "${fieldName}" cannot combine an empty struct or class with another object type in a union`
+          )
+        }
+        primitiveBranchGuards.set(node, primGuards)
+      } else if (hasStructural.get(node) === true) {
+        validateNoOpaqueOverlap(leaves, hasStructural, actionName, tag, fieldName)
+      }
+    } else if (SchemaAST.isObjects(node) && node.indexSignatures.length > 0) {
+      let stringIndexCount = 0
+      let stringIndexAcceptsObject = false
+      for (const idx of node.indexSignatures) {
+        if (acceptsSymbolKey(idx.parameter)) {
+          throw new Error(
+            `Permission: "${actionName}" view "${tag}" field "${fieldName}" must not declare symbol index signatures`
+          )
+        }
+        stringIndexCount++
+        if (needsSanitize.get(idx.type) === true || acceptsNonNullObject(idx.type)) {
+          stringIndexAcceptsObject = true
+        }
+      }
+      if (stringIndexCount > 1 && stringIndexAcceptsObject) {
+        throw new Error(
+          `Permission: "${actionName}" view "${tag}" field "${fieldName}" cannot combine multiple string index signatures when any accepts object values`
+        )
+      }
+    }
+  }
+
+  return { needsSanitize, hasStructural, primitiveBranchGuards, declarationGuards }
+}
+
+const arrayItemAstAt = (ast: SchemaAST.Arrays, index: number, length: number): SchemaAST.AST | undefined => {
+  const leading = ast.elements.length
+  if (index < leading) return ast.elements[index]
+  const trailing = ast.rest.length > 1 ? ast.rest.length - 1 : 0
+  const trailingStart = Math.max(leading, length - trailing)
+  if (trailing > 0 && index >= trailingStart) {
+    return ast.rest[1 + (index - trailingStart)]
+  }
+  return ast.rest[0]
+}
+
+const readArrayElement = (arr: ReadonlyArray<unknown>, index: number): unknown => {
+  const desc = Object.getOwnPropertyDescriptor(arr, index)
+  if (desc === undefined) {
+    throw new Error("Sparse array element cannot be projected")
+  }
+  if (!("value" in desc)) {
+    throw new Error("Accessor array element cannot be projected")
+  }
+  return desc.value
+}
+
+const sanitizeObjectsNode = (
+  ast: SchemaAST.Objects,
+  value: object,
+  analysis: FieldAstAnalysis
+): Record<PropertyKey, unknown> => {
+  const out: Record<PropertyKey, unknown> = {}
+  const handled = new Set<PropertyKey>()
+  for (const prop of ast.propertySignatures) {
+    handled.add(prop.name)
+    const desc = Object.getOwnPropertyDescriptor(value, prop.name)
+    if (desc === undefined) {
+      if (!SchemaAST.isOptional(prop.type)) {
+        throw new Error("Missing required nested property")
+      }
+      continue
+    }
+    if (!("value" in desc)) {
+      throw new Error("Accessor property cannot be projected")
+    }
+    Object.defineProperty(out, prop.name, {
+      value: sanitizeNested(prop.type, desc.value, analysis),
+      enumerable: true,
+      writable: true,
+      configurable: true
+    })
+  }
+  if (ast.indexSignatures.length > 0) {
+    const stringIndices = Arr.filter(ast.indexSignatures, (idx) => !SchemaAST.isSymbol(idx.parameter))
+    if (stringIndices.length > 0) {
+      const valueType = stringIndices.length === 1 ? stringIndices[0].type : undefined
+      for (const key of Record.keys(value as Record<string, unknown>)) {
+        if (handled.has(key)) continue
+        const desc = Object.getOwnPropertyDescriptor(value, key)
+        if (desc !== undefined) {
+          if (!("value" in desc)) {
+            throw new Error("Accessor property cannot be projected")
+          }
+          Object.defineProperty(out, key, {
+            value: valueType !== undefined ? sanitizeNested(valueType, desc.value, analysis) : desc.value,
+            enumerable: true,
+            writable: true,
+            configurable: true
+          })
+        }
+      }
+    }
+  }
+  return out
+}
+
+const assertNoAccessorsInNested = (types: ReadonlyArray<SchemaAST.AST>, nested: unknown): void => {
+  if (nested === null || typeof nested !== "object") return
+  const leaves = flattenAllUnionLeaves(types)
+  if (Arr.isArray(nested)) {
+    const arrLeaves = Arr.filter(leaves, SchemaAST.isArrays)
+    if (arrLeaves.length > 0) {
+      assertNoAccessorsForArrayBranches(arrLeaves, nested)
+    }
+    return
+  }
+  const objLeaves = Arr.filter(leaves, SchemaAST.isObjects)
+  if (objLeaves.length > 0) {
+    assertNoAccessorsForObjectBranches(objLeaves, nested)
+  }
+}
+
+const assertNoAccessorsForArrayBranches = (
+  branches: ReadonlyArray<SchemaAST.Arrays>,
+  value: ReadonlyArray<unknown>
+): void => {
+  for (let i = 0; i < value.length; i++) {
+    const elem = readArrayElement(value, i)
+    const itemAsts: Array<SchemaAST.AST> = []
+    for (const branch of branches) {
+      const itemAst = arrayItemAstAt(branch, i, value.length)
+      if (itemAst !== undefined) itemAsts.push(itemAst)
+    }
+    if (itemAsts.length > 0) {
+      assertNoAccessorsInNested(itemAsts, elem)
+    }
+  }
+}
+
+const assertNoAccessorsForObjectBranches = (
+  branches: ReadonlyArray<SchemaAST.Objects>,
+  value: object
+): void => {
+  const propTypes = new Map<PropertyKey, Array<SchemaAST.AST>>()
+  let hasStringIndex = false
+  const indexTypes: Array<SchemaAST.AST> = []
+  for (const branch of branches) {
+    for (const prop of branch.propertySignatures) {
+      let list = propTypes.get(prop.name)
+      if (list === undefined) {
+        list = []
+        propTypes.set(prop.name, list)
+      }
+      list.push(prop.type)
+    }
+    for (const idx of branch.indexSignatures) {
+      if (!SchemaAST.isSymbol(idx.parameter)) {
+        hasStringIndex = true
+        indexTypes.push(idx.type)
+      }
+    }
+  }
+  for (const [name, types] of propTypes) {
+    const desc = Object.getOwnPropertyDescriptor(value, name)
+    if (desc === undefined) {
+      // `in` checks the prototype chain without invoking getters, preventing inherited accessors
+      // from executing if Effect's struct branch inspects this key.
+      if (name in value) {
+        throw new Error("Inherited property matching sibling struct branch cannot be projected")
+      }
+      continue
+    }
+    if (!("value" in desc)) {
+      throw new Error("Accessor property cannot be projected")
+    }
+    assertNoAccessorsInNested(hasStringIndex ? [...types, ...indexTypes] : types, desc.value)
+  }
+  if (hasStringIndex) {
+    for (const key of Record.keys(value as Record<string, unknown>)) {
+      if (propTypes.has(key)) continue
+      const desc = Object.getOwnPropertyDescriptor(value, key)
+      if (desc === undefined) continue
+      if (!("value" in desc)) {
+        throw new Error("Accessor property cannot be projected")
+      }
+      assertNoAccessorsInNested(indexTypes, desc.value)
+    }
+  }
+}
+
+const sanitizeAcross = (
+  asts: ReadonlyArray<SchemaAST.AST>,
+  val: unknown,
+  analysis: FieldAstAnalysis
+): unknown => {
+  const leaves = flattenAllUnionLeaves(asts)
+  const structural = Arr.filter(leaves, (a) => analysis.hasStructural.get(a) === true)
+  if (structural.length === 0) return val
+  if (val === null || typeof val !== "object") {
+    if (structural.length === leaves.length && structural.length === 1) {
+      return sanitizeNested(structural[0], val, analysis)
+    }
+    return val
+  }
+  const objBranches = Arr.filter(structural, SchemaAST.isObjects)
+  const arrBranches = Arr.filter(structural, SchemaAST.isArrays)
+  for (const leaf of leaves) {
+    const declGuard = analysis.declarationGuards.get(leaf)
+    if (declGuard !== undefined && declGuard(val)) {
+      if (Arr.isArray(val) && arrBranches.length > 0) {
+        assertNoAccessorsForArrayBranches(arrBranches, val)
+      }
+      if (objBranches.length > 0) {
+        assertNoAccessorsForObjectBranches(objBranches, val)
+      }
+      return val
+    }
+  }
+  if (Arr.isArray(val)) {
+    if (arrBranches.length === 1) return sanitizeNested(arrBranches[0], val, analysis)
+    if (arrBranches.length > 1) return sanitizeCleanArrayUnion(arrBranches, val, analysis)
+    return val
+  }
+  if (objBranches.length === 1 && structural.length === leaves.length) {
+    return sanitizeNested(objBranches[0], val, analysis)
+  }
+  if (objBranches.length > 0) return sanitizeCleanObjectUnion(objBranches, val, analysis)
+  return val
+}
+
+const sanitizeCleanArrayUnion = (
+  branches: ReadonlyArray<SchemaAST.Arrays>,
+  value: ReadonlyArray<unknown>,
+  analysis: FieldAstAnalysis
+): Array<unknown> => {
+  const out: Array<unknown> = []
+  for (let i = 0; i < value.length; i++) {
+    const elem = readArrayElement(value, i)
+    const itemAsts: Array<SchemaAST.AST> = []
+    for (const branch of branches) {
+      const itemAst = arrayItemAstAt(branch, i, value.length)
+      if (itemAst !== undefined) itemAsts.push(itemAst)
+    }
+    out.push(itemAsts.length > 0 ? sanitizeAcross(itemAsts, elem, analysis) : elem)
+  }
+  return out
+}
+
+const sanitizeCleanObjectUnion = (
+  branches: ReadonlyArray<SchemaAST.Objects>,
+  value: object,
+  analysis: FieldAstAnalysis
+): Record<PropertyKey, unknown> => {
+  const out: Record<PropertyKey, unknown> = {}
+  const propTypes = new Map<PropertyKey, Array<SchemaAST.AST>>()
+  let hasStringIndex = false
+  const indexTypes: Array<SchemaAST.AST> = []
+  for (const branch of branches) {
+    for (const prop of branch.propertySignatures) {
+      let list = propTypes.get(prop.name)
+      if (list === undefined) {
+        list = []
+        propTypes.set(prop.name, list)
+      }
+      list.push(prop.type)
+    }
+    for (const idx of branch.indexSignatures) {
+      if (!SchemaAST.isSymbol(idx.parameter)) {
+        hasStringIndex = true
+        indexTypes.push(idx.type)
+      }
+    }
+  }
+  for (const [name, types] of propTypes) {
+    const desc = Object.getOwnPropertyDescriptor(value, name)
+    if (desc === undefined) continue
+    if (!("value" in desc)) {
+      throw new Error("Accessor property cannot be projected")
+    }
+    Object.defineProperty(out, name, {
+      value: sanitizeAcross(hasStringIndex ? [...types, ...indexTypes] : types, desc.value, analysis),
+      enumerable: true,
+      writable: true,
+      configurable: true
+    })
+  }
+  if (hasStringIndex) {
+    for (const key of Record.keys(value as Record<string, unknown>)) {
+      if (propTypes.has(key)) continue
+      const desc = Object.getOwnPropertyDescriptor(value, key)
+      if (desc === undefined) continue
+      if (!("value" in desc)) {
+        throw new Error("Accessor property cannot be projected")
+      }
+      Object.defineProperty(out, key, {
+        value: sanitizeAcross(indexTypes, desc.value, analysis),
+        enumerable: true,
+        writable: true,
+        configurable: true
+      })
+    }
+  }
+  return out
+}
+
+const sanitizeNested = (
+  ast: SchemaAST.AST,
+  value: unknown,
+  analysis: FieldAstAnalysis
+): unknown => {
+  if (analysis.hasStructural.get(ast) !== true) return value
+  if (SchemaAST.isSuspend(ast)) return sanitizeNested(ast.thunk(), value, analysis)
+  if (isEmptyObjectsAst(ast)) {
+    if (value === null || typeof value !== "object") {
+      throw new Error("Non-object value cannot be projected into empty struct")
+    }
+    return {}
+  }
+  if (SchemaAST.isDeclaration(ast) && isClassDeclaration(ast)) {
+    if (value === null || typeof value !== "object") {
+      throw new Error("Non-object value cannot be projected into class")
+    }
+    const inner = ast.typeParameters[0] as SchemaAST.Objects
+    if (isEmptyObjectsAst(inner)) return {}
+    if (Arr.isArray(value)) {
+      throw new Error("Array value cannot be projected into class")
+    }
+    return sanitizeObjectsNode(inner, value, analysis)
+  }
+  if (SchemaAST.isObjects(ast)) {
+    if (value === null || typeof value !== "object" || Arr.isArray(value)) {
+      throw new Error("Non-object value cannot be projected into struct")
+    }
+    return sanitizeObjectsNode(ast, value, analysis)
+  }
+  if (SchemaAST.isArrays(ast)) {
+    if (!Arr.isArray(value)) return value
+    const out: Array<unknown> = []
+    for (let i = 0; i < value.length; i++) {
+      const elem = readArrayElement(value, i)
+      const itemAst = arrayItemAstAt(ast, i, value.length)
+      out.push(itemAst !== undefined ? sanitizeNested(itemAst, elem, analysis) : elem)
+    }
+    return out
+  }
+  if (SchemaAST.isUnion(ast)) {
+    if (analysis.needsSanitize.get(ast) === true) {
+      if (value === null || typeof value !== "object") {
+        // Validate against exact compiled primitive leaf branches (including nested unions & refinements)
+        const primGuards = analysis.primitiveBranchGuards.get(ast) ?? []
+        if (Arr.some(primGuards, (guard) => guard(value))) {
+          return value
+        }
+        throw new Error("Non-object value cannot be projected into union with empty struct or class")
+      }
+      // Guaranteed at most one object-accepting leaf by analyzeFieldAst
+      for (const leaf of flattenUnionLeaves(ast)) {
+        if (acceptsNonNullObject(leaf)) {
+          return sanitizeNested(leaf, value, analysis)
+        }
+      }
+      return value
+    }
+    return sanitizeAcross(flattenUnionLeaves(ast), value, analysis)
+  }
+  return value
+}
+
+interface CompiledViewField {
+  readonly name: string
+  readonly isOptional: boolean
+  readonly sanitize: ((value: unknown) => unknown) | undefined
+}
+
+const compileViews = (
+  actionName: string,
+  resourceSchema: Schema.Top | undefined,
+  rawViews: ReadonlyArray<View<any, any>>
+): ReadonlyArray<ActionView> => {
+  if (resourceSchema === undefined) {
+    throw new Error(`Permission: "${actionName}" cannot declare views without a resource schema`)
+  }
+  const resourceFields = (resourceSchema as { readonly fields?: Record<string, unknown> }).fields
+  if (resourceFields === undefined || resourceFields === null || typeof resourceFields !== "object") {
+    throw new Error(`Permission: "${actionName}" uses views, so its resource schema must expose fields`)
+  }
+  if (!Arr.isArray(rawViews) || rawViews.length === 0) {
+    throw new Error(`Permission: "${actionName}" views must be a non-empty array`)
+  }
+  const resourceTag = extractTagLiteral(resourceSchema)
+  const seenTags = new Set<string>()
+  const compiled: Array<ActionView> = []
+  for (let i = 0; i < rawViews.length; i++) {
+    const entry = rawViews[i]
+    if (entry === null || typeof entry !== "object" || entry.schema === undefined || entry.when === undefined) {
+      throw new Error(`Permission: "${actionName}" view at index ${i} needs { schema, when }`)
+    }
+    const viewSchema = entry.schema as HasFields
+    const viewFields = (viewSchema as { readonly fields?: Record<string, unknown> }).fields
+    if (
+      viewFields === undefined ||
+      viewFields === null ||
+      typeof viewFields !== "object" ||
+      typeof viewSchema.make !== "function"
+    ) {
+      throw new Error(`Permission: "${actionName}" view at index ${i} schema must expose fields and make`)
+    }
+    if (Object.getOwnPropertySymbols(viewFields).length > 0) {
+      throw new Error(`Permission: "${actionName}" view at index ${i} must not declare symbol fields`)
+    }
+    const tag = extractTagLiteral(viewSchema)
+    if (tag === undefined) {
+      throw new Error(
+        `Permission: "${actionName}" view at index ${i} must declare a required literal string _tag (use Schema.TaggedClass or Schema.TaggedStruct)`
+      )
+    }
+    if (resourceTag !== undefined && tag === resourceTag) {
+      throw new Error(`Permission: "${actionName}" view "${tag}" must not reuse resource _tag "${resourceTag}"`)
+    }
+    if (seenTags.has(tag)) {
+      throw new Error(`Permission: "${actionName}" declares duplicate view _tag "${tag}"`)
+    }
+    seenTags.add(tag)
+    const dataFields = Arr.filter(Record.keys(viewFields), (key) => key !== "_tag")
+    const compiledFields: Array<CompiledViewField> = []
+    for (const field of dataFields) {
+      if (!Record.has(resourceFields, field)) {
+        throw new Error(
+          `Permission: "${actionName}" view "${tag}" references field "${field}" not present on resource schema`
+        )
+      }
+      const fieldSchema = viewFields[field] as { readonly ast?: SchemaAST.AST } | undefined
+      const fieldAst = fieldSchema?.ast
+      const isOptional = fieldAst !== undefined && SchemaAST.isOptional(fieldAst)
+      const analysis = fieldAst !== undefined ? analyzeFieldAst(fieldAst, actionName, tag, field) : undefined
+      const needsCheck = fieldAst !== undefined && analysis?.hasStructural.get(fieldAst) === true
+      compiledFields.push({
+        name: field,
+        isOptional,
+        sanitize: needsCheck && fieldAst !== undefined && analysis !== undefined
+          ? (value) => sanitizeNested(fieldAst, value, analysis)
+          : undefined
+      })
+    }
+    if (!Condition.isCondition(entry.when) && !Condition.isRef(entry.when)) {
+      throw new Error(`Permission: "${actionName}" view "${tag}" needs a condition or boolean ref for "when"`)
+    }
+    const when = toCondition(entry.when)
+    const project = (resource: unknown): unknown => {
+      if (resource === null || typeof resource !== "object") {
+        throw new Error(`Permission: cannot project view "${tag}" for action "${actionName}" from non-object resource`)
+      }
+      const input: Record<string, unknown> = {}
+      Object.defineProperty(input, "_tag", {
+        value: tag,
+        enumerable: true,
+        writable: true,
+        configurable: true
+      })
+      for (const field of compiledFields) {
+        let desc: PropertyDescriptor | undefined
+        try {
+          desc = Object.getOwnPropertyDescriptor(resource, field.name)
+        } catch {
+          throw new Error(
+            `Permission: failed to read property "${field.name}" while projecting view "${tag}" for action "${actionName}"`
+          )
+        }
+        if (desc === undefined) {
+          if (!field.isOptional) {
+            throw new Error(
+              `Permission: view "${tag}" for action "${actionName}" missing required property "${field.name}"`
+            )
+          }
+          continue
+        }
+        if (!("value" in desc)) {
+          throw new Error(
+            `Permission: view "${tag}" for action "${actionName}" cannot read accessor property "${field.name}"`
+          )
+        }
+        let value: unknown = desc.value
+        if (field.sanitize !== undefined) {
+          try {
+            value = field.sanitize(value)
+          } catch {
+            throw new Error(
+              `Permission: failed to sanitize field "${field.name}" for view "${tag}" on action "${actionName}"`
+            )
+          }
+        }
+        Object.defineProperty(input, field.name, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true
+        })
+      }
+      let result: unknown
+      try {
+        result = viewSchema.make(input)
+      } catch {
+        throw new Error(`Permission: failed to project view "${tag}" for action "${actionName}"`)
+      }
+      if (result === null || typeof result !== "object") {
+        throw new Error(`Permission: view "${tag}" for action "${actionName}" produced a non-object value`)
+      }
+      let resultTag: PropertyDescriptor | undefined
+      try {
+        resultTag = Object.getOwnPropertyDescriptor(result, "_tag")
+      } catch {
+        throw new Error(`Permission: failed to verify _tag for view "${tag}" on action "${actionName}"`)
+      }
+      if (resultTag === undefined || !("value" in resultTag) || resultTag.value !== tag) {
+        throw new Error(`Permission: view "${tag}" for action "${actionName}" produced unexpected _tag`)
+      }
+      return result
+    }
+    compiled.push({
+      name: tag,
+      schema: viewSchema,
+      fields: dataFields,
+      when,
+      project
+    })
+  }
+  return compiled
+}
+
 const normalizeRule = (
   actionName: string,
-  rule: Rule
-): { readonly check: Condition.Condition<any>; readonly forbid: Condition.Condition<any> | undefined } => {
+  rule: unknown,
+  resourceSchema: Schema.Top | undefined,
+  allowViews: boolean
+): {
+  readonly check: Condition.Condition<any>
+  readonly forbid: Condition.Condition<any> | undefined
+  readonly views: ReadonlyArray<ActionView> | undefined
+} => {
+  if (rule === null || typeof rule !== "object") {
+    throw new Error(`Permission: "${actionName}" needs a condition or rule object`)
+  }
   if (Condition.isCondition(rule) || Condition.isRef(rule)) {
-    return { check: toCondition(rule), forbid: undefined }
+    if ("check" in rule || "forbid" in rule || "views" in rule) {
+      throw new Error(
+        `Permission: "${actionName}" cannot mix a Condition or Ref directly with rule object properties (check, forbid, views)`
+      )
+    }
+    return { check: toCondition(rule as Condition.Input<any>), forbid: undefined, views: undefined }
   }
-  if (rule === null || typeof rule !== "object" || !("check" in rule) || rule.check === undefined) {
-    throw new Error(`Permission: "${actionName}" needs a condition or { check, forbid? }`)
+  const obj = rule as Record<string, unknown>
+  for (const key of Record.keys(obj)) {
+    if (key !== "check" && key !== "forbid" && key !== "views") {
+      throw new Error(
+        `Permission: "${actionName}" rule object has unexpected property "${key}"; expected only check, forbid, or views`
+      )
+    }
   }
+  const hasViews = obj.views !== undefined
+  if (hasViews && !allowViews) {
+    throw new Error(`Permission: "${actionName}" cannot declare views in this rule builder`)
+  }
+  const hasCheck = obj.check !== undefined
+  if (!hasCheck && !hasViews) {
+    throw new Error(`Permission: "${actionName}" needs a condition, { check, forbid? }, or { check?, forbid?, views }`)
+  }
+  const views = hasViews
+    ? compileViews(actionName, resourceSchema, obj.views as ReadonlyArray<View<any, any>>)
+    : undefined
   return {
-    check: toCondition(rule.check),
-    forbid: rule.forbid === undefined ? undefined : toCondition(rule.forbid)
+    check: hasCheck ? toCondition(obj.check as Condition.Input<any>) : Condition.always,
+    forbid: obj.forbid === undefined ? undefined : toCondition(obj.forbid as Condition.Input<any>),
+    views
   }
 }
 
@@ -385,15 +1424,17 @@ const RulesVariance = {
   _Id: (_: any) => _,
   _S: (_: never) => _,
   _Actions: (_: never) => _,
-  _Globals: (_: never) => _,
-  _R: (_: never) => _
+  _Capabilities: (_: never) => _,
+  _R: (_: never) => _,
+  _Views: (_: never) => _
 }
 
 const compileActions = (
   caller: string,
   name: string,
   schema: Schema.Top | undefined,
-  defined: Readonly<Record<string, Rule>>
+  defined: Readonly<Record<string, unknown>>,
+  allowViews: boolean
 ): ReadonlyMap<string, Action> => {
   if (name.length === 0) {
     throw new Error(`Permission.${caller}: name must not be empty`)
@@ -404,12 +1445,13 @@ const compileActions = (
       throw new Error(`Permission.${caller}: action key under "${name}" must not be empty`)
     }
     const actionName = `${name}:${key}`
-    const { check, forbid } = normalizeRule(actionName, rule)
+    const { check, forbid, views } = normalizeRule(actionName, rule, schema, allowViews)
     compiled.set(actionName, {
       name: actionName,
       resource: schema,
       check,
-      forbid
+      forbid,
+      views
     })
   }
   return compiled
@@ -420,7 +1462,7 @@ const makeResourceInput = (): ResourceInput<any, any, any> => ({
   custom: Condition.custom
 })
 
-const makeActionsInput = (): ActionsInput<any, any> => ({
+const makeCapabilitiesInput = (): CapabilitiesInput<any, any> => ({
   principal: Condition.refs<unknown, unknown>().principal as any,
   // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- custom conditions accept any caller error and wrap it in CustomConditionError
   custom: (name, evaluate) => Condition.custom(name, ({ principal }) => evaluate({ principal }))
@@ -437,7 +1479,13 @@ const makeActionsInput = (): ActionsInput<any, any> => ({
  * so shared conditions can be bound to local variables and reused directly.
  *
  * Simple rules can return a condition or boolean reference directly; use
- * `{ check, forbid }` when an action also has an override denial rule.
+ * `{ check, forbid }` when an action also has an override denial rule, or a
+ * {@link ResourceRule} with `{ check?, forbid?, views }` to project the
+ * resource into an ordered union of tagged view schemas (widest to narrowest).
+ *
+ * View-bearing actions return the matched view from `Policy.require` and
+ * `Policy.filter`, and are disallowed on `Policy.guard` so handlers must
+ * consume the projected value instead of the raw resource.
  *
  * **Example** (Declaring resource rules)
  *
@@ -477,14 +1525,21 @@ export const resource = <
   Id extends string,
   const Name extends string,
   S extends Schema.Top,
-  const Actions extends { readonly [K in keyof Actions]: Rule }
+  const Actions extends { readonly [K in keyof Actions]: ValidResourceRule<S, Actions[K]> }
 >(
   _principal: Context.Key<I, Principal.Principal<A, Id>>,
   name: Name,
   schema: S,
   define: (input: ResourceInput<A, Id, S["Type"]>) => Actions
-): ResourceRules<A, Id, S, `${Name}:${keyof Actions & string}`, RulesServices<Actions>> => {
-  const compiled = compileActions("resource", name, schema, define(makeResourceInput() as any))
+): ResourceRules<
+  A,
+  Id,
+  S,
+  `${Name}:${keyof Actions & string}`,
+  RulesServices<Actions>,
+  ViewOutputs<Name, Actions, S["Type"]>
+> => {
+  const compiled = compileActions("resource", name, schema, define(makeResourceInput() as any), true)
   return {
     [RulesTypeId]: RulesVariance as any,
     name,
@@ -510,12 +1565,19 @@ export interface Scoped<A, Id extends string, Base extends Schema.Top, BaseR = n
   readonly resource: <
     const Name extends string,
     S extends Schema.Top & { readonly Type: Base["Type"] },
-    const Actions extends { readonly [K in keyof Actions]: Rule }
+    const Actions extends { readonly [K in keyof Actions]: ValidResourceRule<S, Actions[K]> }
   >(
     name: Name,
     schema: S,
     define: (input: ResourceInput<A, Id, S["Type"]>) => Actions
-  ) => ResourceRules<A, Id, S, `${Name}:${keyof Actions & string}`, BaseR | RulesServices<Actions>>
+  ) => ResourceRules<
+    A,
+    Id,
+    S,
+    `${Name}:${keyof Actions & string}`,
+    BaseR | RulesServices<Actions>,
+    ViewOutputs<Name, Actions, S["Type"]>
+  >
 }
 
 /**
@@ -532,10 +1594,13 @@ export interface Scoped<A, Id extends string, Base extends Schema.Top, BaseR = n
  *
  * Every action declared via `builder.resource(...)` gets its `check` combined
  * with the base scope via `Condition.and`. If the base scope also specifies a
- * `forbid`, it is combined with each action's `forbid` via `Condition.or`.
+ * `forbid`, it is combined with each action's `forbid` via `Condition.or`. Any
+ * `views` declared on an action are preserved and evaluated only after the
+ * combined `forbid` and `check` succeed. The base scope itself uses {@link Rule}
+ * and cannot declare `views`.
  *
  * The returned rule sets are ordinary {@link ResourceRules} and mix freely
- * with unscoped {@link resource} and {@link actions} rule sets in
+ * with unscoped {@link resource} and {@link capabilities} rule sets in
  * {@link policy}.
  *
  * **Example** (Enforcing tenant isolation across resources)
@@ -584,18 +1649,25 @@ export const scoped = <
   _base: Base,
   defineScope: (input: ResourceInput<A, Id, Base["Type"]>) => Scope
 ): Scoped<A, Id, Base, RuleServices<Scope>> => {
-  const baseRule = normalizeRule("scope", defineScope(makeResourceInput() as any))
+  const baseRule = normalizeRule("scope", defineScope(makeResourceInput() as any), undefined, false)
   return {
     resource: <
       const Name extends string,
       S extends Schema.Top & { readonly Type: Base["Type"] },
-      const Actions extends { readonly [K in keyof Actions]: Rule }
+      const Actions extends { readonly [K in keyof Actions]: ValidResourceRule<S, Actions[K]> }
     >(
       name: Name,
       schema: S,
       define: (input: ResourceInput<A, Id, S["Type"]>) => Actions
-    ): ResourceRules<A, Id, S, `${Name}:${keyof Actions & string}`, RuleServices<Scope> | RulesServices<Actions>> => {
-      const raw = compileActions("resource", name, schema, define(makeResourceInput() as any))
+    ): ResourceRules<
+      A,
+      Id,
+      S,
+      `${Name}:${keyof Actions & string}`,
+      RuleServices<Scope> | RulesServices<Actions>,
+      ViewOutputs<Name, Actions, S["Type"]>
+    > => {
+      const raw = compileActions("resource", name, schema, define(makeResourceInput() as any), true)
       const merged = new Map<string, Action>()
       for (const [actionName, action] of raw) {
         const forbid = baseRule.forbid === undefined
@@ -604,8 +1676,7 @@ export const scoped = <
           ? baseRule.forbid
           : Condition.or(baseRule.forbid, action.forbid)
         merged.set(actionName, {
-          name: action.name,
-          resource: action.resource,
+          ...action,
           check: Condition.and(baseRule.check, action.check),
           forbid
         })
@@ -621,8 +1692,8 @@ export const scoped = <
 }
 
 /**
- * Declares namespaced resource-less capability rules for conceptual or
- * group-level grants that are not tied to an entity schema.
+ * Declares namespaced capability rules for grants that are not tied to an
+ * entity schema.
  *
  * **Details**
  *
@@ -630,7 +1701,7 @@ export const scoped = <
  * action (for example, `"ops:diagnostics"`). `define` is called once with
  * typed references to the principal's fields.
  *
- * **Example** (Declaring resource-less capability rules)
+ * **Example** (Declaring capability rules)
  *
  * ```ts
  * import { Context } from "effect"
@@ -641,7 +1712,7 @@ export const scoped = <
  *   Principal.Principal<{ readonly isAdmin: boolean; readonly isImpersonating: boolean }>
  * >()("app/CurrentPrincipal") {}
  *
- * const OpsRules = Permission.actions(CurrentPrincipal, "ops", ({ principal }) => ({
+ * const OpsRules = Permission.capabilities(CurrentPrincipal, "ops", ({ principal }) => ({
  *   diagnostics: principal.attributes.isAdmin,
  *   bustCache: {
  *     check: principal.attributes.isAdmin,
@@ -652,9 +1723,9 @@ export const scoped = <
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.3.0
  */
-export const actions = <
+export const capabilities = <
   I,
   A,
   Id extends string,
@@ -663,9 +1734,9 @@ export const actions = <
 >(
   _principal: Context.Key<I, Principal.Principal<A, Id>>,
   name: Name,
-  define: (input: ActionsInput<A, Id>) => Actions
-): ActionRules<A, Id, `${Name}:${keyof Actions & string}`, RulesServices<Actions>> => {
-  const compiled = compileActions("actions", name, undefined, define(makeActionsInput() as any))
+  define: (input: CapabilitiesInput<A, Id>) => Actions
+): CapabilityRules<A, Id, `${Name}:${keyof Actions & string}`, RulesServices<Actions>> => {
+  const compiled = compileActions("capabilities", name, undefined, define(makeCapabilitiesInput() as any), false)
   return {
     [RulesTypeId]: RulesVariance as any,
     name,
@@ -700,7 +1771,12 @@ export type Authorized<Action extends string, A> = Action extends string
   ? A & { readonly [AuthorizedTypeId]: { readonly [K in Action]: true } }
   : never
 
-type HasResource<U, Ac extends string> = Ac extends GlobalActionsOf<U> ? HasNoResource<Ac> : Ac
+type HasResource<U, Ac extends string> = Ac extends CapabilityActionsOf<U> ? HasNoResource<Ac> : Ac
+
+type AuthorizedOutput<U, Ac extends string, Resource> = Ac extends string ? Authorized<Ac, OutputOf<U, Ac, Resource>>
+  : never
+
+type FilterOutput<U, Ac extends string, Resource> = Ac extends string ? Array<OutputOf<U, Ac, Resource>> : never
 
 type ValidAliases<Actions extends string, Aliases extends Readonly<Record<string, ReadonlyArray<string>>>> = {
   readonly [K in keyof Aliases]: K extends Actions ? AliasCollidesWithAction<K & string>
@@ -726,6 +1802,11 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
    */
   readonly Required: Context.Reference<ActionsOf<U> | Public | undefined>
   /**
+   * Marks an endpoint or RPC as needing no permission (alias of
+   * {@link Public}).
+   */
+  readonly Public: Public
+  /**
    * Every action, by name.
    */
   readonly actions: ReadonlyMap<string, Action>
@@ -746,9 +1827,9 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
   ): Effect.Effect<Principal.Authenticated<A, Id>, PermissionError.Unauthenticated, I>
   /**
    * Returns the full `Authorizer.Decision` (`Allow` or `Deny` with reason) for
-   * a resource-less action, without failing on a deny.
+   * a capability action, without failing on a deny.
    */
-  decide<Ac extends GlobalActionsOf<U>>(
+  decide<Ac extends CapabilityActionsOf<U>>(
     action: Ac
   ): Effect.Effect<Authorizer.Decision, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
   /**
@@ -760,11 +1841,11 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
     resource: ResourceOf<U, Ac>
   ): Effect.Effect<Authorizer.Decision, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
   /**
-   * Evaluates a resource-less action and returns a structured
+   * Evaluates a capability action and returns a structured
    * `Authorizer.Explanation` showing why it was allowed or denied, without
    * failing on a deny.
    */
-  explain<Ac extends GlobalActionsOf<U>>(
+  explain<Ac extends CapabilityActionsOf<U>>(
     action: Ac
   ): Effect.Effect<Authorizer.Explanation, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
   /**
@@ -777,9 +1858,9 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
     resource: ResourceOf<U, Ac>
   ): Effect.Effect<Authorizer.Explanation, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
   /**
-   * Returns `true` when the principal may perform a resource-less action.
+   * Returns `true` when the principal may perform a capability action.
    */
-  can<Ac extends GlobalActionsOf<U>>(
+  can<Ac extends CapabilityActionsOf<U>>(
     action: Ac
   ): Effect.Effect<boolean, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
   /**
@@ -790,29 +1871,34 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
     resource: ResourceOf<U, Ac>
   ): Effect.Effect<boolean, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
   /**
-   * Returns `true` when the principal could perform the action at all. Exact
-   * for resource-less actions; conservative preflight check for resource-bound
-   * actions (relations and custom conditions are not evaluated without a
-   * resource).
+   * Runs a preflight check via `Authorizer.plan` and returns `true` when the
+   * principal could perform the action at all. Exact for capability actions;
+   * conservative preflight check for resource-bound actions (relations and
+   * custom conditions are not evaluated without a resource).
    */
-  canAny<Ac extends ActionsOf<U>>(
+  preflight<Ac extends ActionsOf<U>>(
     action: Ac
   ): Effect.Effect<boolean, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
   /**
-   * Fails unless the principal may perform a resource-less action:
+   * Fails unless the principal may perform a capability action:
    * `Unauthenticated` for guests, `PermissionDenied` otherwise.
    */
-  require<Ac extends GlobalActionsOf<U>>(
+  require<Ac extends CapabilityActionsOf<U>>(
     action: Ac
   ): Effect.Effect<void, PermissionError.PermissionError, I | Authorizer.Authorizer>
   /**
    * Fails unless the principal may perform the action on the resource:
-   * `Unauthenticated` for guests, `PermissionDenied` otherwise.
+   * `Unauthenticated` for guests, `PermissionDenied` otherwise. Actions that
+   * declare `views` return the projected view rather than the raw resource.
    */
   require<Ac extends ResourceActionsOf<U>, Resource extends ResourceOf<U, Ac>>(
     action: Ac,
     resource: Resource
-  ): Effect.Effect<Authorized<Ac, Resource>, PermissionError.PermissionError, I | Authorizer.Authorizer>
+  ): Effect.Effect<
+    AuthorizedOutput<U, Ac, Resource>,
+    PermissionError.PermissionError,
+    I | Authorizer.Authorizer
+  >
   /**
    * Data-last form of `require` for resource actions, for piping after loading
    * a record (e.g. `store.get(id).pipe(Effect.flatMap(Policy.require("docs:read")))`).
@@ -821,21 +1907,26 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
     action: Ac
   ): <Resource extends ResourceOf<U, Ac>>(
     resource: Resource
-  ) => Effect.Effect<Authorized<Ac, Resource>, PermissionError.PermissionError, I | Authorizer.Authorizer>
+  ) => Effect.Effect<
+    AuthorizedOutput<U, Ac, Resource>,
+    PermissionError.PermissionError,
+    I | Authorizer.Authorizer
+  >
   /**
-   * Guards an `Effect` with a resource-less permission check, running the
-   * effect only when allowed.
+   * Guards an `Effect` with a capability permission check, running the effect
+   * only when allowed.
    */
-  guard<Ac extends GlobalActionsOf<U>>(
+  guard<Ac extends CapabilityActionsOf<U>>(
     action: Ac
   ): <X, E, R>(
     effect: Effect.Effect<X, E, R>
   ) => Effect.Effect<X, E | PermissionError.PermissionError, R | I | Authorizer.Authorizer>
   /**
    * Guards an `Effect` with a resource permission check, running the effect
-   * only when allowed.
+   * only when allowed. Not available for view-bearing actions (use `require`
+   * so the projected view is consumed instead of the raw resource).
    */
-  guard<Ac extends ResourceActionsOf<U>>(
+  guard<Ac extends PlainResourceActionsOf<U>>(
     action: Ac,
     resource: ResourceOf<U, Ac>
   ): <X, E, R>(
@@ -843,18 +1934,28 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
   ) => Effect.Effect<X, E | PermissionError.PermissionError, R | I | Authorizer.Authorizer>
   /**
    * Filters an iterable of resources, keeping only those the principal may
-   * perform the action on. Defaults to sequential evaluation (`concurrency: 1`);
-   * pass `{ concurrency }` to run checks concurrently.
+   * perform the action on. Actions that declare `views` project each allowed
+   * resource into its matched view (an unprojectable item dies with a
+   * sanitized defect rather than leaking a raw item). Defaults to sequential
+   * evaluation (`concurrency: 1`); pass `{ concurrency }` to run checks
+   * concurrently.
    */
   filter<Ac extends ResourceActionsOf<U>, Resource extends ResourceOf<U, Ac>>(
     action: Ac,
     items: Iterable<Resource>,
     options?: { readonly concurrency?: Types.Concurrency | undefined }
-  ): Effect.Effect<Array<Resource>, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
+  ): Effect.Effect<
+    FilterOutput<U, Ac, Resource>,
+    PermissionError.PermissionUnavailable,
+    I | Authorizer.Authorizer
+  >
   /**
    * Returns the condition a resource must satisfy for the principal to perform
    * the action, with the principal's values filled in. A denied plan returns
-   * `Condition.never`.
+   * `Condition.never`. For actions that declare `views`, the condition
+   * includes `Condition.any` of the view predicates, and rows fetched with the
+   * plan are still raw resources that must be passed through `filter` or
+   * `require` to project.
    */
   plan<Ac extends ActionsOf<U>>(
     action: HasResource<U, Ac>
@@ -947,39 +2048,108 @@ export const policy = <
   const aliases = new Map(Record.toEntries(options.aliases ?? {}))
   validateAliases(actionsMap, aliases)
 
-  const decideImpl = Effect.fnUntraced(function*(action: string, resource: unknown) {
+  const validateDecision = (
+    action: string,
+    decision: Authorizer.Decision
+  ): Effect.Effect<
+    { readonly decision: Authorizer.Decision; readonly view: ActionView | undefined },
+    PermissionError.PermissionUnavailable
+  > => {
+    if (decision._tag === "Deny") {
+      return Effect.succeed({ decision, view: undefined })
+    }
+    if (decision.action !== action) {
+      return Effect.logError("Authorizer allowed a different action than requested", {
+        expectedAction: action,
+        actualAction: decision.action
+      }).pipe(Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make())))
+    }
+    const entry = actionsMap.get(action)
+    if (entry?.views === undefined) {
+      if (decision.view !== undefined) {
+        return Effect.logError("Authorizer selected a view for an action that does not declare views", {
+          action,
+          view: decision.view
+        }).pipe(Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make())))
+      }
+      return Effect.succeed({ decision, view: undefined })
+    }
+    if (decision.view === undefined) {
+      return Effect.logError("Authorizer allowed a view-bearing action without selecting a view", {
+        action
+      }).pipe(Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make())))
+    }
+    const matched = Arr.findFirst(entry.views, (v) => v.name === decision.view)
+    if (matched._tag === "None") {
+      return Effect.logError("Authorizer selected an unknown view for action", {
+        action,
+        view: decision.view
+      }).pipe(Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make())))
+    }
+    return Effect.succeed({ decision, view: matched.value })
+  }
+
+  const checkWithView = Effect.fnUntraced(function*(action: string, resource: unknown) {
     const authorizer = yield* Authorizer.Authorizer
     const current = yield* principal
-    return yield* authorizer.check({ principal: current, action, resource })
+    const decision = yield* authorizer.check({ principal: current, action, resource })
+    return yield* validateDecision(action, decision)
   })
+
+  const decideImpl = (action: string, resource: unknown) =>
+    checkWithView(action, resource).pipe(Effect.map(({ decision }) => decision))
 
   const explainImpl = Effect.fnUntraced(function*(action: string, resource: unknown) {
     const authorizer = yield* Authorizer.Authorizer
     const current = yield* principal
     const request: Authorizer.Request = { principal: current, action, resource }
-    if (authorizer.explain !== undefined) {
-      return yield* authorizer.explain(request)
-    }
-    const decision = yield* authorizer.check(request)
-    return { decision, source: "authorizer" } satisfies Authorizer.Explanation
+    const explanation = authorizer.explain !== undefined
+      ? yield* authorizer.explain(request)
+      : ({ decision: yield* authorizer.check(request), source: "authorizer" } satisfies Authorizer.Explanation)
+    yield* validateDecision(action, explanation.decision)
+    return explanation
   })
+
+  const validatePlanDecision = (
+    action: string,
+    decision: Authorizer.Decision
+  ): Effect.Effect<Authorizer.Decision, PermissionError.PermissionUnavailable> => {
+    if (decision._tag === "Deny") {
+      return Effect.succeed(decision)
+    }
+    if (decision.action !== action) {
+      return Effect.logError("Authorizer allowed a different action than planned", {
+        expectedAction: action,
+        actualAction: decision.action
+      }).pipe(Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make())))
+    }
+    if (decision.view !== undefined) {
+      return Effect.logError("Authorizer selected a view on a plan decision", {
+        action,
+        view: decision.view
+      }).pipe(Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make())))
+    }
+    return Effect.succeed(decision)
+  }
 
   const planDecision = Effect.fnUntraced(function*(action: string) {
     const authorizer = yield* Authorizer.Authorizer
     const current = yield* principal
-    return yield* authorizer.plan({ principal: current, action })
+    const decision = yield* authorizer.plan({ principal: current, action })
+    return yield* validatePlanDecision(action, decision)
   })
-
-  const orDeny = (decision: Authorizer.Decision) =>
-    decision._tag === "Deny" ? Effect.fail(Authorizer.toError(decision)) : Effect.void
 
   const canImpl = (action: string, resource?: unknown) =>
     decideImpl(action, resource).pipe(Effect.map(Authorizer.isAllow))
 
   const requireImpl = (action: string, resource?: unknown) =>
-    decideImpl(action, resource).pipe(
-      Effect.flatMap(orDeny),
-      Effect.as(resource)
+    checkWithView(action, resource).pipe(
+      Effect.flatMap(({ decision, view }) => {
+        if (decision._tag === "Deny") {
+          return Effect.fail(Authorizer.toError(decision))
+        }
+        return Effect.succeed(view !== undefined ? view.project(resource) : resource)
+      })
     )
 
   const authenticatedImpl = Effect.fnUntraced(function*(action?: string) {
@@ -996,6 +2166,7 @@ export const policy = <
     [PolicyTypeId]: PolicyTypeId,
     principal,
     Required: Context.Reference<any>(`${principal.key}/Required`, { defaultValue: () => undefined }),
+    Public,
     actions: actionsMap,
     aliases,
     get layer() {
@@ -1005,7 +2176,7 @@ export const policy = <
     decide: ((action: string, resource?: unknown) => decideImpl(action, resource)) as any,
     explain: ((action: string, resource?: unknown) => explainImpl(action, resource)) as any,
     can: canImpl as any,
-    canAny: (action) => planDecision(action).pipe(Effect.map(Authorizer.isAllow)),
+    preflight: (action) => planDecision(action).pipe(Effect.map(Authorizer.isAllow)),
     require: ((action: string, ...args: Array<unknown>) => {
       if (args.length === 0) {
         const entry = actionsMap.get(action)
@@ -1016,13 +2187,44 @@ export const policy = <
       }
       return requireImpl(action, args[0])
     }) as any,
-    guard:
-      ((action: string, resource?: unknown) => <X, E, R>(effect: Effect.Effect<X, E, R>) =>
-        requireImpl(action, resource).pipe(Effect.andThen(effect))) as any,
-    filter: (action, items, filterOptions) =>
-      Effect.filter(items, (item) => canImpl(action, item), {
-        concurrency: filterOptions?.concurrency ?? 1
-      }),
+    guard: ((action: string, resource?: unknown) => <X, E, R>(effect: Effect.Effect<X, E, R>) => {
+      const entry = actionsMap.get(action)
+      if (entry?.views !== undefined) {
+        return Effect.die(
+          new Error(
+            `Permission.guard: action "${action}" declares views and cannot be used with guard; use Policy.require so the projected view is consumed`
+          )
+        )
+      }
+      return requireImpl(action, resource).pipe(Effect.andThen(effect))
+    }) as any,
+    filter: (action, items, filterOptions) => {
+      const entry = actionsMap.get(action)
+      const concurrency = filterOptions?.concurrency ?? 1
+      if (entry?.views === undefined) {
+        return Effect.filter(items, (item) => canImpl(action, item), { concurrency }) as any
+      }
+      return Effect.forEach(
+        items,
+        (item) =>
+          checkWithView(action, item).pipe(
+            Effect.map(({ decision, view }) =>
+              decision._tag === "Allow" && view !== undefined
+                ? { _tag: "Some" as const, value: view.project(item) }
+                : { _tag: "None" as const }
+            )
+          ),
+        { concurrency }
+      ).pipe(
+        Effect.map((results) => {
+          const kept: Array<any> = []
+          for (const result of results) {
+            if (result._tag === "Some") kept.push(result.value)
+          }
+          return kept
+        })
+      ) as any
+    },
     plan: Effect.fnUntraced(function*(action: string) {
       const decision = yield* planDecision(action)
       return decision._tag === "Allow" ? decision.condition : Condition.never

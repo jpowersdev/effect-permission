@@ -78,7 +78,7 @@ const ProjectRules = Permission.resource(
   ({ principal, resource: project }) => ({
     read: Condition.or(
       principal.attributes.isSuperAdmin,
-      Condition.oneOf(project.id, principal.attributes.allowedProjectIds)
+      Condition.contains(principal.attributes.allowedProjectIds, project.id)
     )
   })
 )
@@ -107,7 +107,7 @@ A caller blocked by a limit fails with `PermissionDenied` (`reason: "Limit"`), e
 
 ## Writing conditions and `forbid` overrides
 
-`Condition` provides comparison constructors (`eq`, `notEq`, `lt`, `lte`, `gt`, `gte`, `oneOf`, `isNull`, `isNotNull`), constants (`always`, `never`), and logical combinators:
+`Condition` provides comparison constructors (`eq`, `notEq`, `lt`, `lte`, `gt`, `gte`, `oneOf`, `contains`, `isNull`, `isNotNull`), constants (`always`, `never`), and logical combinators:
 
 - `Condition.and` and `Condition.or` are binary dual combinators, usable inline (`Condition.and(a, b)`) or chained via `.pipe(Condition.and(b))`.
 - `Condition.all` and `Condition.any` accept any iterable of conditions (arrays, `Set`s, or generators).
@@ -178,7 +178,7 @@ const LiveRelations = Layer.succeed(Authorizer.Relations, {
 
 ## Escape hatch: effectful `custom` checks
 
-When a rule must call an external service (like a feature flag or quota service), use the contextually typed `custom` helper passed into `Permission.resource`, `Permission.scoped`, and `Permission.actions`:
+When a rule must call an external service (like a feature flag or quota service), use the contextually typed `custom` helper passed into `Permission.resource`, `Permission.scoped`, and `Permission.capabilities`:
 
 ```ts
 const DocumentRules = Permission.resource(

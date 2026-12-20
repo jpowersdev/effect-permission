@@ -27,12 +27,12 @@ const ArticleRules = Permission.resource(
 )
 
 // Multiple roles per caller (`attributes: { readonly roles: ReadonlyArray<Role> }`)
-const OpsRules = Permission.actions(CurrentPrincipal, "ops", ({ principal }) => ({
-  diagnostics: Condition.oneOf("admin", principal.attributes.roles)
+const OpsRules = Permission.capabilities(CurrentPrincipal, "ops", ({ principal }) => ({
+  diagnostics: Condition.contains(principal.attributes.roles, "admin")
 }))
 ```
 
-`Condition.oneOf` accepts both literal lists (`oneOf(ref, ["editor", "admin"])`) and a `Ref` to an array or `Set` on the principal (`oneOf("admin", principal.attributes.roles)`).
+Use `Condition.oneOf` when testing a scalar value against a list (`oneOf(ref, ["editor", "admin"])`), and `Condition.contains` when testing membership in a collection reference (`contains(principal.attributes.roles, "admin")`). Both produce the same `OneOf` AST node.
 
 ## 2. Active tenant per request (`Permission.scoped`)
 
@@ -69,7 +69,7 @@ const ConnectionRules = TenantPermission.resource(
 
 No action declared through the scoped builder can omit the `tenantId` predicate, and every allowed `Policy.plan` carries the tenant filter (`Principal.system` bypasses scoped rules, and denied plans return `Condition.never`).
 
-## 3. Different roles per tenant in one request (`Principal.lazy` + `Condition.oneOf`)
+## 3. Different roles per tenant in one request (`Principal.lazy` + `Condition.contains`)
 
 Sometimes a single caller holds different roles across multiple tenants (for example, `admin` on workspace A and `viewer` on workspace B) and a single request lists or mutates records across them.
 
@@ -91,19 +91,19 @@ const WorkspaceRules = Permission.resource(
   ({ principal, resource: ws }) => ({
     read: Condition.any([
       principal.attributes.isSuperAdmin,
-      Condition.oneOf(ws.id, principal.attributes.rolesByWorkspace.viewer),
-      Condition.oneOf(ws.id, principal.attributes.rolesByWorkspace.admin)
+      Condition.contains(principal.attributes.rolesByWorkspace.viewer, ws.id),
+      Condition.contains(principal.attributes.rolesByWorkspace.admin, ws.id)
     ]),
     update: Condition.or(
       principal.attributes.isSuperAdmin,
-      Condition.oneOf(ws.id, principal.attributes.rolesByWorkspace.admin)
+      Condition.contains(principal.attributes.rolesByWorkspace.admin, ws.id)
     )
   })
 )
 ```
 
 - Super-admins short-circuit on `principal.attributes.isSuperAdmin` before `rolesByWorkspace` is ever loaded.
-- When `admin` is empty (`[]`), `Condition.simplify` folds `Condition.oneOf(ws.id, [])` to `Condition.never`, so `PermissionMiddleware` rejects a viewer-only caller's `update` requests at the route boundary with 403 before the handler queries the database.
+- When `admin` is empty (`[]`), `Condition.simplify` folds `Condition.contains([], ws.id)` to `Condition.never`, so `PermissionMiddleware` rejects a viewer-only caller's `update` requests at the route boundary with 403 before the handler queries the database.
 
 ## 4. Large or dynamic tenant memberships (`Condition.relation`)
 
@@ -129,7 +129,7 @@ const WorkspaceRules = Permission.resource(
 
 | Scenario | Recommended pattern |
 | --- | --- |
-| Global roles | `Condition.eq(principal.attributes.role, ...)` or `Condition.oneOf("admin", principal.attributes.roles)` |
+| Global roles | `Condition.eq(principal.attributes.role, ...)` or `Condition.contains(principal.attributes.roles, "admin")` |
 | One active tenant per request | `Permission.scoped` on a shared `{ tenantId }` schema |
 | Multiple tenants per request (small set) | `Principal.lazy` role buckets + `Condition.oneOf` |
 | Many or highly dynamic memberships | Per-role `Condition.relation` + `Authorizer.Relations` store |

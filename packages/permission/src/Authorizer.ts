@@ -27,9 +27,14 @@ import * as PermissionError from "./PermissionError.ts"
 import type * as Principal from "./Principal.ts"
 
 /**
- * An allowed request. For plans, `condition` is what a resource must satisfy;
- * for checks on a single resource or resource-less action it is always
- * `Condition.always`.
+ * An allowed request.
+ *
+ * **Details**
+ *
+ * - For `plan`, `condition` is what a resource must satisfy and `view` is
+ *   omitted (`undefined`).
+ * - For `check` and `explain`, `condition` is `Condition.always`, and when
+ *   the action declares `views`, `view` names the selected view tag.
  *
  * @stability experimental
  * @category models
@@ -39,6 +44,7 @@ export interface Allow {
   readonly _tag: "Allow"
   readonly action: string
   readonly condition: Condition.Condition<any>
+  readonly view?: string | undefined
 }
 
 /**
@@ -87,6 +93,26 @@ export const allow = (action: string, condition: Condition.Condition<any> = Cond
 })
 
 /**
+ * Creates an {@link Allow} decision selecting a named resource view.
+ *
+ * **When to use**
+ *
+ * Use when implementing a custom or remote {@link Authorizer} that allows an
+ * action declaring `views`.
+ *
+ * @see {@link allow}
+ * @stability experimental
+ * @category constructors
+ * @since 0.3.0
+ */
+export const allowView = (action: string, view: string): Decision => ({
+  _tag: "Allow",
+  action,
+  condition: Condition.always,
+  view
+})
+
+/**
  * Creates a {@link Deny} decision.
  *
  * @stability experimental
@@ -102,11 +128,22 @@ export const deny = (action: string, reason: DenyReason): Decision => ({
 /**
  * Returns `true` when a decision allows the request.
  *
+ * @see {@link isDeny}
  * @stability experimental
  * @category guards
  * @since 0.1.0
  */
 export const isAllow = (self: Decision): self is Allow => self._tag === "Allow"
+
+/**
+ * Returns `true` when a decision denies the request.
+ *
+ * @see {@link isAllow}
+ * @stability experimental
+ * @category guards
+ * @since 0.3.0
+ */
+export const isDeny = (self: Decision): self is Deny => self._tag === "Deny"
 
 /**
  * Converts a denial into the error to fail with: `Unauthenticated` (401) for
@@ -146,6 +183,8 @@ export interface Request {
  * - `"forbid"`: the action's `forbid` rule matched or evaluated to `"unknown"`
  *   (fail-closed).
  * - `"check"`: the action's `check` rule decided the outcome.
+ * - `"views"`: the action's ordered `views` list decided the outcome (selecting
+ *   the first matching view or denying when no view matched).
  * - `"plan"`: decided during a preflight `plan` check (before loading a
  *   resource).
  * - `"authorizer"`: produced by an authorizer that does not expose a
@@ -162,8 +201,30 @@ export type ExplanationSource =
   | "limit"
   | "forbid"
   | "check"
+  | "views"
   | "plan"
   | "authorizer"
+
+/**
+ * Evaluation outcome for one declared view in an {@link Explanation}.
+ *
+ * **Details**
+ *
+ * - `"selected"`: the view's `when` evaluated to `true` and this view was
+ *   chosen.
+ * - `"not-matched"`: the view's `when` evaluated to `false` or `"unknown"`,
+ *   so evaluation continued to later views.
+ * - `"skipped"`: an earlier view was already selected.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.3.0
+ */
+export interface ViewExplanation {
+  readonly view: string
+  readonly outcome: "selected" | "not-matched" | "skipped"
+  readonly when?: Condition.Explanation | undefined
+}
 
 /**
  * A JSON-serializable explanation of why an {@link Authorizer} allowed or
@@ -178,11 +239,12 @@ export interface Explanation {
   readonly source: ExplanationSource
   readonly forbid?: Condition.Explanation | undefined
   readonly check?: Condition.Explanation | undefined
+  readonly views?: ReadonlyArray<ViewExplanation> | undefined
 }
 
 /**
  * Formats an {@link Explanation} as a multi-line summary showing the decision,
- * where it stopped, and per-clause outcomes for `forbid` and `check`.
+ * where it stopped, and per-clause outcomes for `forbid`, `check`, and `views`.
  *
  * **When to use**
  *
@@ -195,7 +257,9 @@ export interface Explanation {
  */
 export const formatExplanation = (self: Explanation): string => {
   const header = self.decision._tag === "Allow"
-    ? `ALLOW ${self.decision.action}`
+    ? self.decision.view !== undefined
+      ? `ALLOW ${self.decision.action} [${self.decision.view}]`
+      : `ALLOW ${self.decision.action}`
     : `DENY ${self.decision.action} (${self.decision.reason})`
   const lines: Array<string> = [header]
   if (self.forbid !== undefined) {
@@ -206,7 +270,16 @@ export const formatExplanation = (self: Explanation): string => {
     lines.push("  check:")
     lines.push(Condition.formatExplanation(self.check, { indent: 2 }))
   }
-  if (self.forbid === undefined && self.check === undefined) {
+  if (self.views !== undefined) {
+    lines.push("  views:")
+    for (const view of self.views) {
+      lines.push(`    [${view.outcome}] ${view.view}`)
+      if (view.when !== undefined) {
+        lines.push(Condition.formatExplanation(view.when, { indent: 3 }))
+      }
+    }
+  }
+  if (self.forbid === undefined && self.check === undefined && self.views === undefined) {
     switch (self.source) {
       case "guest":
         lines.push("  caller is a guest")
@@ -232,6 +305,7 @@ export const formatExplanation = (self: Explanation): string => {
         break
       case "forbid":
       case "check":
+      case "views":
         break
     }
   }
@@ -244,12 +318,15 @@ export const formatExplanation = (self: Explanation): string => {
  * **Details**
  *
  * - `check` decides whether the principal may perform the action on a resource
- *   (or a resource-less capability), using the action's `check` and `forbid`
- *   rules.
+ *   (or a resource-less capability), using the action's `forbid`, `check`, and
+ *   ordered `views` rules. For view-bearing actions, an allowed decision
+ *   identifies the selected view by its `_tag` string (`Allow.view`).
  * - `plan` decides whether the principal may perform the action at all. For
  *   resource-bound actions, an allowed plan carries a simplified condition
- *   referring only to resource fields; for resource-less actions, `plan`
- *   evaluates the rule completely, including relations and custom conditions.
+ *   referring only to resource fields (including `Condition.any` of view
+ *   predicates when the action declares `views`) and omits `Allow.view`; for
+ *   resource-less actions, `plan` evaluates the rule completely, including
+ *   relations and custom conditions.
  * - `explain` is optional and returns a structured {@link Explanation} with
  *   per-clause evaluation outcomes. Custom or remote authorizers may omit it.
  *
@@ -381,12 +458,22 @@ const schemaVarName = (schema: Schema.Top | undefined): string => {
  *
  * **Details**
  *
- * - Guests are denied and system principals are allowed every action.
+ * - Guests are denied (`Unauthenticated`). System principals are allowed every
+ *   action; for view-bearing actions, `check` and `explain` select the first
+ *   declared view (`views[0]`, the widest view) while `plan` returns a bare
+ *   `allow`.
  * - Each of the principal's limits is expanded through the aliases and must
  *   include the action.
- * - `forbid` overrides `check`.
+ * - `forbid` overrides `check` and `views`, and fails closed on unknown
+ *   (`null`).
+ * - When an action declares `views` (ordered most privileged to least
+ *   privileged), `views` are evaluated in declaration order after `forbid` and
+ *   `check` pass. The first view whose `when` evaluates to `true` wins;
+ *   `false` and `unknown` (`null`) fall through to later views. If no view
+ *   matches, the request is denied with reason `"NoPermission"`
+ *   (`source: "views"`).
  * - Every decision is recorded on the current span as `permission.action`,
- *   `permission.decision`, and `permission.reason`.
+ *   `permission.decision`, `permission.reason`, and `permission.view`.
  *
  * @stability experimental
  * @category constructors
@@ -433,13 +520,20 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
 
     const precheck = (
       principal: Principal.Principal<unknown>,
-      action: string
+      action: string,
+      forPlan: boolean
     ): { readonly decision: Decision; readonly source: ExplanationSource } | Permission.Action => {
       switch (principal._tag) {
         case "Guest":
           return { decision: deny(action, "Unauthenticated"), source: "guest" }
-        case "System":
+        case "System": {
+          if (forPlan) return { decision: allow(action), source: "system" }
+          const entry = policy.actions.get(action)
+          if (entry?.views !== undefined && entry.views.length > 0) {
+            return { decision: allowView(action, entry.views[0].name), source: "system" }
+          }
           return { decision: allow(action), source: "system" }
+        }
       }
       const entry = policy.actions.get(action)
       if (entry === undefined) {
@@ -453,11 +547,51 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
       return entry
     }
 
+    // Shared ordered evaluation used by both `decide` and `explain` so logging
+    // wrappers can never select a different view than the unlogged path.
+    const selectView = <Traced extends boolean>(
+      action: string,
+      views: ReadonlyArray<Permission.ActionView>,
+      principal: unknown,
+      resource: unknown,
+      resourceLabel: string,
+      traced: Traced
+    ): Effect.Effect<
+      {
+        readonly decision: Decision
+        readonly views: Traced extends true ? ReadonlyArray<ViewExplanation> : undefined
+      },
+      PermissionError.PermissionUnavailable
+    > =>
+      Effect.gen(function*() {
+        const trace: Array<ViewExplanation> | undefined = traced ? [] : undefined
+        for (let i = 0; i < views.length; i++) {
+          const view = views[i]
+          if (traced) {
+            const when = yield* explainCondition(view.when, principal, resource, resourceLabel)
+            if (when.outcome === "true") {
+              trace!.push({ view: view.name, outcome: "selected", when })
+              for (let j = i + 1; j < views.length; j++) {
+                trace!.push({ view: views[j].name, outcome: "skipped" })
+              }
+              return { decision: allowView(action, view.name), views: trace as any }
+            }
+            trace!.push({ view: view.name, outcome: "not-matched", when })
+          } else {
+            const matched = yield* evaluateTruth(view.when, principal, resource)
+            if (matched === true) {
+              return { decision: allowView(action, view.name), views: undefined as any }
+            }
+          }
+        }
+        return { decision: deny(action, "NoPermission"), views: trace as any }
+      })
+
     const decide = (
       request: Request
     ): Effect.Effect<Decision, PermissionError.PermissionUnavailable> =>
       Effect.gen(function*() {
-        const entry = precheck(request.principal, request.action)
+        const entry = precheck(request.principal, request.action, false)
         if ("decision" in entry) {
           return entry.decision
         }
@@ -468,16 +602,29 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
             return deny(request.action, "Forbidden")
           }
         }
-        return (yield* evaluateTruth(entry.check, request.principal, request.resource)) === true
-          ? allow(request.action)
-          : deny(request.action, "NoPermission")
+        const allowed = (yield* evaluateTruth(entry.check, request.principal, request.resource)) === true
+        if (!allowed) {
+          return deny(request.action, "NoPermission")
+        }
+        if (entry.views !== undefined) {
+          const selected = yield* selectView(
+            request.action,
+            entry.views,
+            request.principal,
+            request.resource,
+            "",
+            false
+          )
+          return selected.decision
+        }
+        return allow(request.action)
       })
 
     const explain = (
       request: Request
     ): Effect.Effect<Explanation, PermissionError.PermissionUnavailable> =>
       Effect.gen(function*() {
-        const entry = precheck(request.principal, request.action)
+        const entry = precheck(request.principal, request.action, false)
         if ("decision" in entry) {
           return entry
         }
@@ -494,11 +641,33 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
           }
         }
         const check = yield* explainCondition(entry.check, request.principal, request.resource, resourceLabel)
-        const decision = check.outcome === "true"
-          ? allow(request.action)
-          : deny(request.action, "NoPermission")
+        if (check.outcome !== "true") {
+          return {
+            decision: deny(request.action, "NoPermission"),
+            source: "check",
+            ...(forbid !== undefined ? { forbid } : {}),
+            check
+          }
+        }
+        if (entry.views !== undefined) {
+          const selected = yield* selectView(
+            request.action,
+            entry.views,
+            request.principal,
+            request.resource,
+            resourceLabel,
+            true
+          )
+          return {
+            decision: selected.decision,
+            source: "views",
+            ...(forbid !== undefined ? { forbid } : {}),
+            check,
+            views: selected.views
+          }
+        }
         return {
-          decision,
+          decision: allow(request.action),
           source: "check",
           ...(forbid !== undefined ? { forbid } : {}),
           check
@@ -510,7 +679,7 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
       readonly action: string
     }): Effect.Effect<Decision, PermissionError.PermissionUnavailable> =>
       Effect.gen(function*() {
-        const entry = precheck(request.principal, request.action)
+        const entry = precheck(request.principal, request.action, true)
         if ("decision" in entry) {
           return entry.decision
         }
@@ -525,10 +694,14 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
             return deny(request.action, "Forbidden")
           }
         }
-        const residual = yield* Condition.simplify(
-          entry.forbid === undefined ? entry.check : Condition.and(entry.check, Condition.not(entry.forbid)),
-          request.principal
-        )
+        const clauses: Array<Condition.Condition<any>> = [entry.check]
+        if (entry.forbid !== undefined) {
+          clauses.push(Condition.not(entry.forbid))
+        }
+        if (entry.views !== undefined) {
+          clauses.push(Condition.any(Arr.map(entry.views, (view) => view.when)))
+        }
+        const residual = yield* Condition.simplify(Condition.all(clauses), request.principal)
         if (!Condition.isNever(residual)) {
           return allow(request.action, residual)
         }
@@ -546,7 +719,8 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
           const decision = getDecision(value)
           return Effect.annotateCurrentSpan({
             "permission.decision": decision._tag,
-            "permission.reason": decision._tag === "Deny" ? decision.reason : undefined
+            "permission.reason": decision._tag === "Deny" ? decision.reason : undefined,
+            "permission.view": decision._tag === "Allow" ? decision.view : undefined
           })
         }),
         Effect.withSpan(name, { attributes: { "permission.action": action } })
@@ -589,7 +763,10 @@ export const layerDenyAll: Layer.Layer<Authorizer> = Layer.succeed(Authorizer, {
  *
  * **Gotchas**
  *
- * Only for tests and prototypes. Nothing is checked.
+ * Only for tests and prototypes. Nothing is checked. View-bearing actions fail
+ * closed with `PermissionUnavailable` under this layer because it does not
+ * select a view tag; use `Policy.layer` with `Principal.system` to test
+ * view-bearing actions as a privileged caller.
  *
  * @stability experimental
  * @category layers

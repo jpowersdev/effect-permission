@@ -105,6 +105,45 @@ describe("PermissionSql", () => {
       ])
     }))
 
+  it.effect("compiles a view-bearing action plan to a row predicate and projects returned rows via Policy.filter", () =>
+    Effect.gen(function*() {
+      const UnitSummary = Schema.TaggedStruct("UnitSummary", {
+        id: Schema.String,
+        name: Schema.String
+      })
+      const UnitAdminView = Schema.TaggedStruct("UnitAdmin", {
+        id: Schema.String,
+        hospitalId: Schema.String,
+        name: Schema.String
+      })
+      const ViewPolicy = Permission.policy(CurrentPrincipal, {
+        rules: [
+          Permission.resource(CurrentPrincipal, "units", Unit, ({ principal, resource: unit }) => ({
+            read: {
+              check: Condition.eq(unit.hospitalId, principal.attributes.homeHospitalId),
+              views: [
+                { schema: UnitAdminView, when: principal.attributes.isSuperAdmin },
+                { schema: UnitSummary, when: Condition.always }
+              ]
+            }
+          }))
+        ]
+      })
+      const viewPlan = yield* ViewPolicy.plan("units:read").pipe(
+        Effect.provideService(CurrentPrincipal, nurse),
+        Effect.provide(ViewPolicy.layer)
+      )
+      const fragment = yield* PermissionSql.where(viewPlan, UnitTable)
+      assert.deepStrictEqual(compile(fragment), [`"unit"."hospital_id" = ?`, ["h-1"]])
+
+      const rows = [Unit.make({ id: "u-1", hospitalId: "h-1", name: "ICU" })]
+      const projected = yield* ViewPolicy.filter("units:read", rows).pipe(
+        Effect.provideService(CurrentPrincipal, nurse),
+        Effect.provide(ViewPolicy.layer)
+      )
+      assert.deepStrictEqual(projected, [{ _tag: "UnitSummary", id: "u-1", name: "ICU" }])
+    }))
+
   it.effect("refuses to compile custom conditions and principal references", () =>
     Effect.gen(function*() {
       const rules = Permission.resource(CurrentPrincipal, "units", Unit, ({ principal, resource }) => ({

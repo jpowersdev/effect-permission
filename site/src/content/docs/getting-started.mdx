@@ -62,7 +62,7 @@ const DocumentRules = Permission.resource(
   Document,
   ({ principal, resource: doc }) => {
     const sameOrg = Condition.eq(doc.orgId, principal.attributes.orgId)
-    const isAdmin = Condition.oneOf("admin", principal.attributes.roles)
+    const isAdmin = Condition.contains(principal.attributes.roles, "admin")
     return {
       read: sameOrg,
       edit: sameOrg.pipe(
@@ -146,6 +146,7 @@ Effect.runPromise(
 
 - [Principals and conditions](/effect-permission/guides/principals-and-conditions/): branded IDs, lazy attributes, credential limits, relations, and custom checks
 - [RBAC and multi-tenancy](/effect-permission/guides/rbac-and-tenancy/): global roles, `Permission.scoped`, per-tenant role buckets, and relation graphs
+- [Resource views](/effect-permission/guides/resource-views/): ordered tagged projections for `Policy.require` and `Policy.filter`
 - [Guarding HttpApi and Rpc](/effect-permission/guides/http-and-rpc/): middleware enforcement, startup coverage checks, and status code mapping
 - [Permission maps and debugging](/effect-permission/guides/maps-and-debugging/): `permissions.json` snapshots, `explain`, and server-side denial logging
 - [API reference](/effect-permission/api/): generated reference for all 7 modules

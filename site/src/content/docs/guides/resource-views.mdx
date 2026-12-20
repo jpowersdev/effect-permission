@@ -1,0 +1,178 @@
+---
+title: "Resource views"
+description: "Project resources into ordered tagged view unions in Policy.require and Policy.filter so handlers and HTTP clients never receive unlisted fields."
+sidebar:
+  order: 3
+---
+
+When different callers can read the same record with different fields (for example clinical, billing, and front-desk staff reading a patient record), declare ordered `views` on the action. `Policy.require` and `Policy.filter` return the first matching view schema instead of the raw resource.
+
+## Defining view schemas
+
+Put the resource schema and its view union in your shared domain schemas module. View schemas have no dependency on `Policy.ts`, so `HttpApi` endpoints and `HttpApiClient` consumers import only the tagged union:
+
+```ts
+import { Schema, Struct } from "effect"
+
+export class Patient extends Schema.TaggedClass<Patient, { readonly brand: unique symbol }>()("Patient", {
+  id: Schema.String,
+  hospitalId: Schema.String,
+  initials: Schema.String,
+  dob: Schema.String,
+  ssn: Schema.String,
+  clinicalNotes: Schema.String
+}) {}
+
+export const PatientClinical = Schema.TaggedStruct(
+  "PatientClinical",
+  Struct.pick(Patient.fields, ["id", "initials", "dob", "clinicalNotes"])
+)
+export type PatientClinical = typeof PatientClinical.Type
+
+export const PatientBilling = Schema.TaggedStruct(
+  "PatientBilling",
+  Struct.pick(Patient.fields, ["id", "initials", "dob", "ssn"])
+)
+export type PatientBilling = typeof PatientBilling.Type
+
+export const PatientSummary = Schema.TaggedStruct(
+  "PatientSummary",
+  Struct.pick(Patient.fields, ["id", "initials"])
+)
+export type PatientSummary = typeof PatientSummary.Type
+
+export const PatientView = Schema.Union([PatientClinical, PatientBilling, PatientSummary])
+export type PatientView = typeof PatientView.Type
+```
+
+Using `Struct.pick(Patient.fields, [...])` guarantees each view stays a subset of `Patient` and preserves field brands and encodings. `Schema.TaggedClass` works identically when you want class instances.
+
+Every view schema must expose `fields` and `make`, declare a required single-literal string `_tag` unique within the action and distinct from the resource's `_tag`, and declare fields that are a compatible subset of `resource.fields`. Field type compatibility is checked at compile time; view structure, tag uniqueness, and field names are validated at rule construction, and invalid values fail during projection.
+
+## Declaring ordered views
+
+Attach `views` to an action inside `Permission.resource` or `Permission.scoped`:
+
+```ts
+import { Condition, Permission, type Principal } from "@jpowersdev/effect-permission"
+import { Context, Schema } from "effect"
+import { Patient, PatientBilling, PatientClinical, PatientSummary } from "./schemas.ts"
+
+interface StaffAttributes {
+  readonly hospitalId: string
+  readonly roles: ReadonlyArray<"clinician" | "billing" | "frontdesk">
+}
+
+class StaffPrincipal extends Context.Service<
+  StaffPrincipal,
+  Principal.Principal<StaffAttributes>
+>()("app/StaffPrincipal") {}
+
+const TreatingProvider = Condition.relation<string, string>("patient:treating")
+
+const HospitalPermission = Permission.scoped(
+  StaffPrincipal,
+  Schema.Struct({ hospitalId: Schema.String }),
+  ({ principal, resource }) => Condition.eq(resource.hospitalId, principal.attributes.hospitalId)
+)
+
+const PatientRules = HospitalPermission.resource("patients", Patient, ({ principal, resource: patient }) => {
+  const isClinician = Condition.contains(principal.attributes.roles, "clinician")
+  const isBilling = Condition.contains(principal.attributes.roles, "billing")
+  const isTreating = Condition.related(TreatingProvider, principal.subject.id, patient.id)
+
+  return {
+    read: {
+      // `check` is optional when `views` is present (defaults to `Condition.always`).
+      // HospitalPermission still enforces `patient.hospitalId === attributes.hospitalId` first.
+      views: [
+        { schema: PatientClinical, when: isClinician.pipe(Condition.and(isTreating)) },
+        { schema: PatientBilling, when: isBilling },
+        { schema: PatientSummary, when: Condition.always }
+      ]
+    }
+  }
+})
+
+export const Policy = Permission.policy(StaffPrincipal, { rules: [PatientRules] })
+```
+
+## Enforcing in handlers and HttpApi
+
+`Policy.require` returns `Authorized<"patients:read", PatientClinical | PatientBilling | PatientSummary>`, which matches an `HttpApiEndpoint` with `success: PatientView`:
+
+```ts
+import { Match, Schema } from "effect"
+import { HttpApiEndpoint } from "effect/http-api"
+import { Policy } from "./policy.ts"
+import { type Patient, PatientView } from "./schemas.ts"
+
+const GetPatient = HttpApiEndpoint.get("get", "/patients/:id", {
+  params: { id: Schema.String },
+  success: PatientView
+}).annotate(Policy.Required, "patients:read")
+
+const handleGetPatient = (patient: Patient) =>
+  Policy.require("patients:read", patient)
+
+// Exhaustive handling on the server or client
+const renderLabel = (view: PatientView) =>
+  Match.value(view).pipe(
+    Match.tag("PatientClinical", (v) => `${v.initials} (${v.clinicalNotes})`),
+    Match.tag("PatientBilling", (v) => `${v.initials} (DOB ${v.dob})`),
+    Match.tag("PatientSummary", (v) => v.initials),
+    Match.exhaustive
+  )
+```
+
+For lists, `Policy.filter("patients:read", patients)` runs one `Authorizer.check` per item, drops denied records, and projects each allowed record into its matched view (`Array<PatientClinical | PatientBilling | PatientSummary>`).
+
+`Policy.guard` does not accept view-bearing actions (compile error and runtime defect). Because `guard` discards the return value and lets the wrapped effect close over the raw record, view-bearing actions require `Policy.require` or `Policy.filter` so the projected value is consumed.
+
+## Ordering, evaluation, and fail-closed guarantees
+
+- **Order views from most privileged to least privileged.** `views` are evaluated in declaration order after `forbid` and `check` pass, and the first view whose `when` evaluates to `true` wins.
+- **Overlapping roles need a combined view.** A treating clinician who also holds the `billing` role receives `PatientClinical` above because only one view is selected. If dual-role callers need both sets of fields, declare a combined view schema ahead of the individual views.
+- **Unknown falls through.** Only `true` matches a view; `false` and `unknown` (`null`, such as from a missing nullable attribute) fall through to later views. Write positive grant predicates on higher-privileged views and put denial overrides in `forbid` (which fails closed on `unknown`). If no view matches, the request fails with `PermissionDenied` (`reason: "NoPermission"`), and `Policy.explain` reports `source: "views"`.
+- **`Principal.system` and `layerUnsafeAllowAll`.** `Principal.system` selects `views[0]` (the widest view) for `check` and `explain`, and returns a bare `allow` for `plan`. `Authorizer.layerUnsafeAllowAll` allows `plan` calls, but fails view-bearing checks (`require`, `filter`, `can`, `decide`, `explain`) with `PermissionUnavailable` because it does not select a view tag; test privileged callers using `Policy.layer` with `Principal.system`.
+- **Preflight plans still return raw rows.** `Policy.plan` combines `check`, `NOT forbid`, and `Condition.any` of the view predicates, so middleware rejects with `403` whenever simplification proves no view can match (unresolved resource or relation predicates still reach the handler). Rows loaded from a database using `Policy.plan` are still raw records and must be passed through `Policy.filter` or `Policy.require` to project.
+- **Projection contract.** Projected fields (and nested struct/class fields) must be own data properties on the resource. Accessor properties, missing required properties, invalid values, and non-object inputs for struct/class fields die with a sanitized defect containing no resource values (and in `Policy.filter`, one unprojectable item fails the call rather than leaking a raw item). Nested structs (including empty `Schema.Struct({})`) and nested `Schema.Class` / `Schema.TaggedClass` values are reconstructed to strip undeclared or subclass keys. Opaque field schemas (`Schema.Unknown`, `Schema.Any`, `Schema.ObjectKeyword`) pass nested values through as declared.
+- **Custom or remote authorizers.** Return `Authorizer.allowView(action, viewTag)` from `check` when allowing a view-bearing action, and omit `view` from `plan`. `Policy` fails closed with `PermissionUnavailable` if an authorizer omits `view`, returns an unknown view tag, selects a view for a plain action, or returns a mismatched action.
+
+## Permission maps and traces
+
+`PermissionMap.format(Policy)` prints each action's ordered views, exposed fields, and `when` conditions:
+
+```text
+Actions
+  patients:read (Patient)
+    allow when all of:
+      patient.hospitalId is attributes.hospitalId
+      always
+    views (first match):
+      PatientClinical (fields: id, initials, dob, clinicalNotes) when all of:
+        "clinician" is in attributes.roles
+        subject.id has "patient:treating" on patient.id
+      PatientBilling (fields: id, initials, dob, ssn) when "billing" is in attributes.roles
+      PatientSummary (fields: id, initials) when always
+```
+
+`Authorizer.formatExplanation` records the selected view tag on the header and shows each view as `selected`, `not-matched`, or `skipped`:
+
+```text
+ALLOW patients:read [PatientBilling]
+  check:
+    [true] all of:
+      [true] patient.hospitalId is attributes.hospitalId
+      [true] always
+  views:
+    [not-matched] PatientClinical
+      [false] all of:
+        [false] "clinician" is in attributes.roles
+        [skipped] subject.id has "patient:treating" on patient.id
+    [selected] PatientBilling
+      [true] "billing" is in attributes.roles
+    [skipped] PatientSummary
+```
+
+`Authorizer.make` also records the selected view tag on tracing spans as `permission.view`.

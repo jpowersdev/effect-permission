@@ -1,4 +1,3 @@
-import { Permission } from "@jpowersdev/effect-permission"
 import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api"
 import {
@@ -20,7 +19,7 @@ export const HealthGroup = HttpApiGroup.make("Health")
   .add(
     HttpApiEndpoint.get("check", "/health", {
       success: Schema.Struct({ status: Schema.Literal("ok") })
-    }).annotate(Policy.Required, Permission.Public)
+    }).annotate(Policy.Required, Policy.Public)
   )
   .middleware(AuthorizeHttpMiddleware)
   .middleware(SessionHttpMiddleware)

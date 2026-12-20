@@ -91,7 +91,7 @@ const DocumentRules = Permission.resource(CurrentPrincipal, "documents", Documen
   read: Condition.or(principal.attributes.isAdmin, Condition.eq(document.ownerId, principal.subject.id))
 }))
 
-const OpsRules = Permission.actions(CurrentPrincipal, "ops", ({ principal }) => ({
+const OpsRules = Permission.capabilities(CurrentPrincipal, "ops", ({ principal }) => ({
   diagnostics: principal.attributes.isAdmin
 }))
 

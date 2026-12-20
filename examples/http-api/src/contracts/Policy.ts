@@ -85,7 +85,7 @@ export const WebhookRules = TenantPermission.resource(
     ingest: Condition.all([
       Condition.eq(principal.subject.kind, "service"),
       Condition.eq(principal.attributes.role, "webhook_ingestor"),
-      Condition.oneOf(event.provider, principal.attributes.allowedProviders)
+      Condition.contains(principal.attributes.allowedProviders, event.provider)
     ])
   })
 )
@@ -94,7 +94,7 @@ export const WebhookRules = TenantPermission.resource(
  * Resource-less operational capability covering an entire admin endpoint group
  * without tying the grant to a specific entity schema.
  */
-export const OpsRules = Permission.actions(CurrentPrincipal, "ops", ({ principal }) => ({
+export const OpsRules = Permission.capabilities(CurrentPrincipal, "ops", ({ principal }) => ({
   admin: principal.attributes.isSuperAdmin
 }))
 

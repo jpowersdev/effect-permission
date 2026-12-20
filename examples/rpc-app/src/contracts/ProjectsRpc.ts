@@ -1,4 +1,4 @@
-import { Permission, PermissionError } from "@jpowersdev/effect-permission"
+import { PermissionError } from "@jpowersdev/effect-permission"
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { Project, ProjectId, ProjectNotFound, WorkspaceId } from "./Domain.ts"
@@ -10,7 +10,7 @@ const ProjectError = Schema.Union([ProjectNotFound, PermissionError.PermissionEr
 export class ProjectsRpcs extends RpcGroup.make(
   Rpc.make("Ping", {
     success: Schema.Literal("pong")
-  }).annotate(Policy.Required, Permission.Public),
+  }).annotate(Policy.Required, Policy.Public),
   Rpc.make("ListProjects", {
     success: Schema.Array(Project),
     error: PermissionError.PermissionError

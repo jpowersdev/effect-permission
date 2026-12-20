@@ -182,7 +182,7 @@ const makeRef = (source: Source, path: ReadonlyArray<string>): any => {
 
 /**
  * Creates root references for writing conditions outside `Permission.resource`
- * or `Permission.actions`.
+ * or `Permission.capabilities`.
  *
  * @stability experimental
  * @category constructors
@@ -646,6 +646,36 @@ export const oneOf = <A, B = NoInfer<A>>(
       | null
       | undefined
     >
+): Condition => make<OneOf>({ _tag: "OneOf", value, list: list as OneOf["list"] })
+
+/**
+ * Creates a condition that holds when a collection contains a value. Equivalent
+ * to {@link oneOf} with the collection first and value second, producing the
+ * same {@link OneOf} AST node.
+ *
+ * **When to use**
+ *
+ * Use when checking membership against a collection reference such as
+ * `principal.attributes.roles` (for example
+ * `Condition.contains(principal.attributes.roles, "admin")`). Use {@link oneOf}
+ * when testing a scalar value against a list of allowed literals.
+ *
+ * **Details**
+ *
+ * Follows SQL `IN` three-valued logic: if the value is not found and the
+ * collection contains a `null` or `undefined` entry, the result is unknown
+ * rather than false.
+ *
+ * @see {@link oneOf}
+ * @stability experimental
+ * @category constructors
+ * @since 0.3.0
+ */
+export const contains = <A, B = NoInfer<A>>(
+  list:
+    | Ref<ReadonlyArray<A> | ReadonlySet<A> | null | undefined>
+    | ReadonlyArray<Operand<A>>,
+  value: Operand<B> & Operand<[NoInfer<A>] extends [never] ? B : NoInfer<ComparableType<A, B>>>
 ): Condition => make<OneOf>({ _tag: "OneOf", value, list: list as OneOf["list"] })
 
 /**
