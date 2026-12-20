@@ -153,7 +153,7 @@ describe("rules", () => {
   it("keeps the other actions when one rule is broken", () => {
     const broken = Permission.resource(CurrentPrincipal, "posts", Post, () => ({
       read: Condition.always,
-      // @ts-expect-error Type 'string' is not assignable to type 'Rule<any>'
+      // @ts-expect-error Type 'string' is not assignable to type 'ResourceRule<any>'
       broken: "not a condition"
     }))
     expect<Permission.ActionsOf<typeof broken>>().type.toBe<"posts:read" | "posts:broken">()
@@ -237,7 +237,7 @@ describe("rules", () => {
       read: Condition.always
     }))
     Permission.policy(CurrentPrincipal, {
-      // @ts-expect-error Type 'ResourceRules<Member, string, typeof Note, "other:read", never>' is not assignable to type 'RulesFor<Member, string & Brand<"ProfileId">>'
+      // @ts-expect-error Type 'ResourceRules<Member, string, typeof Note, "other:read", never, {}>' is not assignable to type 'RulesFor<Member, string & Brand<"ProfileId">>'
       rules: [OtherRules]
     })
   })
@@ -479,5 +479,329 @@ describe("Condition combinators", () => {
     Condition.or()
     // @ts-expect-error Expected 1-2 arguments, but got 3
     Condition.or(condPure, condA, condB)
+  })
+})
+
+describe("Resource views", () => {
+  it("types projected require/filter outputs, disallows guard, propagates view services, and rejects invalid views", () => {
+    class ViewSvcA extends Context.Service<ViewSvcA, { readonly ok: Effect.Effect<boolean> }>()(
+      "@jpowersdev/effect-permission/typetest/Permission.tst/ViewSvcA"
+    ) {}
+    class ViewSvcB extends Context.Service<ViewSvcB, { readonly ok: Effect.Effect<boolean> }>()(
+      "@jpowersdev/effect-permission/typetest/Permission.tst/ViewSvcB"
+    ) {}
+
+    class Patient extends Schema.TaggedClass<Patient, { readonly brand: unique symbol }>()("Patient", {
+      id: ProfileId,
+      tenantId: TenantId,
+      name: Schema.String,
+      dob: Schema.optionalKey(Schema.String),
+      ssn: Schema.String
+    }) {
+      get label() {
+        return this.name
+      }
+      helper() {
+        return this.id
+      }
+    }
+
+    class PatientFull extends Schema.TaggedClass<PatientFull, { readonly brand: unique symbol }>()("PatientFull", {
+      id: ProfileId,
+      name: Schema.String,
+      dob: Schema.optionalKey(Schema.String),
+      ssn: Schema.String
+    }) {}
+
+    const PatientPublic = Schema.TaggedStruct("PatientPublic", {
+      id: Schema.String, // widened from branded ProfileId is allowed
+      name: Schema.String
+    })
+    type PatientPublic = typeof PatientPublic.Type
+
+    const ViewRel = Condition.relation<ProfileId, ProfileId>("patient:view")
+    const condA = Condition.custom("a", () => Effect.flatMap(ViewSvcA, (s) => s.ok))
+    const condB = Condition.custom("b", () => Effect.flatMap(ViewSvcB, (s) => s.ok))
+
+    const TenantScoped = Permission.scoped(
+      CurrentPrincipal,
+      Schema.Struct({ tenantId: TenantId }),
+      ({ resource }) => Condition.eq(resource.tenantId, "t-1")
+    )
+
+    const PatientRules = TenantScoped.resource("patients", Patient, ({ principal, resource: p }) => ({
+      read: {
+        views: [
+          { schema: PatientFull, when: Condition.and(condA, Condition.related(ViewRel, principal.subject.id, p.id)) },
+          { schema: PatientPublic, when: condB }
+        ]
+      },
+      archive: principal.attributes.editor
+    }))
+
+    expect<Permission.ServicesOf<typeof PatientRules>>().type.toBe<ViewSvcA | ViewSvcB | Authorizer.Relations>()
+    expect<Permission.ViewActionsOf<typeof PatientRules>>().type.toBe<"patients:read">()
+    expect<Permission.PlainResourceActionsOf<typeof PatientRules>>().type.toBe<"patients:archive">()
+
+    const ViewPolicy = Permission.policy(CurrentPrincipal, { rules: [PatientRules] })
+    const patient = Patient.make({
+      id: ProfileId.make("p-1"),
+      tenantId: TenantId.make("t-1"),
+      name: "Alice",
+      ssn: "999"
+    })
+
+    // require (data-first & curried) and filter return projected view union
+    expect(ViewPolicy.require("patients:read", patient)).type.toBe<
+      Effect.Effect<
+        Permission.Authorized<"patients:read", PatientFull | PatientPublic>,
+        PermissionError.PermissionError,
+        CurrentPrincipal | Authorizer.Authorizer
+      >
+    >()
+    expect(Effect.succeed(patient).pipe(Effect.flatMap(ViewPolicy.require("patients:read")))).type.toBe<
+      Effect.Effect<
+        Permission.Authorized<"patients:read", PatientFull | PatientPublic>,
+        PermissionError.PermissionError,
+        CurrentPrincipal | Authorizer.Authorizer
+      >
+    >()
+    expect(ViewPolicy.filter("patients:read", [patient])).type.toBe<
+      Effect.Effect<
+        Array<PatientFull | PatientPublic>,
+        PermissionError.PermissionUnavailable,
+        CurrentPrincipal | Authorizer.Authorizer
+      >
+    >()
+
+    // Ordinary action on the same resource preserves original Patient type
+    expect(ViewPolicy.require("patients:archive", patient)).type.toBe<
+      Effect.Effect<
+        Permission.Authorized<"patients:archive", Patient>,
+        PermissionError.PermissionError,
+        CurrentPrincipal | Authorizer.Authorizer
+      >
+    >()
+
+    // Union action arguments distribute output types per action
+    const which = "patients:read" as "patients:read" | "patients:archive"
+    expect(ViewPolicy.require(which, patient)).type.toBe<
+      Effect.Effect<
+        | Permission.Authorized<"patients:read", PatientFull | PatientPublic>
+        | Permission.Authorized<"patients:archive", Patient>,
+        PermissionError.PermissionError,
+        CurrentPrincipal | Authorizer.Authorizer
+      >
+    >()
+    expect(ViewPolicy.filter(which, [patient])).type.toBe<
+      Effect.Effect<
+        Array<PatientFull | PatientPublic> | Array<Patient>,
+        PermissionError.PermissionUnavailable,
+        CurrentPrincipal | Authorizer.Authorizer
+      >
+    >()
+
+    // Conditional rule mixing plain and view branches infers both outputs and blocks guard
+    const flag = true as boolean
+    const conditionalViews = [{ schema: PatientPublic, when: Condition.always }] as const
+    const ConditionalRules = Permission.resource(CurrentPrincipal, "patients", Patient, () => ({
+      conditional: flag
+        ? { check: Condition.always, views: conditionalViews }
+        : { check: Condition.always },
+      plain: Condition.always
+    }))
+    const ConditionalPolicy = Permission.policy(CurrentPrincipal, { rules: [ConditionalRules] })
+    expect(ConditionalPolicy.require("patients:conditional", patient)).type.toBe<
+      Effect.Effect<
+        Permission.Authorized<"patients:conditional", PatientPublic | Patient>,
+        PermissionError.PermissionError,
+        CurrentPrincipal | Authorizer.Authorizer
+      >
+    >()
+    // @ts-expect-error Argument of type '"patients:conditional"' is not assignable to parameter of type '"patients:plain"'
+    ConditionalPolicy.guard("patients:conditional", patient)
+
+    // Conditional rule-set union does not erase views via covariance
+    const ViewedOnlyRules = Permission.resource(CurrentPrincipal, "patients", Patient, () => ({
+      read: { views: [{ schema: PatientPublic, when: Condition.always }] }
+    }))
+    const PlainOnlyRules = Permission.resource(CurrentPrincipal, "patients", Patient, () => ({
+      read: Condition.always
+    }))
+    expect(ViewedOnlyRules).type.not.toBeAssignableTo<typeof PlainOnlyRules>()
+    const MixedRuleSetPolicy = Permission.policy(CurrentPrincipal, {
+      rules: [flag ? ViewedOnlyRules : PlainOnlyRules]
+    })
+    expect(MixedRuleSetPolicy.require("patients:read", patient)).type.toBe<
+      Effect.Effect<
+        Permission.Authorized<"patients:read", PatientPublic | Patient>,
+        PermissionError.PermissionError,
+        CurrentPrincipal | Authorizer.Authorizer
+      >
+    >()
+    // @ts-expect-error Argument of type '"patients:read"' is not assignable to parameter of type 'never'
+    MixedRuleSetPolicy.guard("patients:read", patient)
+
+    // Schema.Struct with required literal _tag is accepted
+    // oxlint-disable-next-line effecttsgo/schema-struct-with-tag -- intentionally testing Schema.Struct({ _tag: Schema.Literal(...) }) support
+    const LiteralTagView = Schema.Struct({
+      _tag: Schema.Literal("LiteralTagView"),
+      id: ProfileId
+    })
+    type LiteralTagView = typeof LiteralTagView.Type
+    const LiteralRules = Permission.resource(CurrentPrincipal, "patients", Patient, () => ({
+      read: { views: [{ schema: LiteralTagView, when: Condition.always }] }
+    }))
+    const LiteralPolicy = Permission.policy(CurrentPrincipal, { rules: [LiteralRules] })
+    expect(LiteralPolicy.require("patients:read", patient)).type.toBe<
+      Effect.Effect<
+        Permission.Authorized<"patients:read", LiteralTagView>,
+        PermissionError.PermissionError,
+        CurrentPrincipal | Authorizer.Authorizer
+      >
+    >()
+
+    // Policy.guard rejects view-bearing actions at compile time
+    // @ts-expect-error Argument of type '"patients:read"' is not assignable to parameter of type '"patients:archive"'
+    ViewPolicy.guard("patients:read", patient)
+
+    // Invalid view declarations fail at compile time
+    const Untagged = Schema.Struct({ id: ProfileId })
+    const OptionalTag = Schema.Struct({ _tag: Schema.optionalKey(Schema.Literal("Opt")), id: ProfileId })
+    const UnionTag = Schema.Struct({ _tag: Schema.Literals(["A", "B"]), id: ProfileId })
+    const SameTag = Schema.TaggedStruct("Patient", { id: ProfileId })
+    const ExtraKey = Schema.TaggedStruct("ExtraKey", { id: ProfileId, nonexistent: Schema.String })
+    const NarrowBrand = Schema.TaggedStruct("NarrowBrand", { name: ProfileId })
+    const RequiredOptional = Schema.TaggedStruct("RequiredOptional", { dob: Schema.String })
+    const GetterField = Schema.TaggedStruct("GetterField", { label: Schema.String })
+    const DupView = Schema.TaggedStruct("PatientPublic", { name: Schema.String })
+
+    Permission.resource(CurrentPrincipal, "p", Patient, () => ({
+      // @ts-expect-error Source has 0 element(s) but target requires 1
+      empty: { views: [] }
+    }))
+    Permission.resource(CurrentPrincipal, "p", Patient, () => ({
+      untagged: {
+        views: [{
+          // @ts-expect-error Property '"view schema must declare a required single literal string _tag"' is missing
+          schema: Untagged,
+          when: Condition.always
+        }]
+      }
+    }))
+    Permission.resource(CurrentPrincipal, "p", Patient, () => ({
+      optionalTag: {
+        views: [{
+          // @ts-expect-error Property '"view schema must declare a required single literal string _tag"' is missing
+          schema: OptionalTag,
+          when: Condition.always
+        }]
+      }
+    }))
+    Permission.resource(CurrentPrincipal, "p", Patient, () => ({
+      unionTag: {
+        views: [{
+          // @ts-expect-error Property '"view schema must declare a required single literal string _tag"' is missing
+          schema: UnionTag,
+          when: Condition.always
+        }]
+      }
+    }))
+    Permission.resource(CurrentPrincipal, "p", Patient, () => ({
+      sameTag: {
+        views: [{
+          // @ts-expect-error Property '"view _tag must differ from resource _tag"' is missing
+          schema: SameTag,
+          when: Condition.always
+        }]
+      }
+    }))
+    Permission.resource(CurrentPrincipal, "p", Patient, () => ({
+      extraKey: {
+        views: [{
+          // @ts-expect-error Property '"view fields must be a compatible subset of the resource schema"' is missing
+          schema: ExtraKey,
+          when: Condition.always
+        }]
+      }
+    }))
+    Permission.resource(CurrentPrincipal, "p", Patient, () => ({
+      narrowBrand: {
+        views: [{
+          // @ts-expect-error Property '"view fields must be a compatible subset of the resource schema"' is missing
+          schema: NarrowBrand,
+          when: Condition.always
+        }]
+      }
+    }))
+    Permission.resource(CurrentPrincipal, "p", Patient, () => ({
+      requiredOptional: {
+        views: [{
+          // @ts-expect-error Property '"view fields must be a compatible subset of the resource schema"' is missing
+          schema: RequiredOptional,
+          when: Condition.always
+        }]
+      }
+    }))
+    Permission.resource(CurrentPrincipal, "p", Patient, () => ({
+      getterField: {
+        views: [{
+          // @ts-expect-error Property '"view fields must be a compatible subset of the resource schema"' is missing
+          schema: GetterField,
+          when: Condition.always
+        }]
+      }
+    }))
+    Permission.resource(CurrentPrincipal, "p", Patient, () => ({
+      dup: {
+        views: [
+          { schema: PatientPublic, when: Condition.always },
+          {
+            // @ts-expect-error Property '"duplicate view _tag"' is missing
+            schema: DupView,
+            when: Condition.always
+          }
+        ]
+      }
+    }))
+    Permission.resource(CurrentPrincipal, "p", Patient, () => ({
+      // @ts-expect-error Property '"cannot combine a Condition or Ref directly with check, forbid, or views"' is missing
+      assigned: Object.assign(Condition.eq(1, 1), {
+        views: [{ schema: PatientPublic, when: Condition.always }]
+      })
+    }))
+    Permission.resource(CurrentPrincipal, "p", Patient, () => ({
+      spread: {
+        ...Condition.never,
+        // @ts-expect-error Object literal may only specify known properties, and 'views' does not exist in type
+        views: [{ schema: PatientPublic, when: Condition.always }]
+      }
+    }))
+    Permission.actions(CurrentPrincipal, "ops", () => ({
+      // @ts-expect-error is not assignable to type 'undefined'
+      bad: { views: [{ schema: PatientPublic, when: Condition.always }] }
+    }))
+    Permission.actions(CurrentPrincipal, "ops", () => ({
+      badWithCheck: {
+        check: Condition.always,
+        // @ts-expect-error is not assignable to type 'undefined'
+        views: [{ schema: PatientPublic, when: Condition.always }]
+      }
+    }))
+    const preboundWithViews = {
+      check: Condition.always,
+      views: [{ schema: PatientPublic, when: Condition.always }]
+    } as const
+    Permission.actions(CurrentPrincipal, "ops", () => ({
+      // @ts-expect-error Types of property 'views' are incompatible
+      prebound: preboundWithViews
+    }))
+    Permission.scoped(CurrentPrincipal, Schema.Struct({ tenantId: TenantId }), () => ({
+      check: Condition.always,
+      // @ts-expect-error is not assignable to type 'undefined'
+      views: [{ schema: PatientPublic, when: Condition.always }]
+    }))
+    // @ts-expect-error Types of property 'views' are incompatible
+    Permission.scoped(CurrentPrincipal, Schema.Struct({ tenantId: TenantId }), () => preboundWithViews)
   })
 })

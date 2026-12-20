@@ -27,6 +27,29 @@ import * as Condition from "./Condition.ts"
 import * as Permission from "./Permission.ts"
 
 /**
+ * Schema for one declared resource view in an {@link ActionDescription}.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.3.0
+ */
+export const ViewDescription = Schema.Struct({
+  name: Schema.String,
+  fields: Schema.Array(Schema.String),
+  when: Schema.String
+}).annotate({ identifier: "ViewDescription" })
+
+/**
+ * A JSON-serializable summary of one declared resource view in a
+ * {@link PermissionMap}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.3.0
+ */
+export type ViewDescription = typeof ViewDescription.Type
+
+/**
  * Schema for one declared action in a {@link PermissionMap}.
  *
  * @stability experimental
@@ -38,6 +61,7 @@ export const ActionDescription = Schema.Struct({
   resource: Schema.NullOr(Schema.String),
   allow: Schema.String,
   forbid: Schema.NullOr(Schema.String),
+  views: ViewDescription.pipe(Schema.Array, Schema.optionalKey),
   relations: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   customChecks: Schema.String.pipe(Schema.Array, Schema.optionalKey)
 }).annotate({ identifier: "ActionDescription" })
@@ -209,6 +233,17 @@ export const describe = <I, A, Id extends string, U extends Permission.Any, Alia
     const rawCustomChecks: Array<string> = []
     collectRefs(action.check, rawRelations, rawCustomChecks)
     collectRefs(action.forbid, rawRelations, rawCustomChecks)
+    let views: Array<ViewDescription> | undefined
+    if (action.views !== undefined) {
+      views = Arr.map(action.views, (view) => {
+        collectRefs(view.when, rawRelations, rawCustomChecks)
+        return {
+          name: view.name,
+          fields: view.fields,
+          when: Condition.format(view.when, { resource: resourceVar })
+        }
+      })
+    }
     const relations = Arr.dedupe(rawRelations)
     const customChecks = Arr.dedupe(rawCustomChecks)
     actionList.push({
@@ -216,6 +251,7 @@ export const describe = <I, A, Id extends string, U extends Permission.Any, Alia
       resource: resourceLabel,
       allow: Condition.format(action.check, { resource: resourceVar }),
       forbid: action.forbid === undefined ? null : Condition.format(action.forbid, { resource: resourceVar }),
+      ...(views !== undefined ? { views } : {}),
       ...(relations.length > 0 ? { relations } : {}),
       ...(customChecks.length > 0 ? { customChecks } : {})
     })
@@ -281,12 +317,30 @@ const formatActionTree = (
   const pad = Str.repeat(baseIndent)("  ")
   const resourceVar = schemaVarName(action.resource)
   const header = action.resource === null ? `${pad}${action.name}` : `${pad}${action.name} (${action.resource})`
-  const allowBlock = formatClause("allow", raw?.check, action.allow, resourceVar, baseIndent + 1)
-  if (action.forbid === null) {
-    return `${header}\n${allowBlock}`
+  const parts: Array<string> = [
+    header,
+    formatClause("allow", raw?.check, action.allow, resourceVar, baseIndent + 1)
+  ]
+  if (action.forbid !== null) {
+    parts.push(formatClause("forbid", raw?.forbid, action.forbid, resourceVar, baseIndent + 1))
   }
-  const forbidBlock = formatClause("forbid", raw?.forbid, action.forbid, resourceVar, baseIndent + 1)
-  return `${header}\n${allowBlock}\n${forbidBlock}`
+  if (action.views !== undefined && action.views.length > 0) {
+    const viewPad = Str.repeat(baseIndent + 1)("  ")
+    const entryPad = Str.repeat(baseIndent + 2)("  ")
+    parts.push(`${viewPad}views (first match):`)
+    for (let i = 0; i < action.views.length; i++) {
+      const view = action.views[i]
+      const rawView = raw?.views?.[i]
+      const fieldList = view.fields.length === 0 ? "(none)" : Arr.join(view.fields, ", ")
+      const renderedWhen = rawView !== undefined
+        ? Str.trimStart(
+          Condition.format(rawView.when, { style: "tree", resource: resourceVar, indent: baseIndent + 2 })
+        )
+        : view.when
+      parts.push(`${entryPad}${view.name} (fields: ${fieldList}) when ${renderedWhen}`)
+    }
+  }
+  return Arr.join(parts, "\n")
 }
 
 const formatText = (map: PermissionMap): string => {
@@ -437,13 +491,19 @@ const encodePrettyJson = (map: PermissionMap): string =>
  * @category formatting
  * @since 0.1.0
  */
-export const format = (
-  target: Permission.Policy<any, any, any, any, any> | PermissionMap,
+export const format = <
+  I = any,
+  A = any,
+  Id extends string = any,
+  U extends Permission.Any = any,
+  Aliases extends string = any
+>(
+  target: Permission.Policy<I, A, Id, U, Aliases> | PermissionMap,
   options?: {
     readonly format?: "text" | "markdown" | "json" | undefined
   }
 ): string => {
-  const map = Permission.isPolicy(target) ? describe(target) : target
+  const map: PermissionMap = Permission.isPolicy(target) ? describe(target) : (target as PermissionMap)
   switch (options?.format ?? "text") {
     case "markdown":
       return formatMarkdown(map)

@@ -114,6 +114,20 @@ const enforce = <I, A, Id extends string, U extends Permission.Any, Aliases exte
     if (decision._tag === "Deny") {
       return yield* Authorizer.toError(decision)
     }
+    if (decision.action !== required) {
+      yield* Effect.logError("Authorizer allowed a different action than required by middleware", {
+        expectedAction: required,
+        actualAction: decision.action
+      })
+      return yield* PermissionError.PermissionUnavailable.make()
+    }
+    if (decision.view !== undefined) {
+      yield* Effect.logError("Authorizer selected a view on a middleware plan decision", {
+        action: required,
+        view: decision.view
+      })
+      return yield* PermissionError.PermissionUnavailable.make()
+    }
     return yield* handler
   })
 

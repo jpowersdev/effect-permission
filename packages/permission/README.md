@@ -35,15 +35,15 @@ Each module can be imported from `@jpowersdev/effect-permission` or directly fro
 
 ## Modules at a glance
 
-| Module                                                              | Purpose                                                                                                                                                                      |
-| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`Principal`](#principal)                                           | The caller (authenticated user/service, guest, or system) with app-defined attributes, lazy lookups, and credential limits                                                   |
-| [`Condition`](#condition)                                           | Inspectable expressions rules are written in (comparisons, combinators, relations, and custom effectful checks)                                                              |
-| [`Permission`](#permission)                                         | Resource, scoped, and capability rules plus the typed `Policy` object (`guard`, `require`, `authenticated`, `can`, `decide`, `explain`, `canAny`, `filter`, `plan`, `limit`) |
-| [`Authorizer`](#authorizer)                                         | The decision service, relation stores, tracing spans, and test/custom engine layers                                                                                          |
-| [`PermissionError`](#permissionerror)                               | `Unauthenticated` (401), `PermissionDenied` (403), and `PermissionUnavailable` (503) schema errors                                                                           |
-| [`PermissionMap`](#printing-an-apps-permission-map-permissionsjson) | `Schema`-validated permission map introspection (`describe`, `format`) as text, Markdown, or `permissions.json`                                                              |
-| [`PermissionMiddleware`](#permissionmiddleware)                     | `HttpApi` and `Rpc` authorization middleware with startup coverage validation                                                                                                |
+| Module                                                              | Purpose                                                                                                                                                                                                     |
+| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`Principal`](#principal)                                           | The caller (authenticated user/service, guest, or system) with app-defined attributes, lazy lookups, and credential limits                                                                                  |
+| [`Condition`](#condition)                                           | Inspectable expressions rules are written in (comparisons, combinators, relations, and custom effectful checks)                                                                                             |
+| [`Permission`](#permission)                                         | Resource (with optional tagged `views`), scoped, and capability rules plus the typed `Policy` object (`guard`, `require`, `authenticated`, `can`, `decide`, `explain`, `canAny`, `filter`, `plan`, `limit`) |
+| [`Authorizer`](#authorizer)                                         | The decision service, relation stores, tracing spans, and test/custom engine layers                                                                                                                         |
+| [`PermissionError`](#permissionerror)                               | `Unauthenticated` (401), `PermissionDenied` (403), and `PermissionUnavailable` (503) schema errors                                                                                                          |
+| [`PermissionMap`](#printing-an-apps-permission-map-permissionsjson) | `Schema`-validated permission map introspection (`describe`, `format`) as text, Markdown, or `permissions.json`                                                                                             |
+| [`PermissionMiddleware`](#permissionmiddleware)                     | `HttpApi` and `Rpc` authorization middleware with startup coverage validation                                                                                                                               |
 
 ---
 
@@ -345,6 +345,69 @@ const handler = Effect.gen(function*() {
 })
 ```
 
+### Resource views (projected disclosures)
+
+When different callers should receive different fields of the same record, declare ordered `views` on a `Permission.resource` or `Permission.scoped` action (most privileged first). `Policy.require` and `Policy.filter` project each allowed resource into the first matching tagged view instead of returning the raw record:
+
+```ts
+import { Condition, Permission, type Principal } from "@jpowersdev/effect-permission"
+import { Context, Effect, Match, Schema, Struct } from "effect"
+
+class Patient extends Schema.TaggedClass<Patient, { readonly brand: unique symbol }>()("Patient", {
+  id: Schema.String,
+  hospitalId: Schema.String,
+  initials: Schema.String,
+  dob: Schema.String,
+  ssn: Schema.String,
+  clinicalNotes: Schema.String
+}) {}
+
+const PatientClinical = Schema.TaggedStruct(
+  "PatientClinical",
+  Struct.pick(Patient.fields, ["id", "initials", "dob", "clinicalNotes"])
+)
+const PatientSummary = Schema.TaggedStruct(
+  "PatientSummary",
+  Struct.pick(Patient.fields, ["id", "initials"])
+)
+const PatientView = Schema.Union([PatientClinical, PatientSummary])
+
+class StaffPrincipal extends Context.Service<
+  StaffPrincipal,
+  Principal.Principal<{ readonly hospitalId: string; readonly isClinician: boolean }>
+>()("app/StaffPrincipal") {}
+
+const PatientRules = Permission.resource(StaffPrincipal, "patients", Patient, ({ principal, resource: patient }) => ({
+  read: {
+    check: Condition.eq(patient.hospitalId, principal.attributes.hospitalId),
+    views: [
+      { schema: PatientClinical, when: principal.attributes.isClinician },
+      { schema: PatientSummary, when: Condition.always }
+    ]
+  }
+}))
+
+const PatientPolicy = Permission.policy(StaffPrincipal, { rules: [PatientRules] })
+
+// Policy.require returns Authorized<"patients:read", PatientClinical | PatientSummary>; map to a label string
+const readPatientLabel = (patient: Patient) =>
+  PatientPolicy.require("patients:read", patient).pipe(
+    Effect.map(
+      Match.type<typeof PatientView.Type>().pipe(
+        Match.tag("PatientClinical", (v) => `${v.initials}: ${v.clinicalNotes}`),
+        Match.tag("PatientSummary", (v) => v.initials),
+        Match.exhaustive
+      )
+    )
+  )
+```
+
+- Each view schema must expose `fields` and `make`, declare a required single-literal string `_tag` unique within the action and distinct from the resource's `_tag`, and pick a compatible subset of `resource.fields`.
+- `Policy.guard` rejects view-bearing actions at compile time and runtime so handlers must consume the projected view via `require` or `filter`.
+- Views are evaluated in order after `forbid` and `check` pass; `false` and `unknown` (`null`) fall through to later views, and overlapping roles need an explicit combined view declared first. `Principal.system` selects `views[0]` for `check` and `explain`, and `Authorizer.layerUnsafeAllowAll` fails view-bearing checks with `PermissionUnavailable`.
+- Projected fields (and nested struct/class fields) must be own data properties; nested structs (including `Schema.Struct({})`) and `Schema.Class` fields are stripped/reconstructed to their declared keys, while opaque fields (`Schema.Unknown`, `Schema.Any`) pass through as declared.
+- Rows fetched with `Policy.plan` are still raw records and must be passed through `Policy.filter` or `Policy.require` to project. Custom authorizers return `Authorizer.allowView(action, viewTag)` from `check`.
+
 ---
 
 ## `Authorizer`
@@ -353,7 +416,7 @@ const handler = Effect.gen(function*() {
 
 ### Default in-process authorizer
 
-`Policy.layer` (shorthand for `Authorizer.layer(Policy)`) evaluates your rules in process and records tracing spans (`Authorizer.check`, `Authorizer.plan`, `Authorizer.explain`) with `permission.action`, `permission.decision`, and `permission.reason` attributes:
+`Policy.layer` (shorthand for `Authorizer.layer(Policy)`) evaluates your rules in process and records tracing spans (`Authorizer.check`, `Authorizer.plan`, `Authorizer.explain`) with `permission.action`, `permission.decision`, `permission.reason`, and `permission.view` attributes:
 
 ```ts
 const AppLive = Policy.layer
