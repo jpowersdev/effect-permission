@@ -2,11 +2,12 @@
  * The errors permission checks fail with, as Schema errors so they can be
  * declared on HttpApi endpoints and RPCs and decoded by clients.
  *
- * Declare {@link errors} as the error of an HttpApi authorization middleware,
- * and {@link PermissionError} as the error of an RPC one.
- * A guest asking for a protected action fails with {@link Unauthenticated}
- * (401); a signed-in caller who isn't allowed fails with
- * {@link PermissionDenied} (403).
+ * `PermissionMiddleware.HttpApi` and `PermissionMiddleware.Rpc` wire these
+ * errors onto your middleware automatically. When an Effect RPC version
+ * requires handlers to declare middleware errors on individual RPCs, pass
+ * {@link PermissionError} as the RPC's `error` schema. A guest asking for a
+ * protected action fails with {@link Unauthenticated} (401); a signed-in
+ * caller who isn't allowed fails with {@link PermissionDenied} (403).
  *
  * @stability experimental
  * @since 0.1.0
@@ -51,7 +52,7 @@ export class Unauthenticated extends Schema.TaggedError<Unauthenticated, { reado
   "@jpowersdev/effect-permission/Unauthenticated"
 )(
   "Unauthenticated",
-  { action: Schema.String },
+  { action: Schema.optionalKey(Schema.String) },
   { httpApiStatus: 401, identifier: "Unauthenticated" }
 ) {}
 
@@ -92,23 +93,8 @@ export class PermissionUnavailable extends Schema.TaggedError<PermissionUnavaila
 ) {}
 
 /**
- * Every permission error, as a list of schemas, for `HttpApiMiddleware`.
- *
- * **Gotchas**
- *
- * Declare the list, not the {@link PermissionError} union, on HttpApi
- * middleware: a union schema loses each error's HTTP status and responds with
- * 500.
- *
- * @stability experimental
- * @category schemas
- * @since 0.1.0
- */
-export const errors = [Unauthenticated, PermissionDenied, PermissionUnavailable] as const
-
-/**
- * Every permission error, as one schema, for `RpcMiddleware`, which accepts a
- * single error schema.
+ * Every permission error, as one schema, for RPC definitions and schemas that
+ * accept a single error schema.
  *
  * @stability experimental
  * @category schemas

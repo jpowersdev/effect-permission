@@ -103,7 +103,28 @@ const Policy = Permission.policy(CurrentPrincipal, {
 const apiKeyCaller = Policy.limit(caller, ["documents:readonly"])
 ```
 
-A caller blocked by a limit fails with `PermissionDenied` (`reason: "Limit"`), even if the underlying rule would allow the action. Alias names are checked at compile time and validated against cycles and collisions with action names at startup.
+A caller blocked by a limit fails with `PermissionDenied` (`reason: "Limit"`), even if the underlying rule would allow the action. Alias names are checked at compile time and validated against cycles and collisions with action names at startup. For dynamic scopes decoded from a JWT or database at runtime, use `Principal.withLimit`.
+
+## Sharing principal predicates with `Principal.refs`
+
+When several resources repeat the same principal checks (such as admin overrides, role checks, or impersonation forbids), call `Principal.refs(CurrentPrincipal)` once at module level and reuse those conditions across rule sets:
+
+```ts
+const { attributes: callerRefs } = Principal.refs(CurrentPrincipal)
+
+const isAdmin = callerRefs.isAdmin
+const isImpersonating = callerRefs.isImpersonating
+
+const AdminDocRules = Permission.resource(CurrentPrincipal, "documents", Document, ({ resource: doc }) => ({
+  read: Condition.eq(doc.orgId, callerRefs.orgId),
+  delete: {
+    check: Condition.and(Condition.eq(doc.orgId, callerRefs.orgId), isAdmin),
+    forbid: Condition.or(doc.archived, isImpersonating)
+  }
+}))
+```
+
+These predicates are ordinary `Condition` expressions, so they work identically with `Policy.plan`, `Policy.explain`, and `PermissionMap`.
 
 ## Writing conditions and `forbid` overrides
 

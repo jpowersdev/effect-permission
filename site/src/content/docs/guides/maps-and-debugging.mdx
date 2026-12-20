@@ -9,16 +9,15 @@ Because rules are inspectable data rather than inline `if` statements, the same 
 
 ## Exporting a permission map (`permissions.json`)
 
-`PermissionMap.describe` turns your declared actions and aliases into a versioned, `Schema`-validated JSON structure. Combine it with `PermissionMiddleware.describeHttpApi` or `describeRpc` to include every endpoint or RPC boundary:
+`PermissionMap.describe` turns your declared actions and aliases into a versioned, `Schema`-validated JSON structure. Combine it with `PermissionMiddleware.describe` to include every HTTP endpoint or RPC boundary and its guard status:
 
 ```ts
 import { PermissionMap, PermissionMiddleware } from "@jpowersdev/effect-permission"
 import { Schema } from "effect"
 
-const httpMap = PermissionMiddleware.describeHttpApi(Policy, Api, {
+const httpMap = PermissionMiddleware.describe(AuthorizeMiddleware, Api, {
   app: "my-api",
-  description: "Multi-tenant HTTP API.",
-  middleware: AuthorizeMiddleware
+  description: "Multi-tenant HTTP API."
 })
 
 // Natural-language tree, Markdown table, or pretty-printed JSON

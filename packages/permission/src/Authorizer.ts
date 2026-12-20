@@ -22,6 +22,7 @@ import * as LogLevel from "effect/LogLevel"
 import type * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import * as Condition from "./Condition.ts"
+import * as InternalRelations from "./internal/relations.ts"
 import type * as Permission from "./Permission.ts"
 import * as PermissionError from "./PermissionError.ts"
 import type * as Principal from "./Principal.ts"
@@ -48,14 +49,15 @@ export interface Allow {
 }
 
 /**
- * Why a request was denied: a signed-in caller's reason, or `Unauthenticated`
- * when the caller is a guest.
+ * Why a request was denied in a decision: a signed-in caller's
+ * `PermissionError.DenyReason`, or `"Unauthenticated"` when the caller is a
+ * guest.
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
-export type DenyReason = PermissionError.DenyReason | "Unauthenticated"
+export type Reason = PermissionError.DenyReason | "Unauthenticated"
 
 /**
  * A denied request, with the reason.
@@ -67,7 +69,7 @@ export type DenyReason = PermissionError.DenyReason | "Unauthenticated"
 export interface Deny {
   readonly _tag: "Deny"
   readonly action: string
-  readonly reason: DenyReason
+  readonly reason: Reason
 }
 
 /**
@@ -119,7 +121,7 @@ export const allowView = (action: string, view: string): Decision => ({
  * @category constructors
  * @since 0.1.0
  */
-export const deny = (action: string, reason: DenyReason): Decision => ({
+export const deny = (action: string, reason: Reason): Decision => ({
   _tag: "Deny",
   action,
   reason
@@ -359,7 +361,7 @@ export class Authorizer extends Context.Service<
  * @category models
  * @since 0.1.0
  */
-export type RelationStore = Condition.RelationStore
+export type RelationStore = InternalRelations.RelationStore
 
 /**
  * The relation store service required by {@link layer} whenever rules use
@@ -374,7 +376,7 @@ export type RelationStore = Condition.RelationStore
  * @category services
  * @since 0.1.0
  */
-export type Relations = Condition.Relations
+export type Relations = InternalRelations.Relations
 
 /**
  * The relation store service required by {@link layer} whenever rules use
@@ -389,7 +391,7 @@ export type Relations = Condition.Relations
  * @category services
  * @since 0.1.0
  */
-export const Relations: typeof Condition.Relations = Condition.Relations
+export const Relations: typeof InternalRelations.Relations = InternalRelations.Relations
 
 /**
  * Provides a relation store that holds a fixed set of facts in memory, for
@@ -399,7 +401,7 @@ export const Relations: typeof Condition.Relations = Condition.Relations
  * @category layers
  * @since 0.1.0
  */
-export const layerRelationsMemory = (tuples: Iterable<Condition.RelationTuple>): Layer.Layer<Condition.Relations> => {
+export const layerRelationsMemory = (tuples: Iterable<Condition.RelationTuple>): Layer.Layer<Relations> => {
   const facts = new Map<Condition.Relation<any, any>, Map<unknown, Set<unknown>>>()
   for (const tuple of tuples) {
     let subjects = facts.get(tuple.relation)
@@ -414,7 +416,7 @@ export const layerRelationsMemory = (tuples: Iterable<Condition.RelationTuple>):
     }
     objects.add(tuple.object)
   }
-  return Layer.succeed(Condition.Relations, {
+  return Layer.succeed(Relations, {
     has: (relation, subject, object) => Effect.succeed(facts.get(relation)?.get(subject)?.has(object) ?? false)
   })
 }

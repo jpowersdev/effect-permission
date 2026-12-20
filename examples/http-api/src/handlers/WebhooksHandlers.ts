@@ -1,9 +1,8 @@
-import { PermissionError, Principal } from "@jpowersdev/effect-permission"
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
 import { IntegrationsApi } from "../contracts/Api.ts"
 import { WebhookEvent } from "../contracts/Domain.ts"
-import { CurrentPrincipal, Policy } from "../contracts/Policy.ts"
+import { Policy } from "../contracts/Policy.ts"
 import { IntegrationStore } from "../services/IntegrationStore.ts"
 
 export const WebhooksHandlersLive = HttpApiBuilder.group(
@@ -16,10 +15,7 @@ export const WebhooksHandlersLive = HttpApiBuilder.group(
       return handlers
         .handle("ingest", ({ params, payload }) =>
           Effect.gen(function*() {
-            const caller = yield* CurrentPrincipal
-            if (!Principal.isAuthenticated(caller)) {
-              return yield* PermissionError.Unauthenticated.make({ action: "webhooks:ingest" })
-            }
+            const caller = yield* Policy.authenticated("webhooks:ingest")
             const id = yield* store.nextWebhookEventId
             const draft = WebhookEvent.make({
               id,
@@ -31,10 +27,6 @@ export const WebhooksHandlersLive = HttpApiBuilder.group(
             const authorized = yield* Policy.require("webhooks:ingest", draft)
             return yield* store.insertWebhook(authorized)
           }))
-        .handle("listDeliveries", () =>
-          Effect.gen(function*() {
-            const all = yield* store.listWebhooks
-            return yield* Policy.filter("webhooks:read", all)
-          }))
+        .handle("listDeliveries", () => store.listWebhooks.pipe(Effect.flatMap(Policy.filter("webhooks:read"))))
     })
 )

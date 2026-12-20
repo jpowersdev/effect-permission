@@ -1,9 +1,8 @@
-import { PermissionError, Principal } from "@jpowersdev/effect-permission"
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
 import { IntegrationsApi } from "../contracts/Api.ts"
 import { Connection } from "../contracts/Domain.ts"
-import { CurrentPrincipal, Policy } from "../contracts/Policy.ts"
+import { Policy } from "../contracts/Policy.ts"
 import { IntegrationStore } from "../services/IntegrationStore.ts"
 
 export const ConnectionsHandlersLive = HttpApiBuilder.group(
@@ -14,22 +13,15 @@ export const ConnectionsHandlersLive = HttpApiBuilder.group(
       const store = yield* IntegrationStore
 
       return handlers
-        .handle("list", () =>
-          Effect.gen(function*() {
-            const all = yield* store.listConnections
-            return yield* Policy.filter("connections:read", all)
-          }))
-        .handle("get", ({ params }) =>
-          Effect.gen(function*() {
-            const connection = yield* store.getConnection(params.connectionId)
-            return yield* Policy.require("connections:read", connection)
-          }))
+        .handle("list", () => store.listConnections.pipe(Effect.flatMap(Policy.filter("connections:read"))))
+        .handle(
+          "get",
+          ({ params }) =>
+            store.getConnection(params.connectionId).pipe(Effect.flatMap(Policy.require("connections:read")))
+        )
         .handle("create", ({ payload }) =>
           Effect.gen(function*() {
-            const caller = yield* CurrentPrincipal
-            if (!Principal.isAuthenticated(caller)) {
-              return yield* PermissionError.Unauthenticated.make({ action: "connections:create" })
-            }
+            const caller = yield* Policy.authenticated("connections:create")
             const id = yield* store.nextConnectionId
             const draft = Connection.make({
               id,

@@ -3,7 +3,7 @@ import { Effect, Layer, pipe, String as Str } from "effect"
 import { HttpServerRequest } from "effect/http"
 import { type Provider, TenantId } from "../contracts/Domain.ts"
 import { SessionHttpMiddleware } from "../contracts/Middleware.ts"
-import { type Caller, CurrentPrincipal } from "../contracts/Policy.ts"
+import { type Caller, CurrentPrincipal, Policy } from "../contracts/Policy.ts"
 
 interface Credential {
   readonly subject: Principal.Subject
@@ -11,7 +11,7 @@ interface Credential {
   readonly role: Caller["role"]
   readonly isSuperAdmin: boolean
   readonly allowedProviders: ReadonlyArray<Provider>
-  readonly limit?: ReadonlyArray<string> | undefined
+  readonly limit?: ReadonlyArray<"api:readonly" | "webhooks:sender"> | undefined
 }
 
 const DemoCredentials: Readonly<Record<string, Credential>> = {
@@ -95,7 +95,7 @@ const resolvePrincipal = (request: HttpServerRequest.HttpServerRequest): Princip
   })
 
   return credential.limit !== undefined
-    ? Principal.withLimit(principal, credential.limit)
+    ? Policy.limit(principal, credential.limit)
     : principal
 }
 

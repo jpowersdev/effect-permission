@@ -5,7 +5,6 @@ import { RpcTest } from "effect/rpc"
 import { AppLayer } from "../src/App.ts"
 import { ProjectId, ReleaseId, WorkspaceId } from "../src/contracts/Domain.ts"
 import { AuthorizeRpcMiddleware } from "../src/contracts/Middleware.ts"
-import { Policy } from "../src/contracts/Policy.ts"
 import { AppRpcs } from "../src/contracts/Rpcs.ts"
 import { Authenticator } from "../src/services/Authenticator.ts"
 
@@ -13,7 +12,7 @@ const auth = (token: string) => ({ headers: { authorization: `Bearer ${token}` }
 
 describe("@examples/rpc-app", () => {
   it("validates that every RPC is annotated and guarded", () => {
-    assert.deepStrictEqual(PermissionMiddleware.validateRpc(AuthorizeRpcMiddleware, Policy, AppRpcs), [])
+    assert.deepStrictEqual(PermissionMiddleware.validate(AuthorizeRpcMiddleware, AppRpcs), [])
   })
 
   it.effect("allows public RPCs for guests and returns Unauthenticated for protected RPCs", () =>
@@ -154,10 +153,9 @@ describe("@examples/rpc-app", () => {
     }).pipe(Effect.provide(AppLayer), Effect.scoped))
 
   it("matches the checked-in permissions.json snapshot", async () => {
-    const map = PermissionMiddleware.describeRpc(Policy, AppRpcs, {
+    const map = PermissionMiddleware.describe(AuthorizeRpcMiddleware, AppRpcs, {
       app: "@examples/rpc-app",
-      description: "Project and release management RPC server.",
-      middleware: AuthorizeRpcMiddleware
+      description: "Project and release management RPC server."
     })
     await expect(`${PermissionMap.format(map, { format: "json" })}\n`).toMatchFileSnapshot("../permissions.json")
   })

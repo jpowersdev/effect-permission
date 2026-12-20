@@ -1,9 +1,8 @@
-import { PermissionError, Principal } from "@jpowersdev/effect-permission"
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
 import { IntegrationsApi } from "../contracts/Api.ts"
 import { SyncJob } from "../contracts/Domain.ts"
-import { CurrentPrincipal, Policy } from "../contracts/Policy.ts"
+import { Policy } from "../contracts/Policy.ts"
 import { IntegrationStore } from "../services/IntegrationStore.ts"
 
 export const SyncJobsHandlersLive = HttpApiBuilder.group(
@@ -14,22 +13,14 @@ export const SyncJobsHandlersLive = HttpApiBuilder.group(
       const store = yield* IntegrationStore
 
       return handlers
-        .handle("list", () =>
-          Effect.gen(function*() {
-            const all = yield* store.listSyncJobs
-            return yield* Policy.filter("sync-jobs:read", all)
-          }))
-        .handle("get", ({ params }) =>
-          Effect.gen(function*() {
-            const job = yield* store.getSyncJob(params.syncJobId)
-            return yield* Policy.require("sync-jobs:read", job)
-          }))
+        .handle("list", () => store.listSyncJobs.pipe(Effect.flatMap(Policy.filter("sync-jobs:read"))))
+        .handle(
+          "get",
+          ({ params }) => store.getSyncJob(params.syncJobId).pipe(Effect.flatMap(Policy.require("sync-jobs:read")))
+        )
         .handle("trigger", ({ payload }) =>
           Effect.gen(function*() {
-            const caller = yield* CurrentPrincipal
-            if (!Principal.isAuthenticated(caller)) {
-              return yield* PermissionError.Unauthenticated.make({ action: "sync-jobs:trigger" })
-            }
+            const caller = yield* Policy.authenticated("sync-jobs:trigger")
             const connection = yield* store.getConnection(payload.connectionId)
             yield* Policy.require("connections:read", connection)
             const id = yield* store.nextSyncJobId

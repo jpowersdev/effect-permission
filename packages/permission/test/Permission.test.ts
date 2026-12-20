@@ -3,7 +3,7 @@ import {
   Authorizer,
   Condition,
   Permission,
-  type PermissionError,
+  PermissionError,
   PermissionMap,
   Principal
 } from "@jpowersdev/effect-permission"
@@ -82,9 +82,9 @@ describe("Permission", () => {
         assert.strictEqual(managerLimit, "PermissionDenied:Limit")
       }))
 
-    it.effect("supports data-last require for piping fetched resources", () =>
+    it.effect("supports data-last require, filter, can, decide, and explain for piping fetched resources", () =>
       Effect.gen(function*() {
-        const [u1, , u3] = units
+        const [u1, u2, u3] = units
         const authorized = yield* Effect.succeed(u1).pipe(
           Effect.flatMap(Policy.require("units:read")),
           as(nurse)
@@ -94,12 +94,65 @@ describe("Permission", () => {
           Effect.succeed(u3).pipe(Effect.flatMap(Policy.require("units:read")), as(nurse))
         )
         assert.strictEqual(denied, "PermissionDenied:NoPermission")
+
+        const filtered = yield* Effect.succeed(units).pipe(
+          Effect.flatMap(Policy.filter("units:read")),
+          as(nurse)
+        )
+        assert.deepStrictEqual(filtered.map((unit) => unit.id), [u1.id, u2.id])
+
+        const filteredConcurrent = yield* Effect.succeed(units).pipe(
+          Effect.flatMap(Policy.filter("units:read", { concurrency: 2 })),
+          as(nurse)
+        )
+        assert.deepStrictEqual(filteredConcurrent.map((unit) => unit.id), [u1.id, u2.id])
+
+        const filteredWithUndefinedOpts = yield* Effect.succeed(units).pipe(
+          Effect.flatMap(Policy.filter("units:read", undefined)),
+          as(nurse)
+        )
+        assert.deepStrictEqual(filteredWithUndefinedOpts.map((unit) => unit.id), [u1.id, u2.id])
+
+        const filteredSet = yield* Policy.filter("units:read", new Set(units), undefined).pipe(as(nurse))
+        assert.deepStrictEqual(filteredSet.map((unit) => unit.id), [u1.id, u2.id])
+
+        function* genUnits() {
+          for (const unit of units) yield unit
+        }
+        const filteredGen = yield* Policy.filter("units:read", genUnits()).pipe(as(nurse))
+        assert.deepStrictEqual(filteredGen.map((unit) => unit.id), [u1.id, u2.id])
+
+        const canRead = yield* Effect.succeed(u1).pipe(
+          Effect.flatMap(Policy.can("units:read")),
+          as(nurse)
+        )
+        assert.isTrue(canRead)
+
+        const decision = yield* Effect.succeed(u3).pipe(
+          Effect.flatMap(Policy.decide("units:read")),
+          as(nurse)
+        )
+        assert.isTrue(Authorizer.isDeny(decision))
+
+        const explanation = yield* Effect.succeed(u3).pipe(
+          Effect.flatMap(Policy.explain("units:read")),
+          as(nurse)
+        )
+        assert.isTrue(Authorizer.isDeny(explanation.decision))
+        assert.strictEqual(explanation.source, "check")
       }))
 
     it.effect("resolves the authenticated principal and rejects guests via authenticated", () =>
       Effect.gen(function*() {
         const authed = yield* Policy.authenticated().pipe(as(nurse))
         assert.strictEqual(authed.subject.id, "p-nurse")
+
+        const guestNoAction = yield* Effect.flip(Policy.authenticated().pipe(as(Principal.guest)))
+        assert.strictEqual(guestNoAction._tag, "Unauthenticated")
+        assert.isUndefined(guestNoAction.action)
+        const encoded = yield* Schema.encodeEffect(PermissionError.Unauthenticated)(guestNoAction)
+        assert.deepStrictEqual(encoded, { _tag: "Unauthenticated" })
+        assert.isFalse("action" in encoded)
 
         const guestErr = yield* Effect.flip(Policy.authenticated("units:read").pipe(as(Principal.guest)))
         assert.strictEqual(guestErr._tag, "Unauthenticated")
@@ -110,6 +163,61 @@ describe("Permission", () => {
         )
         assert.strictEqual(systemErr._tag, "Unauthenticated")
         assert.strictEqual(systemErr.action, "units:read")
+      }))
+
+    it.effect("supports sharing principal predicates via Principal.refs", () =>
+      Effect.gen(function*() {
+        const { attributes: caller, subject } = Principal.refs(CurrentPrincipal)
+        const isSuperAdmin = caller.isSuperAdmin
+        const isSameHospital = (resourceHospitalId: Condition.Ref<string>) =>
+          Condition.eq(resourceHospitalId, caller.homeHospitalId)
+
+        const SharedUnitRules = Permission.resource(CurrentPrincipal, "units", Unit, ({ resource: unit }) => ({
+          read: Condition.or(isSuperAdmin, isSameHospital(unit.hospitalId)),
+          inspect: Condition.eq(subject.kind, "user")
+        }))
+        const SharedPolicy = Permission.policy(CurrentPrincipal, { rules: [SharedUnitRules] })
+        const run =
+          (principal: Principal.Principal<Member>) =>
+          <A, E>(effect: Effect.Effect<A, E, CurrentPrincipal | Authorizer.Authorizer>) =>
+            effect.pipe(Effect.provideService(CurrentPrincipal, principal), Effect.provide(SharedPolicy.layer))
+
+        const own = yield* SharedPolicy.can("units:read", units[0]).pipe(run(nurse))
+        const other = yield* SharedPolicy.can("units:read", units[2]).pipe(run(nurse))
+        const inspect = yield* SharedPolicy.can("units:inspect", units[0]).pipe(run(nurse))
+        assert.isTrue(own)
+        assert.isFalse(other)
+        assert.isTrue(inspect)
+      }))
+
+    it("rejects legacy limit property on Principal.make at runtime", () => {
+      const legacyOptions = {
+        subject: "p-1",
+        attributes: { homeHospitalId: "h-1" },
+        limit: [] as ReadonlyArray<string>
+      }
+      assert.throws(() => Principal.make(legacyOptions as any), /Principal\.make/)
+    })
+
+    it.effect("checks capability-only policies with can and no resource", () =>
+      Effect.gen(function*() {
+        const CapPolicy = Permission.policy(CurrentPrincipal, {
+          rules: [
+            Permission.capabilities(CurrentPrincipal, "ops", ({ principal }) => ({
+              status: principal.attributes.isSuperAdmin
+            }))
+          ]
+        })
+        const allowed = yield* CapPolicy.can("ops:status").pipe(
+          Effect.provideService(CurrentPrincipal, admin),
+          Effect.provide(CapPolicy.layer)
+        )
+        const denied = yield* CapPolicy.can("ops:status").pipe(
+          Effect.provideService(CurrentPrincipal, nurse),
+          Effect.provide(CapPolicy.layer)
+        )
+        assert.isTrue(allowed)
+        assert.isFalse(denied)
       }))
 
     it.effect("provides a contextually typed custom helper in rule callbacks", () =>

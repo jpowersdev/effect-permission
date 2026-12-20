@@ -4,10 +4,10 @@ A realistic multi-group Effect `HttpApi` integrations service using `@jpowersdev
 
 ## Structure
 
-- `src/contracts/` — branded domain schemas, multi-tenant `Policy` rules/aliases (including resource-less `OpsRules` for group-level capabilities, human roles, super-admins, read-only API keys, and service webhook tokens), layered HTTP middleware (`SessionHttpMiddleware` + `AuthorizeHttpMiddleware`), and multi-group `IntegrationsApi` (`Health`, `Connections`, `SyncJobs`, `Webhooks`, `Ops`) with OpenAPI annotations.
-- `src/services/` — HTTP bearer-token + `x-tenant-id` header authenticator and in-memory store whose write methods require `Permission.Authorized<...>`.
-- `src/handlers/` — one `HttpApiBuilder.group` module per API group.
-- `src/App.ts` — wires `HttpApiBuilder.layer(IntegrationsApi)` with `PermissionMiddleware.layerHttpApi(..., { api: IntegrationsApi })` startup validation.
+- `src/contracts/` - branded domain schemas, multi-tenant `Policy` rules/aliases (including resource-less `OpsRules` for group-level capabilities, human roles, super-admins, read-only API keys, and service webhook tokens), layered HTTP middleware (`SessionHttpMiddleware` + `AuthorizeHttpMiddleware`), and multi-group `IntegrationsApi` (`Health`, `Connections`, `SyncJobs`, `Webhooks`, `Ops`) with OpenAPI annotations.
+- `src/services/` - HTTP bearer-token + `x-tenant-id` header authenticator and in-memory store whose write methods require `Permission.Authorized<...>`.
+- `src/handlers/` - one `HttpApiBuilder.group` module per API group.
+- `src/App.ts` - wires `HttpApiBuilder.layer(IntegrationsApi)` with `PermissionMiddleware.layer(AuthorizeHttpMiddleware, IntegrationsApi)` startup validation.
 
 ## Run
 

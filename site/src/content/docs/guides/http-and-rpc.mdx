@@ -26,15 +26,10 @@ const Policy = Permission.policy(CurrentPrincipal, {
 
 ## Guarding an `HttpApi`
 
-Declare an `HttpApiMiddleware` that requires your principal service, provides `Authorizer.Authorizer`, and declares `PermissionError.errors` so each error keeps its HTTP status (`401`, `403`, `503`):
+Declare an authorization middleware bound to `Policy` with `PermissionMiddleware.HttpApi`. It requires `CurrentPrincipal`, provides `Authorizer.Authorizer` to handlers, and registers the permission errors with their HTTP statuses (`401`, `403`, `503`):
 
 ```ts
-import {
-  type Authorizer,
-  Permission,
-  PermissionError,
-  PermissionMiddleware
-} from "@jpowersdev/effect-permission"
+import { PermissionMiddleware } from "@jpowersdev/effect-permission"
 import { Effect, Layer, Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware } from "effect/http-api"
 
@@ -43,16 +38,10 @@ class SessionMiddleware extends HttpApiMiddleware.Service<
   { provides: CurrentPrincipal }
 >()("app/SessionMiddleware") {}
 
-class AuthorizeMiddleware extends HttpApiMiddleware.Service<
-  AuthorizeMiddleware,
-  {
-    requires: CurrentPrincipal
-    provides: Authorizer.Authorizer
-  }
->()("app/AuthorizeMiddleware", {
-  // Pass the tuple so 401 / 403 / 503 status codes are preserved
-  error: PermissionError.errors
-}) {}
+class AuthorizeMiddleware extends PermissionMiddleware.HttpApi<AuthorizeMiddleware>()(
+  "app/AuthorizeMiddleware",
+  Policy
+) {}
 ```
 
 Annotate every endpoint or group with `Policy.Required` (an action name or `Policy.Public`):
@@ -90,28 +79,33 @@ const OpsGroup = HttpApiGroup.make("Ops")
 const Api = HttpApi.make("Api").add(HealthGroup).add(DocumentsGroup).add(OpsGroup)
 ```
 
-Implement the middleware layer with `PermissionMiddleware.layerHttpApi`. Passing `api` validates at startup that every endpoint is either explicitly `Policy.Public` or annotated with a declared action and guarded by `AuthorizeMiddleware`:
+Implement the middleware layer with `PermissionMiddleware.layer`. Building the layer always validates at startup that every endpoint is either explicitly `Policy.Public` or annotated with a declared action and guarded by `AuthorizeMiddleware`:
 
 ```ts
-const AuthorizeLive = PermissionMiddleware.layerHttpApi(AuthorizeMiddleware, Policy, {
-  api: Api
-}).pipe(Layer.provide(Policy.layer))
+const AuthorizeLive = PermissionMiddleware.layer(AuthorizeMiddleware, Api).pipe(
+  Layer.provide(Policy.layer)
+)
 ```
 
-Inside the handler, `Authorizer` is already provided, so you enforce record-level checks directly:
+Inside the handler, `Authorizer` is already provided, so you enforce record-level checks directly with data-last `Policy.require` and `Policy.filter`:
 
 ```ts
 const getDocument = (id: string) =>
   documentRepo.findById(id).pipe(
     Effect.flatMap(Policy.require("documents:read"))
   )
+
+const listDocuments = documentRepo.listAll.pipe(
+  Effect.flatMap(Policy.filter("documents:read"))
+)
 ```
 
 ## Guarding an `RpcGroup`
 
-`RpcMiddleware` accepts a single error schema, so pass `PermissionError.PermissionError` (the union schema):
+Declare the RPC authorization middleware with `PermissionMiddleware.Rpc`:
 
 ```ts
+import { PermissionError } from "@jpowersdev/effect-permission"
 import { Rpc, RpcGroup, RpcMiddleware } from "effect/rpc"
 
 class SessionRpcMiddleware extends RpcMiddleware.Service<
@@ -119,15 +113,10 @@ class SessionRpcMiddleware extends RpcMiddleware.Service<
   { provides: CurrentPrincipal }
 >()("app/SessionRpcMiddleware") {}
 
-class AuthorizeRpcMiddleware extends RpcMiddleware.Service<
-  AuthorizeRpcMiddleware,
-  {
-    requires: CurrentPrincipal
-    provides: Authorizer.Authorizer
-  }
->()("app/AuthorizeRpcMiddleware", {
-  error: PermissionError.PermissionError
-}) {}
+class AuthorizeRpcMiddleware extends PermissionMiddleware.Rpc<AuthorizeRpcMiddleware>()(
+  "app/AuthorizeRpcMiddleware",
+  Policy
+) {}
 
 const DocumentRpcs = RpcGroup.make(
   Rpc.make("Ping", { success: Schema.Literal("pong") })
@@ -149,9 +138,9 @@ const OpsRpcs = RpcGroup.make(
   .middleware(AuthorizeRpcMiddleware)
   .middleware(SessionRpcMiddleware)
 
-const AuthorizeRpcLive = PermissionMiddleware.layerRpc(AuthorizeRpcMiddleware, Policy, {
-  group: [DocumentRpcs, OpsRpcs]
-}).pipe(Layer.provide(Policy.layer))
+const AuthorizeRpcLive = PermissionMiddleware.layer(AuthorizeRpcMiddleware, [DocumentRpcs, OpsRpcs]).pipe(
+  Layer.provide(Policy.layer)
+)
 ```
 
 On `effect` `4.1.2`, an RPC whose handler calls `Policy.require` or `Policy.guard` must also declare `error: PermissionError.PermissionError` (as on `GetDocument` above). From `effect` `4.1.3` onward, handlers inherit their middleware errors automatically.
@@ -161,10 +150,10 @@ On `effect` `4.1.2`, an RPC whose handler calls `Policy.require` or `Policy.guar
 Assert coverage in a test so an unannotated endpoint fails CI:
 
 ```ts
-const httpProblems = PermissionMiddleware.validateHttpApi(AuthorizeMiddleware, Policy, Api)
+const httpProblems = PermissionMiddleware.validate(AuthorizeMiddleware, Api)
 expect(httpProblems).toEqual([])
 
-const rpcProblems = PermissionMiddleware.validateRpc(AuthorizeRpcMiddleware, Policy, [DocumentRpcs, OpsRpcs])
+const rpcProblems = PermissionMiddleware.validate(AuthorizeRpcMiddleware, [DocumentRpcs, OpsRpcs])
 expect(rpcProblems).toEqual([])
 ```
 
@@ -172,7 +161,7 @@ expect(rpcProblems).toEqual([])
 
 | Error | HTTP status | Fields | Cause |
 | --- | --- | --- | --- |
-| `PermissionError.Unauthenticated` | `401` | `{ action }` | Caller is `Principal.guest` |
+| `PermissionError.Unauthenticated` | `401` | `{ action? }` | Caller is `Principal.guest` (or `Principal.system` in `Policy.authenticated`) |
 | `PermissionError.PermissionDenied` | `403` | `{ action, reason }` | Signed-in caller denied by `"NoPermission"`, `"Forbidden"`, or `"Limit"` |
 | `PermissionError.PermissionUnavailable` | `503` | `{}` | Lazy attribute, relation store, or custom condition failed |
 

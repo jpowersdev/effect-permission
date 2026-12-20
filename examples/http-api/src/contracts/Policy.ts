@@ -1,4 +1,4 @@
-import { Condition, Permission, type Principal } from "@jpowersdev/effect-permission"
+import { Condition, Permission, Principal } from "@jpowersdev/effect-permission"
 import { Context, Schema } from "effect"
 import { Connection, SyncJob, TenantId, WebhookEvent } from "./Domain.ts"
 
@@ -7,7 +7,7 @@ import { Connection, SyncJob, TenantId, WebhookEvent } from "./Domain.ts"
  * and optional `x-tenant-id` scope header.
  *
  * Works uniformly for human operators (`subject.kind === "user"`), machine API
- * keys (`subject.kind === "service"` with `Principal.withLimit`), and platform
+ * keys (`subject.kind === "service"` with `Policy.limit`), and platform
  * super-admins switching into a tenant via `x-tenant-id`.
  */
 export interface Caller {
@@ -22,6 +22,18 @@ export class CurrentPrincipal extends Context.Service<
   Principal.Principal<Caller>
 >()("@examples/http-api/contracts/Policy/CurrentPrincipal") {}
 
+const { attributes: caller, subject } = Principal.refs(CurrentPrincipal)
+
+const isAdmin = Condition.or(
+  caller.isSuperAdmin,
+  Condition.eq(caller.role, "tenant_admin")
+)
+
+const canRead = Condition.or(
+  caller.isSuperAdmin,
+  Condition.oneOf(caller.role, ["viewer", "operator", "tenant_admin"])
+)
+
 const TenantOwned = Schema.Struct({ tenantId: TenantId })
 
 /**
@@ -31,43 +43,30 @@ const TenantOwned = Schema.Struct({ tenantId: TenantId })
 const TenantPermission = Permission.scoped(
   CurrentPrincipal,
   TenantOwned,
-  ({ principal, resource }) => Condition.eq(resource.tenantId, principal.attributes.tenantId)
+  ({ resource }) => Condition.eq(resource.tenantId, caller.tenantId)
 )
 
 export const ConnectionRules = TenantPermission.resource(
   "connections",
   Connection,
-  ({ principal }) => {
-    const isAdmin = Condition.or(
-      principal.attributes.isSuperAdmin,
-      Condition.eq(principal.attributes.role, "tenant_admin")
-    )
-    const read = Condition.or(
-      principal.attributes.isSuperAdmin,
-      Condition.oneOf(principal.attributes.role, ["viewer", "operator", "tenant_admin"])
-    )
-    return {
-      read,
-      create: isAdmin,
-      update: read.pipe(Condition.and(isAdmin))
-    }
-  }
+  () => ({
+    read: canRead,
+    create: isAdmin,
+    update: canRead.pipe(Condition.and(isAdmin))
+  })
 )
 
 export const SyncJobRules = TenantPermission.resource(
   "sync-jobs",
   SyncJob,
-  ({ principal, resource: job }) => ({
-    read: Condition.or(
-      principal.attributes.isSuperAdmin,
-      Condition.oneOf(principal.attributes.role, ["viewer", "operator", "tenant_admin"])
-    ),
+  ({ resource: job }) => ({
+    read: canRead,
     trigger: Condition.any([
-      principal.attributes.isSuperAdmin,
-      Condition.eq(principal.attributes.role, "tenant_admin"),
+      caller.isSuperAdmin,
+      Condition.eq(caller.role, "tenant_admin"),
       // Regular operators may run incremental syncs, never full backfills
       Condition.and(
-        Condition.eq(principal.attributes.role, "operator"),
+        Condition.eq(caller.role, "operator"),
         Condition.eq(job.mode, "incremental")
       )
     ])
@@ -77,15 +76,15 @@ export const SyncJobRules = TenantPermission.resource(
 export const WebhookRules = TenantPermission.resource(
   "webhooks",
   WebhookEvent,
-  ({ principal, resource: event }) => ({
+  ({ resource: event }) => ({
     read: Condition.or(
-      principal.attributes.isSuperAdmin,
-      Condition.oneOf(principal.attributes.role, ["operator", "tenant_admin"])
+      caller.isSuperAdmin,
+      Condition.oneOf(caller.role, ["operator", "tenant_admin"])
     ),
     ingest: Condition.all([
-      Condition.eq(principal.subject.kind, "service"),
-      Condition.eq(principal.attributes.role, "webhook_ingestor"),
-      Condition.contains(principal.attributes.allowedProviders, event.provider)
+      Condition.eq(subject.kind, "service"),
+      Condition.eq(caller.role, "webhook_ingestor"),
+      Condition.contains(caller.allowedProviders, event.provider)
     ])
   })
 )
@@ -94,8 +93,8 @@ export const WebhookRules = TenantPermission.resource(
  * Resource-less operational capability covering an entire admin endpoint group
  * without tying the grant to a specific entity schema.
  */
-export const OpsRules = Permission.capabilities(CurrentPrincipal, "ops", ({ principal }) => ({
-  admin: principal.attributes.isSuperAdmin
+export const OpsRules = Permission.capabilities(CurrentPrincipal, "ops", () => ({
+  admin: caller.isSuperAdmin
 }))
 
 export const Policy = Permission.policy(CurrentPrincipal, {

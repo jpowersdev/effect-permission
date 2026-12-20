@@ -120,13 +120,27 @@ In a rule like `Condition.or(principal.attributes.isAdmin, Condition.contains(pr
 
 ### Credential limits
 
-Use `Principal.withLimit` (or the compile-time typed `Policy.limit`) to narrow a credential like a read-only API key or single-purpose token:
+Use compile-time checked `Policy.limit` (or `Principal.withLimit` for dynamic scopes decoded from a JWT or database at runtime) to narrow a credential like a read-only API key or single-purpose token:
 
 ```ts
 import { pipe } from "effect"
 
 // Limits intersect: adding another limit can only narrow access further
-const readOnly = pipe(alice, Principal.withLimit(["documents:read"]))
+// (`Policy` and the "documents:readonly" alias are defined under Permission below)
+const readOnly = pipe(alice, Policy.limit(["documents:readonly"]))
+```
+
+### Shared principal predicates
+
+Use `Principal.refs(CurrentPrincipal)` to define reusable principal predicates once at module level instead of rebuilding them inside every resource callback:
+
+```ts
+import { Condition } from "@jpowersdev/effect-permission"
+
+const { attributes: caller } = Principal.refs(CurrentPrincipal)
+
+const isAdmin = caller.isAdmin
+const isNotImpersonating = Condition.not(caller.isImpersonating)
 ```
 
 Type guards `Principal.isAuthenticated`, `Principal.isGuest`, and `Principal.isSystem` narrow a `Principal` when handlers need to inspect it. If your app supports impersonation, model it directly in your `Principal` attributes (for example `isImpersonating: boolean` or `impersonation?: { readonly accountId: AccountId }`) so you keep your own ID types and can attach audit metadata like reason or ticket IDs.
@@ -318,8 +332,9 @@ const deleteDocument = Effect.fn("deleteDocument")(function*(doc: Document) {
   yield* deleteFromRepo(authorized)
 })
 
-// Data-last `require` pipes after a fetch
+// Data-last `require` and `filter` pipe directly after a fetch (also supported on `can`, `decide`, and `explain`)
 const getAuthorizedDocument = (id: string) => fetchDocument(id).pipe(Effect.flatMap(Policy.require("documents:read")))
+const listVisibleDocuments = Effect.succeed(allDocs).pipe(Effect.flatMap(Policy.filter("documents:read")))
 
 const handler = Effect.gen(function*() {
   // Resolve the signed-in principal in a handler (rejects guests & system with Unauthenticated)
@@ -491,14 +506,11 @@ Permission failures are `Schema.TaggedError` classes with HTTP status codes and 
 
 | Error                                   | Status | Fields               | Meaning                                                                            |
 | --------------------------------------- | ------ | -------------------- | ---------------------------------------------------------------------------------- |
-| `PermissionError.Unauthenticated`       | `401`  | `{ action }`         | Caller is `Principal.guest`                                                        |
+| `PermissionError.Unauthenticated`       | `401`  | `{ action? }`        | Caller is `Principal.guest` (or `Principal.system` in `Policy.authenticated`)      |
 | `PermissionError.PermissionDenied`      | `403`  | `{ action, reason }` | Caller is signed in, denied by `"NoPermission"`, `"Forbidden"`, or `"Limit"`       |
 | `PermissionError.PermissionUnavailable` | `503`  | `{}`                 | Decision could not be made (lazy load, relation store, or custom condition failed) |
 
-Two ready-to-use error exports are provided for middleware declarations:
-
-- `PermissionError.errors`: tuple `[Unauthenticated, PermissionDenied, PermissionUnavailable]` for `HttpApiMiddleware` so each error preserves its HTTP status (`401`, `403`, `503`).
-- `PermissionError.PermissionError`: `Schema.Union(...)` for `RpcMiddleware`, which accepts a single error schema.
+`PermissionMiddleware.HttpApi` and `PermissionMiddleware.Rpc` wire these error schemas onto your middleware automatically (preserving `401`, `403`, and `503` HTTP status codes). `PermissionError.PermissionError` is also exported as a single `Schema.Union` for places that take one error schema (such as individual RPC definitions).
 
 Handle permission failures with `Effect.catchTags`:
 
@@ -516,14 +528,14 @@ const handled = Policy.require("documents:delete", doc).pipe(
 
 ## `PermissionMiddleware`
 
-`PermissionMiddleware` gates `HttpApi` endpoints and `Rpc` procedures before handlers run, provides `Authorizer` to handlers so `Policy.require` and `Policy.guard` work inside them, and can validate at startup that every endpoint or RPC is explicitly annotated.
+`PermissionMiddleware` gates `HttpApi` endpoints and `Rpc` procedures before handlers run, provides `Authorizer` to handlers so `Policy.require` and `Policy.guard` work inside them, and always validates at startup that every endpoint or RPC is explicitly annotated (and guarded unless `Policy.Public`).
 
 For resource-bound actions, the middleware checks whether the principal could perform the action at all (via `Authorizer.plan`); handlers then perform the entity-specific check once a record is loaded. For resource-less capability actions, the middleware evaluates the rule completely.
 
 ### HttpApi middleware
 
 ```ts
-import { type Authorizer, Permission, PermissionError, PermissionMiddleware } from "@jpowersdev/effect-permission"
+import { PermissionMiddleware } from "@jpowersdev/effect-permission"
 import { Layer, Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware } from "effect/http-api"
 
@@ -533,16 +545,10 @@ class SessionMiddleware extends HttpApiMiddleware.Service<
   { provides: CurrentPrincipal }
 >()("app/SessionMiddleware") {}
 
-class AuthorizeMiddleware extends HttpApiMiddleware.Service<
-  AuthorizeMiddleware,
-  {
-    requires: CurrentPrincipal
-    provides: Authorizer.Authorizer
-  }
->()("app/AuthorizeMiddleware", {
-  // Pass the list so 401 / 403 / 503 status codes are preserved
-  error: PermissionError.errors
-}) {}
+class AuthorizeMiddleware extends PermissionMiddleware.HttpApi<AuthorizeMiddleware>()(
+  "app/AuthorizeMiddleware",
+  Policy
+) {}
 
 // 2. Annotate endpoints or entire groups with `Policy.Required` (or `Policy.Public`)
 const HealthGroup = HttpApiGroup.make("Health")
@@ -575,18 +581,18 @@ const OpsGroup = HttpApiGroup.make("Ops")
 const Api = HttpApi.make("Api").add(HealthGroup).add(DocumentsGroup).add(OpsGroup)
 
 // 3. Implement the middleware and validate every endpoint at startup
-const AuthorizeLive = PermissionMiddleware.layerHttpApi(AuthorizeMiddleware, Policy, {
-  api: Api // accepts a single HttpApi or an array of HttpApis
-}).pipe(Layer.provide(Policy.layer))
+const AuthorizeLive = PermissionMiddleware.layer(AuthorizeMiddleware, Api).pipe(
+  Layer.provide(Policy.layer)
+)
 
 // You can also run validation directly in unit tests:
-const problems = PermissionMiddleware.validateHttpApi(AuthorizeMiddleware, Policy, Api)
+const problems = PermissionMiddleware.validate(AuthorizeMiddleware, Api)
 ```
 
 ### Rpc middleware
 
 ```ts
-import { type Authorizer, PermissionError, PermissionMiddleware } from "@jpowersdev/effect-permission"
+import { PermissionError, PermissionMiddleware } from "@jpowersdev/effect-permission"
 import { Layer, Schema } from "effect"
 import { Rpc, RpcGroup, RpcMiddleware } from "effect/rpc"
 
@@ -595,16 +601,10 @@ class SessionRpcMiddleware extends RpcMiddleware.Service<
   { provides: CurrentPrincipal }
 >()("app/SessionRpcMiddleware") {}
 
-class AuthorizeRpcMiddleware extends RpcMiddleware.Service<
-  AuthorizeRpcMiddleware,
-  {
-    requires: CurrentPrincipal
-    provides: Authorizer.Authorizer
-  }
->()("app/AuthorizeRpcMiddleware", {
-  // RPC middleware accepts a single error schema
-  error: PermissionError.PermissionError
-}) {}
+class AuthorizeRpcMiddleware extends PermissionMiddleware.Rpc<AuthorizeRpcMiddleware>()(
+  "app/AuthorizeRpcMiddleware",
+  Policy
+) {}
 
 const DocumentRpcs = RpcGroup.make(
   Rpc.make("Ping", { success: Schema.Literal("pong") })
@@ -626,12 +626,12 @@ const OpsRpcs = RpcGroup.make(
   .middleware(AuthorizeRpcMiddleware)
   .middleware(SessionRpcMiddleware)
 
-const AuthorizeRpcLive = PermissionMiddleware.layerRpc(AuthorizeRpcMiddleware, Policy, {
-  group: [DocumentRpcs, OpsRpcs] // accepts a single RpcGroup or an array of RpcGroups
-}).pipe(Layer.provide(Policy.layer))
+const AuthorizeRpcLive = PermissionMiddleware.layer(AuthorizeRpcMiddleware, [DocumentRpcs, OpsRpcs]).pipe(
+  Layer.provide(Policy.layer)
+)
 
 // Or check coverage directly in tests:
-const rpcProblems = PermissionMiddleware.validateRpc(AuthorizeRpcMiddleware, Policy, [DocumentRpcs, OpsRpcs])
+const rpcProblems = PermissionMiddleware.validate(AuthorizeRpcMiddleware, [DocumentRpcs, OpsRpcs])
 ```
 
 > [!TIP]
@@ -742,18 +742,16 @@ console.log(PermissionMap.format(Policy))
 console.log(PermissionMap.format(Policy, { format: "markdown" }))
 console.log(PermissionMap.format(Policy, { format: "json" }))
 
-// 2. Include HttpApi endpoints (with optional app metadata & middleware coverage)
-const httpMap = PermissionMiddleware.describeHttpApi(Policy, Api, {
+// 2. Include HttpApi endpoints (with optional app metadata; guard status comes from the middleware)
+const httpMap = PermissionMiddleware.describe(AuthorizeMiddleware, Api, {
   app: "my-api",
-  description: "Multi-tenant HTTP API.",
-  middleware: AuthorizeMiddleware
+  description: "Multi-tenant HTTP API."
 })
 console.log(PermissionMap.format(httpMap, { format: "markdown" }))
 
 // 3. Include RPC groups
-const rpcMap = PermissionMiddleware.describeRpc(Policy, [DocumentRpcs, OpsRpcs], {
-  app: "my-rpc",
-  middleware: AuthorizeRpcMiddleware
+const rpcMap = PermissionMiddleware.describe(AuthorizeRpcMiddleware, [DocumentRpcs, OpsRpcs], {
+  app: "my-rpc"
 })
 
 // 4. Fail CI when the checked-in `permissions.json` drifts

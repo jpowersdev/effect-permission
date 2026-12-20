@@ -3,7 +3,7 @@ import { Context, Effect, Layer, pipe, String as Str } from "effect"
 import type { Headers } from "effect/http/Headers"
 import { OrgId, UserId, WorkspaceId } from "../contracts/Domain.ts"
 import { SessionRpcMiddleware } from "../contracts/Middleware.ts"
-import { CurrentPrincipal, type Member } from "../contracts/Policy.ts"
+import { CurrentPrincipal, type Member, Policy } from "../contracts/Policy.ts"
 
 export interface TokenRecord {
   readonly userId: UserId
@@ -11,7 +11,7 @@ export interface TokenRecord {
   readonly isOrgAdmin: boolean
   readonly canApproveReleases: boolean
   readonly managedWorkspaces: ReadonlyArray<WorkspaceId>
-  readonly limit?: ReadonlyArray<string> | undefined
+  readonly limit?: ReadonlyArray<"releases:readonly" | "releases:ci"> | undefined
   readonly impersonatedBy?: UserId | undefined
 }
 
@@ -101,7 +101,7 @@ export const AuthenticatorLive: Layer.Layer<Authenticator> = Layer.sync(Authenti
         })
       )
 
-      let principal = Principal.make({
+      const principal = Principal.make({
         subject: record.userId,
         attributes: {
           activeOrgId: record.orgId,
@@ -112,10 +112,9 @@ export const AuthenticatorLive: Layer.Layer<Authenticator> = Layer.sync(Authenti
         }
       })
 
-      if (record.limit !== undefined) {
-        principal = Principal.withLimit(principal, record.limit)
-      }
-      return principal
+      return record.limit !== undefined
+        ? Policy.limit(principal, record.limit)
+        : principal
     })
 
   return {
