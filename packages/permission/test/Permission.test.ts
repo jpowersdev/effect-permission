@@ -1150,28 +1150,99 @@ describe("Permission", () => {
         assert.strictEqual(customRuns, 2)
         assert.strictEqual(tapped.length, 2)
         assert.strictEqual(logs.length, 2)
+      }))
 
-        // Disabled log level still runs inner tap once and skips logging
+    it.effect("runs inner tap and skips logging when logDenials level is disabled", () =>
+      Effect.gen(function*() {
+        let customRuns = 0
+        const CustomRules = Permission.resource(CurrentPrincipal, "units", Unit, ({ custom }) => ({
+          check: custom("counted", () =>
+            Effect.sync(() => {
+              customRuns++
+              return false
+            }))
+        }))
+        class StackPolicy extends Permission.Service<StackPolicy>()("test/StackPolicyDisabledLog", {
+          principal: CurrentPrincipal,
+          rules: [CustomRules]
+        }) {}
+
+        const logs: Array<string> = []
+        const tapped: Array<Authorizer.Explanation> = []
+        const captureLogger = Logger.make((options) => {
+          logs.push(Array.isArray(options.message) ? String(options.message[0]) : String(options.message))
+        })
+
+        const tapFirst = Layer.merge(
+          Authorizer.layer(StackPolicy).pipe(
+            Authorizer.tap((entry) =>
+              Effect.sync(() => {
+                tapped.push(entry)
+              })
+            ),
+            Authorizer.logDenials({ level: "Info" }),
+            StackPolicy.fromAuthorizer
+          ),
+          Logger.layer([captureLogger])
+        )
+
         yield* StackPolicy.use((p) => p.decide("units:check", units[0])).pipe(
           Effect.provideService(CurrentPrincipal, nurse),
           Effect.provide(tapFirst),
-          Effect.provideService(References.MinimumLogLevel, "Warning")
+          Effect.provideService(References.MinimumLogLevel, "Warn")
         )
-        assert.strictEqual(customRuns, 3)
-        assert.strictEqual(tapped.length, 3)
-        assert.strictEqual(logs.length, 2)
+        assert.strictEqual(customRuns, 1)
+        assert.strictEqual(tapped.length, 1)
+        assert.strictEqual(logs.length, 0)
+      }))
 
-        // Stacked plan invokes both tap and logDenials on denial
-        yield* StackPolicy.use((p) => p.planDecision("units:check")).pipe(
+    it.effect("notifies both tap and logDenials on stacked plan denials", () =>
+      Effect.gen(function*() {
+        const logs: Array<string> = []
+        const tapped: Array<Authorizer.Explanation> = []
+        const captureLogger = Logger.make((options) => {
+          logs.push(Array.isArray(options.message) ? String(options.message[0]) : String(options.message))
+        })
+
+        const stacked = Layer.merge(
+          Authorizer.layer(Policy).pipe(
+            Authorizer.tap((entry) =>
+              Effect.sync(() => {
+                tapped.push(entry)
+              })
+            ),
+            Authorizer.logDenials({ level: "Info" }),
+            Policy.fromAuthorizer,
+            Layer.provide(Authorizer.layerRelationsMemory(memberships))
+          ),
+          Logger.layer([captureLogger])
+        )
+
+        yield* Policy.use((p) => p.planDecision("units:read")).pipe(
           Effect.provideService(CurrentPrincipal, Principal.guest),
-          Effect.provide(tapFirst),
+          Effect.provide(stacked),
           Effect.provideService(References.MinimumLogLevel, "Info")
         )
-        assert.strictEqual(tapped.length, 4)
-        assert.strictEqual(tapped[3].source, "guest")
-        assert.strictEqual(logs.length, 3)
+        assert.strictEqual(tapped.length, 1)
+        assert.strictEqual(tapped[0].source, "guest")
+        assert.strictEqual(logs.length, 1)
+      }))
 
-        // Two stacked tap layers both fire with single custom check evaluation
+    it.effect("stacks multiple Authorizer.tap layers in inner-to-outer order with single evaluation", () =>
+      Effect.gen(function*() {
+        let customRuns = 0
+        const CustomRules = Permission.resource(CurrentPrincipal, "units", Unit, ({ custom }) => ({
+          check: custom("counted", () =>
+            Effect.sync(() => {
+              customRuns++
+              return false
+            }))
+        }))
+        class StackPolicy extends Permission.Service<StackPolicy>()("test/StackPolicyTapOnTap", {
+          principal: CurrentPrincipal,
+          rules: [CustomRules]
+        }) {}
+
         const tapOrder: Array<string> = []
         const tapOnTap = Authorizer.layer(StackPolicy).pipe(
           Authorizer.tap(() =>
@@ -1190,8 +1261,54 @@ describe("Permission", () => {
           Effect.provideService(CurrentPrincipal, nurse),
           Effect.provide(tapOnTap)
         )
-        assert.strictEqual(customRuns, 4)
+        assert.strictEqual(customRuns, 1)
         assert.deepStrictEqual(tapOrder, ["inner", "outer"])
+      }))
+
+    it.effect("preserves the authorizer receiver when decorating an explain method that uses this", () =>
+      Effect.gen(function*() {
+        class ReceiverAuthorizer {
+          readonly reason = "Forbidden" as const
+          check(request: Authorizer.Request) {
+            return Effect.succeed(Authorizer.deny(request.action, this.reason))
+          }
+          plan(request: { readonly principal: Principal.Principal<unknown>; readonly action: string }) {
+            return Effect.succeed(Authorizer.deny(request.action, this.reason))
+          }
+          explain(request: Authorizer.Request) {
+            return this.check(request).pipe(
+              Effect.map((decision): Authorizer.Explanation => ({ decision, source: "forbid" }))
+            )
+          }
+        }
+
+        const tapped: Array<Authorizer.Explanation> = []
+        const layer = Layer.succeed(Authorizer.Authorizer, new ReceiverAuthorizer()).pipe(
+          Authorizer.tap((entry) =>
+            Effect.sync(() => {
+              tapped.push(entry)
+            })
+          ),
+          Authorizer.logDenials({ level: "Info" }),
+          Policy.fromAuthorizer
+        )
+
+        const decision = yield* Policy.use((p) => p.decide("units:read", units[0])).pipe(
+          Effect.provideService(CurrentPrincipal, nurse),
+          Effect.provide(layer),
+          Effect.provideService(References.MinimumLogLevel, "Info")
+        )
+        assert.deepStrictEqual(decision, Authorizer.deny("units:read", "Forbidden"))
+        assert.strictEqual(tapped.length, 1)
+        assert.strictEqual(tapped[0].source, "forbid")
+
+        const direct = yield* Policy.use((p) => p.explain("units:read", units[0])).pipe(
+          Effect.provideService(CurrentPrincipal, nurse),
+          Effect.provide(layer),
+          Effect.provideService(References.MinimumLogLevel, "Info")
+        )
+        assert.strictEqual(direct.source, "forbid")
+        assert.strictEqual(tapped.length, 1)
       }))
 
     it.effect("does not trigger tap or logDenials on direct policy.explain even when base Authorizer lacks explain", () =>

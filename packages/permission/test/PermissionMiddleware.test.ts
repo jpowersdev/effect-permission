@@ -467,7 +467,7 @@ describe("PermissionMiddleware", () => {
         assert.isTrue(Exit.hasDies(emptyRpcExit))
       }))
 
-    it.effect("works when Policy is wrapped with object spread or supplied as a structural stub", () =>
+    it.effect("works when Policy is wrapped with object spread", () =>
       Effect.gen(function*() {
         const WrappedPolicyLayer = Layer.effect(
           Policy,
@@ -493,7 +493,10 @@ describe("PermissionMiddleware", () => {
 
         const nurseUnits = yield* wrappedClient(nurse).pipe(Effect.flatMap((c) => c.units.list()))
         assert.deepStrictEqual(nurseUnits.map((unit) => unit.id), ["u-1", "u-2"])
+      }))
 
+    it.effect("works when Policy is supplied as a structural stub", () =>
+      Effect.gen(function*() {
         const stubPolicy: Policy["Service"] = {
           authenticated: () => Effect.fail(PermissionError.Unauthenticated.make({})),
           can: (() => Effect.succeed(false)) as any,
