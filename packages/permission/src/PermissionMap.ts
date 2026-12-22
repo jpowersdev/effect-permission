@@ -10,7 +10,7 @@
  *
  * **Details**
  *
- * A permission map reflects the rules declared in `Permission.policy` and the
+ * A permission map reflects the rules declared in `Permission.Service` and the
  * `Policy.Required` annotations inspected by `PermissionMiddleware`.
  * Additional checks performed inside handlers or custom condition bodies live
  * in application code.
@@ -483,7 +483,10 @@ const encodePrettyJson = (map: PermissionMap): string =>
  *   read: Condition.or(principal.attributes.isAdmin, Condition.eq(resource.ownerId, principal.subject.id))
  * }))
  *
- * const Policy = Permission.policy(CurrentPrincipal, { rules: [DocumentRules] })
+ * class Policy extends Permission.Service<Policy>()("app/Policy", {
+ *   principal: CurrentPrincipal,
+ *   rules: [DocumentRules]
+ * }) {}
  * const markdown = PermissionMap.format(Policy, { format: "markdown" })
  * ```
  *

@@ -1,17 +1,24 @@
 /**
- * Permission rules, guards, and the typed object handlers use to enforce them.
+ * Permission rules, guards, and the typed service applications use to enforce
+ * them.
  *
  * {@link resource} declares namespaced actions for one resource schema,
  * {@link scoped} builds a reusable `resource` helper with a shared base scope
  * (such as tenant isolation), and {@link capabilities} declares namespaced
- * capability actions that are not tied to an entity schema. {@link policy}
- * combines rule sets into the application's typed {@link Policy} object:
+ * capability actions that are not tied to an entity schema. {@link Service}
+ * combines rule sets into the application's typed `Context.Service` class.
+ * Yield the service once in a layer or service constructor (`const policy =
+ * yield* Policy`) to get a bound {@link Shape} whose request-time checks
+ * require only the principal service:
  *
- * - `can` returns `boolean` without failing, for conditionals and UI checks.
+ * - `can` returns `boolean` (never failing on deny; may still fail with
+ *   `PermissionUnavailable`), for conditionals and UI checks.
  * - `decide` returns the full `Authorizer.Decision` (`Allow` or `Deny` with reason).
  * - `preflight` returns whether the principal could perform the action at all
  *   without loading a resource (exact for capabilities; conservative preflight
  *   check for resource-bound actions).
+ * - `planDecision` returns the full `Authorizer.Decision` for planning an action
+ *   (`Allow` with the residual condition, or `Deny` with its reason).
  * - `require` fails unless allowed (`Unauthenticated` for guests,
  *   `PermissionDenied` otherwise) and brands resources as {@link Authorized}
  *   (supports data-first and data-last for resource actions). Actions that
@@ -26,12 +33,17 @@
  * - `plan` returns the simplified `Condition` AST for external query compilers
  *   (rows fetched with a plan for a view-bearing action are still raw and must
  *   be passed through `filter` or `require` to project).
+ *
+ * Static members on the declared class carry pure metadata and wiring:
+ *
  * - `limit` narrows an authenticated principal with compile-time checked action
  *   and alias names.
  * - `Required` is the annotation key that the HttpApi and RPC middleware read,
  *   and `Public` marks an endpoint or RPC as requiring no permission.
+ * - `layer` provides the in-process policy service, and `fromAuthorizer` wraps
+ *   a custom or decorated `Authorizer` layer into a layer for the policy.
  *
- * **Example** (Declaring rules and guarding an effect)
+ * **Example** (Declaring a policy service and guarding an effect)
  *
  * ```ts
  * import { Context, Effect, Schema } from "effect"
@@ -51,11 +63,16 @@
  *   read: Condition.or(principal.attributes.admin, Condition.eq(resource.ownerId, principal.subject.id))
  * }))
  *
- * const Policy = Permission.policy(CurrentPrincipal, { rules: [DocumentRules] })
+ * class Policy extends Permission.Service<Policy>()("app/Policy", {
+ *   principal: CurrentPrincipal,
+ *   rules: [DocumentRules]
+ * }) {}
  *
  * const doc = Document.make({ id: "d1", ownerId: "u1" })
- * const program = Effect.succeed(doc.id).pipe(
- *   Policy.guard("documents:read", doc),
+ * const program = Effect.gen(function*() {
+ *   const policy = yield* Policy
+ *   return yield* Effect.succeed(doc.id).pipe(policy.guard("documents:read", doc))
+ * }).pipe(
  *   Effect.provideService(CurrentPrincipal, Principal.make({ subject: "u1", attributes: { admin: false } })),
  *   Effect.provide(Policy.layer)
  * )
@@ -68,7 +85,7 @@ import * as Arr from "effect/Array"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import { dual } from "effect/Function"
-import type * as Layer from "effect/Layer"
+import * as Layer from "effect/Layer"
 import * as Num from "effect/Number"
 import * as Predicate from "effect/Predicate"
 import * as Record from "effect/Record"
@@ -83,6 +100,11 @@ import * as Principal from "./Principal.ts"
 const RulesTypeId = "~@jpowersdev/effect-permission/Permission/Rules" as const
 const PolicyTypeId = "~@jpowersdev/effect-permission/Permission/Policy" as const
 const AuthorizedTypeId = "~@jpowersdev/effect-permission/Permission/Authorized" as const
+
+const PolicyVariance = {
+  _Rules: (_: never) => _,
+  _Aliases: (_: never) => _
+}
 
 /** @internal */
 export const isPolicy = (u: unknown): u is Policy<any, any, any, any, any> => Predicate.hasProperty(u, PolicyTypeId)
@@ -104,7 +126,7 @@ export type Public = typeof PublicSymbol
 // -----------------------------------------------------------------------------
 
 /**
- * The parameter type of `Policy.plan` when the action is declared without
+ * The parameter type of `policy.plan` when the action is declared without
  * a resource schema, so the error names the action.
  *
  * @stability experimental
@@ -116,7 +138,7 @@ export interface HasNoResource<Action extends string> {
 }
 
 /**
- * The value type for an alias entry in `Permission.policy` when the alias name
+ * The value type for an alias entry in `Permission.Service` when the alias name
  * collides with a declared action name.
  *
  * @stability experimental
@@ -1462,8 +1484,8 @@ const makeCapabilitiesInput = (): CapabilitiesInput<any, any> => ({
  * {@link ResourceRule} with `{ check?, forbid?, views }` to project the
  * resource into an ordered union of tagged view schemas (widest to narrowest).
  *
- * View-bearing actions return the matched view from `Policy.require` and
- * `Policy.filter`, and are disallowed on `Policy.guard` so handlers must
+ * View-bearing actions return the matched view from `policy.require` and
+ * `policy.filter`, and are disallowed on `policy.guard` so handlers must
  * consume the projected value instead of the raw resource.
  *
  * **Example** (Declaring resource rules)
@@ -1580,7 +1602,7 @@ export interface Scoped<A, Id extends string, Base extends Schema.Top, BaseR = n
  *
  * The returned rule sets are ordinary {@link ResourceRules} and mix freely
  * with unscoped {@link resource} and {@link capabilities} rule sets in
- * {@link policy}.
+ * {@link Service}.
  *
  * **Example** (Enforcing tenant isolation across resources)
  *
@@ -1763,22 +1785,20 @@ type ValidAliases<Actions extends string, Aliases extends Readonly<Record<string
 }
 
 /**
- * The typed policy object created by {@link policy}.
+ * Static metadata, annotations, and pure helpers of a policy declared with
+ * {@link Service}.
  *
- * **Gotchas**
- *
- * On a widened policy type (`Policy<any, any, any, any, any>`), single-argument
- * calls to `require`, `can`, `decide`, and `explain` cannot distinguish
- * capability actions from resource actions statically: resource actions return
- * a data-last function at runtime. Keep the concrete policy type from
- * {@link policy}.
- *
+ * @see {@link Shape}
+ * @see {@link ServiceClass}
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
 export interface Policy<I, A, Id extends string, U extends Any, Aliases extends string = never> {
-  readonly [PolicyTypeId]: typeof PolicyTypeId
+  readonly [PolicyTypeId]: {
+    readonly _Rules: Types.Covariant<U>
+    readonly _Aliases: Types.Covariant<Aliases>
+  }
   /**
    * The application's principal service.
    */
@@ -1802,9 +1822,45 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
    */
   readonly aliases: ReadonlyMap<string, ReadonlyArray<string>>
   /**
-   * A memoized in-process authorizer layer for these rules.
+   * Narrows an authenticated principal to the given action or alias names,
+   * checked at compile time.
    */
-  readonly layer: Layer.Layer<Authorizer.Authorizer, never, ServicesOf<U>>
+  readonly limit: {
+    (
+      actions: Iterable<ActionsOf<U> | Aliases>
+    ): (self: Principal.Authenticated<A, Id>) => Principal.Authenticated<A, Id>
+    (
+      self: Principal.Authenticated<A, Id>,
+      actions: Iterable<ActionsOf<U> | Aliases>
+    ): Principal.Authenticated<A, Id>
+  }
+}
+
+/**
+ * Bound policy operations returned when yielding a policy declared with
+ * {@link Service}.
+ *
+ * **Details**
+ *
+ * The underlying `Authorizer` is captured once during layer construction, so
+ * every request-time method requires only the principal service `I` (never
+ * `Authorizer.Authorizer`).
+ *
+ * **Gotchas**
+ *
+ * On a widened shape type (`Shape<any, any, any, any>`), single-argument calls
+ * to `require`, `can`, `decide`, and `explain` cannot distinguish capability
+ * actions from resource actions statically: resource actions return a
+ * data-last function at runtime. Keep the concrete policy class from
+ * {@link Service}.
+ *
+ * @see {@link Service}
+ * @see {@link ServiceClass}
+ * @stability experimental
+ * @category models
+ * @since 0.5.0
+ */
+export interface Shape<I, A, Id extends string, U extends Any> {
   /**
    * Reads the current authenticated principal, failing with `Unauthenticated`
    * for guests or system principals.
@@ -1818,7 +1874,7 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
    */
   decide<Ac extends CapabilityActionsOf<U>>(
     action: Ac
-  ): Effect.Effect<Authorizer.Decision, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
+  ): Effect.Effect<Authorizer.Decision, PermissionError.PermissionUnavailable, I>
   /**
    * Returns the full `Authorizer.Decision` (`Allow` or `Deny` with reason) for
    * an action on a resource, without failing on a deny.
@@ -1826,7 +1882,7 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
   decide<Ac extends ResourceActionsOf<U>>(
     action: Ac,
     resource: ResourceOf<U, Ac>
-  ): Effect.Effect<Authorizer.Decision, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
+  ): Effect.Effect<Authorizer.Decision, PermissionError.PermissionUnavailable, I>
   /**
    * Data-last form of `decide` for resource actions, for piping after loading a
    * record.
@@ -1835,7 +1891,7 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
     action: Ac
   ): (
     resource: ResourceOf<U, Ac>
-  ) => Effect.Effect<Authorizer.Decision, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
+  ) => Effect.Effect<Authorizer.Decision, PermissionError.PermissionUnavailable, I>
   /**
    * Evaluates a capability action and returns a structured
    * `Authorizer.Explanation` showing why it was allowed or denied, without
@@ -1843,7 +1899,7 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
    */
   explain<Ac extends CapabilityActionsOf<U>>(
     action: Ac
-  ): Effect.Effect<Authorizer.Explanation, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
+  ): Effect.Effect<Authorizer.Explanation, PermissionError.PermissionUnavailable, I>
   /**
    * Evaluates an action on a resource and returns a structured
    * `Authorizer.Explanation` showing why it was allowed or denied, without
@@ -1852,7 +1908,7 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
   explain<Ac extends ResourceActionsOf<U>>(
     action: Ac,
     resource: ResourceOf<U, Ac>
-  ): Effect.Effect<Authorizer.Explanation, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
+  ): Effect.Effect<Authorizer.Explanation, PermissionError.PermissionUnavailable, I>
   /**
    * Data-last form of `explain` for resource actions, for piping after loading
    * a record.
@@ -1861,20 +1917,20 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
     action: Ac
   ): (
     resource: ResourceOf<U, Ac>
-  ) => Effect.Effect<Authorizer.Explanation, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
+  ) => Effect.Effect<Authorizer.Explanation, PermissionError.PermissionUnavailable, I>
   /**
    * Returns `true` when the principal may perform a capability action.
    */
   can<Ac extends CapabilityActionsOf<U>>(
     action: Ac
-  ): Effect.Effect<boolean, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
+  ): Effect.Effect<boolean, PermissionError.PermissionUnavailable, I>
   /**
    * Returns `true` when the principal may perform the action on the resource.
    */
   can<Ac extends ResourceActionsOf<U>>(
     action: Ac,
     resource: ResourceOf<U, Ac>
-  ): Effect.Effect<boolean, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
+  ): Effect.Effect<boolean, PermissionError.PermissionUnavailable, I>
   /**
    * Data-last form of `can` for resource actions, for piping after loading a
    * record.
@@ -1883,7 +1939,7 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
     action: Ac
   ): (
     resource: ResourceOf<U, Ac>
-  ) => Effect.Effect<boolean, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
+  ) => Effect.Effect<boolean, PermissionError.PermissionUnavailable, I>
   /**
    * Runs a preflight check via `Authorizer.plan` and returns `true` when the
    * principal could perform the action at all. Exact for capability actions;
@@ -1892,14 +1948,14 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
    */
   preflight<Ac extends ActionsOf<U>>(
     action: Ac
-  ): Effect.Effect<boolean, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
+  ): Effect.Effect<boolean, PermissionError.PermissionUnavailable, I>
   /**
    * Fails unless the principal may perform a capability action:
    * `Unauthenticated` for guests, `PermissionDenied` otherwise.
    */
   require<Ac extends CapabilityActionsOf<U>>(
     action: Ac
-  ): Effect.Effect<void, PermissionError.PermissionError, I | Authorizer.Authorizer>
+  ): Effect.Effect<void, PermissionError.PermissionError, I>
   /**
    * Fails unless the principal may perform the action on the resource:
    * `Unauthenticated` for guests, `PermissionDenied` otherwise. Actions that
@@ -1911,11 +1967,11 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
   ): Effect.Effect<
     AuthorizedOutput<U, Ac, Resource>,
     PermissionError.PermissionError,
-    I | Authorizer.Authorizer
+    I
   >
   /**
    * Data-last form of `require` for resource actions, for piping after loading
-   * a record (e.g. `store.get(id).pipe(Effect.flatMap(Policy.require("docs:read")))`).
+   * a record (e.g. `store.get(id).pipe(Effect.flatMap(policy.require("docs:read")))`).
    */
   require<Ac extends ResourceActionsOf<U>>(
     action: Ac
@@ -1924,7 +1980,7 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
   ) => Effect.Effect<
     AuthorizedOutput<U, Ac, Resource>,
     PermissionError.PermissionError,
-    I | Authorizer.Authorizer
+    I
   >
   /**
    * Guards an `Effect` with a capability permission check, running the effect
@@ -1934,7 +1990,7 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
     action: Ac
   ): <X, E, R>(
     effect: Effect.Effect<X, E, R>
-  ) => Effect.Effect<X, E | PermissionError.PermissionError, R | I | Authorizer.Authorizer>
+  ) => Effect.Effect<X, E | PermissionError.PermissionError, R | I>
   /**
    * Guards an `Effect` with a resource permission check, running the effect
    * only when allowed. Not available for view-bearing actions (use `require`
@@ -1945,7 +2001,7 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
     resource: ResourceOf<U, Ac>
   ): <X, E, R>(
     effect: Effect.Effect<X, E, R>
-  ) => Effect.Effect<X, E | PermissionError.PermissionError, R | I | Authorizer.Authorizer>
+  ) => Effect.Effect<X, E | PermissionError.PermissionError, R | I>
   /**
    * Filters an iterable of resources, keeping only those the principal may
    * perform the action on. Actions that declare `views` project each allowed
@@ -1961,11 +2017,11 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
   ): Effect.Effect<
     FilterOutput<U, Ac, Resource>,
     PermissionError.PermissionUnavailable,
-    I | Authorizer.Authorizer
+    I
   >
   /**
    * Data-last form of `filter` for resource actions, for piping after loading a
-   * list (e.g. `store.list().pipe(Effect.flatMap(Policy.filter("docs:read")))`).
+   * list (e.g. `store.list().pipe(Effect.flatMap(policy.filter("docs:read")))`).
    */
   filter<Ac extends ResourceActionsOf<U>>(
     action: Ac,
@@ -1975,7 +2031,7 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
   ) => Effect.Effect<
     FilterOutput<U, Ac, Resource>,
     PermissionError.PermissionUnavailable,
-    I | Authorizer.Authorizer
+    I
   >
   /**
    * Returns the condition a resource must satisfy for the principal to perform
@@ -1987,21 +2043,53 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
    */
   plan<Ac extends ActionsOf<U>>(
     action: HasResource<U, Ac>
-  ): Effect.Effect<Condition.Condition<ServicesOf<U>>, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
+  ): Effect.Effect<Condition.Condition<ServicesOf<U>>, PermissionError.PermissionUnavailable, I>
   /**
-   * Narrows an authenticated principal to the given action or alias names,
-   * checked at compile time.
+   * Returns the full `Authorizer.Decision` for planning `action` (`Allow` with
+   * the simplified residual condition, or `Deny` with its reason). Used by
+   * `PermissionMiddleware` at HTTP and RPC boundaries to distinguish
+   * `Unauthenticated` from `PermissionDenied`, and available directly when
+   * callers need the denial reason for a preflight check.
    */
-  readonly limit: {
-    (
-      actions: Iterable<ActionsOf<U> | Aliases>
-    ): (self: Principal.Authenticated<A, Id>) => Principal.Authenticated<A, Id>
-    (
-      self: Principal.Authenticated<A, Id>,
-      actions: Iterable<ActionsOf<U> | Aliases>
-    ): Principal.Authenticated<A, Id>
-  }
+  planDecision<Ac extends ActionsOf<U>>(
+    action: Ac
+  ): Effect.Effect<Authorizer.Decision, PermissionError.PermissionUnavailable, I>
 }
+
+/**
+ * A policy `Context.Service` class created by {@link Service}.
+ *
+ * @see {@link Service}
+ * @see {@link Shape}
+ * @see {@link Policy}
+ * @stability experimental
+ * @category models
+ * @since 0.5.0
+ */
+export type ServiceClass<
+  Self,
+  Key extends string,
+  I,
+  A,
+  Id extends string,
+  U extends Any,
+  Aliases extends string = never
+> =
+  & Context.ServiceClass<Self, Key, Shape<I, A, Id, U>>
+  & Policy<I, A, Id, U, Aliases>
+  & {
+    /**
+     * A memoized in-process policy layer for these rules.
+     */
+    readonly layer: Layer.Layer<Self, never, ServicesOf<U>>
+    /**
+     * Wraps a custom or decorated `Authorizer` layer into a layer providing
+     * this policy service.
+     */
+    readonly fromAuthorizer: <E, R>(
+      authorizer: Layer.Layer<Authorizer.Authorizer, E, R>
+    ) => Layer.Layer<Self, E, R>
+  }
 
 const validateAliases = (
   actionsMap: ReadonlyMap<string, Action>,
@@ -2009,11 +2097,11 @@ const validateAliases = (
 ): void => {
   for (const [alias, members] of aliases) {
     if (actionsMap.has(alias)) {
-      throw new Error(`Permission.policy: alias "${alias}" collides with declared action "${alias}"`)
+      throw new Error(`Permission.Service: alias "${alias}" collides with declared action "${alias}"`)
     }
     for (const member of members) {
       if (!actionsMap.has(member) && !aliases.has(member)) {
-        throw new Error(`Permission.policy: alias "${alias}" refers to unknown action or alias "${member}"`)
+        throw new Error(`Permission.Service: alias "${alias}" refers to unknown action or alias "${member}"`)
       }
     }
   }
@@ -2022,7 +2110,7 @@ const validateAliases = (
   const checkCycle = (name: string): void => {
     if (visited.has(name)) return
     if (visiting.has(name)) {
-      throw new Error(`Permission.policy: alias "${name}" contains a cycle`)
+      throw new Error(`Permission.Service: alias "${name}" contains a cycle`)
     }
     visiting.add(name)
     for (const member of aliases.get(name) ?? []) {
@@ -2035,260 +2123,299 @@ const validateAliases = (
 }
 
 /**
- * Combines rule sets into the application's typed {@link Policy} object.
+ * Declares the application's typed policy as a `Context.Service` class.
+ *
+ * **When to use**
+ *
+ * Use to declare the application's typed policy service once per principal so
+ * domain services and handlers can yield it during construction
+ * (`const policy = yield* Policy`).
  *
  * **Details**
  *
- * Every rule set must match the `principal` passed to `policy`.
+ * Every rule set must match `options.principal`. Yielding the service returns a
+ * bound {@link Shape} whose underlying `Authorizer` is captured during layer
+ * construction, so authorization calls require only `options.principal` in `R`.
  *
- * `aliases` names lists of actions for principal limits: if a limit includes
- * an alias, it includes every action the alias stands for. Aliases may stand
- * for other aliases, may not collide with declared action names, and may not
- * form cycles.
+ * `aliases` names lists of actions for principal limits: if a limit includes an
+ * alias, it includes every action the alias stands for. Aliases may stand for
+ * other aliases, may not collide with declared action names, and may not form
+ * cycles.
  *
  * Declaring the same action in two rule sets or passing invalid aliases is a
  * defect.
  *
+ * @see {@link Shape}
+ * @see {@link ServiceClass}
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.5.0
  */
-export const policy = <
-  I,
-  A,
-  Id extends string,
-  const Rs extends ReadonlyArray<RulesFor<A, Id>>,
-  const Aliases extends Readonly<Record<string, ReadonlyArray<string>>> = {}
->(
-  principal: Context.Key<I, Principal.Principal<A, Id>>,
-  options: {
-    readonly rules: Rs
-    readonly aliases?: (Aliases & ValidAliases<ActionsOf<Rs[number]>, Aliases>) | undefined
-  }
-): Policy<I, A, Id, Rs[number], keyof Aliases & string> => {
-  const actionsMap = new Map<string, Action>()
-  for (const ruleSet of options.rules) {
-    for (const [name, action] of ruleSet.actions) {
-      if (actionsMap.has(name)) throw new Error(`Permission.policy: "${name}" is declared twice`)
-      actionsMap.set(name, action)
+export const Service =
+  <Self>() =>
+  <
+    const Key extends string,
+    I,
+    A,
+    Id extends string,
+    const Rs extends ReadonlyArray<RulesFor<A, Id>>,
+    const Aliases extends Readonly<Record<string, ReadonlyArray<string>>> = {}
+  >(
+    id: Key,
+    options: {
+      readonly principal: Context.Key<I, Principal.Principal<A, Id>>
+      readonly rules: Rs
+      readonly aliases?: (Aliases & ValidAliases<ActionsOf<Rs[number]>, Aliases>) | undefined
     }
-  }
-  const aliases = new Map(Record.toEntries(options.aliases ?? {}))
-  validateAliases(actionsMap, aliases)
+  ): ServiceClass<Self, Key, I, A, Id, Rs[number], keyof Aliases & string> => {
+    const principal = options.principal
+    const actionsMap = new Map<string, Action>()
+    for (const ruleSet of options.rules) {
+      for (const [name, action] of ruleSet.actions) {
+        if (actionsMap.has(name)) throw new Error(`Permission.Service: "${name}" is declared twice`)
+        actionsMap.set(name, action)
+      }
+    }
+    const aliases = new Map(Record.toEntries(options.aliases ?? {}))
+    validateAliases(actionsMap, aliases)
 
-  const validateDecision = (
-    action: string,
-    decision: Authorizer.Decision
-  ): Effect.Effect<
-    { readonly decision: Authorizer.Decision; readonly view: ActionView | undefined },
-    PermissionError.PermissionUnavailable
-  > => {
-    if (decision._tag === "Deny") {
-      return Effect.succeed({ decision, view: undefined })
-    }
-    if (decision.action !== action) {
-      return Effect.logError("Authorizer allowed a different action than requested", {
-        expectedAction: action,
-        actualAction: decision.action
-      }).pipe(Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make())))
-    }
-    const entry = actionsMap.get(action)
-    if (entry?.views === undefined) {
-      if (decision.view !== undefined) {
-        return Effect.logError("Authorizer selected a view for an action that does not declare views", {
+    const validateDecision = (
+      action: string,
+      decision: Authorizer.Decision
+    ): Effect.Effect<
+      { readonly decision: Authorizer.Decision; readonly view: ActionView | undefined },
+      PermissionError.PermissionUnavailable
+    > => {
+      if (decision._tag === "Deny") {
+        return Effect.succeed({ decision, view: undefined })
+      }
+      if (decision.action !== action) {
+        return Effect.logError("Authorizer allowed a different action than requested", {
+          expectedAction: action,
+          actualAction: decision.action
+        }).pipe(Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make())))
+      }
+      const entry = actionsMap.get(action)
+      if (entry?.views === undefined) {
+        if (decision.view !== undefined) {
+          return Effect.logError("Authorizer selected a view for an action that does not declare views", {
+            action,
+            view: decision.view
+          }).pipe(Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make())))
+        }
+        return Effect.succeed({ decision, view: undefined })
+      }
+      if (decision.view === undefined) {
+        return Effect.logError("Authorizer allowed a view-bearing action without selecting a view", {
+          action
+        }).pipe(Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make())))
+      }
+      const matched = Arr.findFirst(entry.views, (v) => v.name === decision.view)
+      if (matched._tag === "None") {
+        return Effect.logError("Authorizer selected an unknown view for action", {
           action,
           view: decision.view
         }).pipe(Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make())))
       }
-      return Effect.succeed({ decision, view: undefined })
+      return Effect.succeed({ decision, view: matched.value })
     }
-    if (decision.view === undefined) {
-      return Effect.logError("Authorizer allowed a view-bearing action without selecting a view", {
-        action
-      }).pipe(Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make())))
-    }
-    const matched = Arr.findFirst(entry.views, (v) => v.name === decision.view)
-    if (matched._tag === "None") {
-      return Effect.logError("Authorizer selected an unknown view for action", {
-        action,
-        view: decision.view
-      }).pipe(Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make())))
-    }
-    return Effect.succeed({ decision, view: matched.value })
-  }
 
-  const checkWithView = Effect.fnUntraced(function*(action: string, resource: unknown) {
-    const authorizer = yield* Authorizer.Authorizer
-    const current = yield* principal
-    const decision = yield* authorizer.check({ principal: current, action, resource })
-    return yield* validateDecision(action, decision)
-  })
-
-  const decideImpl = (action: string, resource: unknown) =>
-    checkWithView(action, resource).pipe(Effect.map(({ decision }) => decision))
-
-  const explainImpl = Effect.fnUntraced(function*(action: string, resource: unknown) {
-    const authorizer = yield* Authorizer.Authorizer
-    const current = yield* principal
-    const request: Authorizer.Request = { principal: current, action, resource }
-    const explanation = authorizer.explain !== undefined
-      ? yield* authorizer.explain(request)
-      : ({ decision: yield* authorizer.check(request), source: "authorizer" } satisfies Authorizer.Explanation)
-    yield* validateDecision(action, explanation.decision)
-    return explanation
-  })
-
-  const validatePlanDecision = (
-    action: string,
-    decision: Authorizer.Decision
-  ): Effect.Effect<Authorizer.Decision, PermissionError.PermissionUnavailable> => {
-    if (decision._tag === "Deny") {
+    const validatePlanDecision = (
+      action: string,
+      decision: Authorizer.Decision
+    ): Effect.Effect<Authorizer.Decision, PermissionError.PermissionUnavailable> => {
+      if (decision._tag === "Deny") {
+        return Effect.succeed(decision)
+      }
+      if (decision.action !== action) {
+        return Effect.logError("Authorizer allowed a different action than planned", {
+          expectedAction: action,
+          actualAction: decision.action
+        }).pipe(Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make())))
+      }
+      if (decision.view !== undefined) {
+        return Effect.logError("Authorizer selected a view on a plan decision", {
+          action,
+          view: decision.view
+        }).pipe(Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make())))
+      }
       return Effect.succeed(decision)
     }
-    if (decision.action !== action) {
-      return Effect.logError("Authorizer allowed a different action than planned", {
-        expectedAction: action,
-        actualAction: decision.action
-      }).pipe(Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make())))
-    }
-    if (decision.view !== undefined) {
-      return Effect.logError("Authorizer selected a view on a plan decision", {
-        action,
-        view: decision.view
-      }).pipe(Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make())))
-    }
-    return Effect.succeed(decision)
-  }
 
-  const planDecision = Effect.fnUntraced(function*(action: string) {
-    const authorizer = yield* Authorizer.Authorizer
-    const current = yield* principal
-    const decision = yield* authorizer.plan({ principal: current, action })
-    return yield* validatePlanDecision(action, decision)
-  })
-
-  const canImpl = (action: string, resource?: unknown) =>
-    decideImpl(action, resource).pipe(Effect.map(Authorizer.isAllow))
-
-  const requireImpl = (action: string, resource?: unknown) =>
-    checkWithView(action, resource).pipe(
-      Effect.flatMap(({ decision, view }) => {
-        if (decision._tag === "Deny") {
-          return Effect.fail(Authorizer.toError(decision))
-        }
-        return Effect.succeed(view !== undefined ? view.project(resource) : resource)
-      })
-    )
-
-  const authenticatedImpl = Effect.fnUntraced(function*(action?: string) {
-    const current = yield* principal
-    if (!Principal.isAuthenticated(current)) {
-      return yield* PermissionError.Unauthenticated.make(action === undefined ? {} : { action })
-    }
-    return current
-  })
-
-  const makeResourceDual =
-    <R>(fn: (action: string, resource: unknown) => R) => (action: string, ...args: Array<unknown>): any => {
-      if (args.length === 0) {
-        const entry = actionsMap.get(action)
-        if (entry !== undefined && entry.resource !== undefined) {
-          return (resource: unknown) => fn(action, resource)
-        }
-        return fn(action, undefined)
+    const authenticatedImpl = Effect.fnUntraced(function*(action?: string) {
+      const current = yield* principal
+      if (!Principal.isAuthenticated(current)) {
+        return yield* PermissionError.Unauthenticated.make(action === undefined ? {} : { action })
       }
-      return fn(action, args[0])
-    }
+      return current
+    })
 
-  const isIterable = (u: unknown): u is Iterable<unknown> =>
-    typeof u === "object" && u !== null && typeof (u as Record<PropertyKey, unknown>)[Symbol.iterator] === "function"
-
-  const filterImpl = (
-    action: string,
-    items: Iterable<unknown>,
-    filterOptions?: { readonly concurrency?: Types.Concurrency | undefined }
-  ) => {
-    const entry = actionsMap.get(action)
-    const concurrency = filterOptions?.concurrency ?? 1
-    if (entry?.views === undefined) {
-      return Effect.filter(items, (item) => canImpl(action, item), { concurrency }) as any
-    }
-    return Effect.forEach(
-      items,
-      (item) =>
-        checkWithView(action, item).pipe(
-          Effect.map(({ decision, view }) =>
-            decision._tag === "Allow" && view !== undefined
-              ? { _tag: "Some" as const, value: view.project(item) }
-              : { _tag: "None" as const }
-          )
-        ),
-      { concurrency }
-    ).pipe(
-      Effect.map((results) => {
-        const kept: Array<any> = []
-        for (const result of results) {
-          if (result._tag === "Some") kept.push(result.value)
+    const makeResourceDual =
+      <R>(fn: (action: string, resource: unknown) => R) => (action: string, ...args: Array<unknown>): any => {
+        if (args.length === 0) {
+          const entry = actionsMap.get(action)
+          if (entry !== undefined && entry.resource !== undefined) {
+            return (resource: unknown) => fn(action, resource)
+          }
+          return fn(action, undefined)
         }
-        return kept
+        return fn(action, args[0])
+      }
+
+    const isIterable = (u: unknown): u is Iterable<unknown> =>
+      typeof u === "object" && u !== null && typeof (u as Record<PropertyKey, unknown>)[Symbol.iterator] === "function"
+
+    const bindAuthorizer = (
+      authorizer: Authorizer.Authorizer["Service"]
+    ): Shape<I, A, Id, Rs[number]> => {
+      const checkWithView = Effect.fnUntraced(function*(action: string, resource: unknown) {
+        const current = yield* principal
+        const decision = yield* authorizer.check({ principal: current, action, resource })
+        return yield* validateDecision(action, decision)
       })
-    ) as any
-  }
 
-  let cachedLayer: Layer.Layer<Authorizer.Authorizer, never, ServicesOf<Rs[number]>> | undefined
+      const decideImpl = (action: string, resource: unknown) =>
+        checkWithView(action, resource).pipe(Effect.map(({ decision }) => decision))
 
-  const self: Policy<I, A, Id, Rs[number], keyof Aliases & string> = {
-    [PolicyTypeId]: PolicyTypeId,
-    principal,
-    Required: Context.Reference<any>(`${principal.key}/Required`, { defaultValue: () => undefined }),
-    Public: PublicSymbol,
-    actions: actionsMap,
-    aliases,
-    get layer() {
-      return (cachedLayer ??= Authorizer.layer(self))
-    },
-    authenticated: authenticatedImpl as any,
-    decide: makeResourceDual(decideImpl) as any,
-    explain: makeResourceDual(explainImpl) as any,
-    can: makeResourceDual(canImpl) as any,
-    preflight: (action) => planDecision(action).pipe(Effect.map(Authorizer.isAllow)),
-    require: makeResourceDual(requireImpl) as any,
-    guard: ((action: string, resource?: unknown) => <X, E, R>(effect: Effect.Effect<X, E, R>) => {
-      const entry = actionsMap.get(action)
-      if (entry?.views !== undefined) {
-        return Effect.die(
-          new Error(
-            `Permission.guard: action "${action}" declares views and cannot be used with guard; use Policy.require so the projected view is consumed`
-          )
+      const explainImpl = Effect.fnUntraced(function*(action: string, resource: unknown) {
+        const current = yield* principal
+        const request: Authorizer.Request = { principal: current, action, resource }
+        const explanation = authorizer.explain !== undefined
+          ? yield* authorizer.explain(request)
+          : ({ decision: yield* authorizer.check(request), source: "authorizer" } satisfies Authorizer.Explanation)
+        yield* validateDecision(action, explanation.decision)
+        return explanation
+      })
+
+      const planDecisionImpl = Effect.fnUntraced(function*(action: string) {
+        const current = yield* principal
+        const decision = yield* authorizer.plan({ principal: current, action })
+        return yield* validatePlanDecision(action, decision)
+      })
+
+      const canImpl = (action: string, resource?: unknown) =>
+        decideImpl(action, resource).pipe(Effect.map(Authorizer.isAllow))
+
+      const requireImpl = (action: string, resource?: unknown) =>
+        checkWithView(action, resource).pipe(
+          Effect.flatMap(({ decision, view }) => {
+            if (decision._tag === "Deny") {
+              return Effect.fail(Authorizer.toError(decision))
+            }
+            return Effect.succeed(view !== undefined ? view.project(resource) : resource)
+          })
         )
+
+      const filterImpl = (
+        action: string,
+        items: Iterable<unknown>,
+        filterOptions?: { readonly concurrency?: Types.Concurrency | undefined }
+      ) => {
+        const entry = actionsMap.get(action)
+        const concurrency = filterOptions?.concurrency ?? 1
+        if (entry?.views === undefined) {
+          return Effect.filter(items, (item) => canImpl(action, item), { concurrency }) as any
+        }
+        return Effect.forEach(
+          items,
+          (item) =>
+            checkWithView(action, item).pipe(
+              Effect.map(({ decision, view }) =>
+                decision._tag === "Allow" && view !== undefined
+                  ? { _tag: "Some" as const, value: view.project(item) }
+                  : { _tag: "None" as const }
+              )
+            ),
+          { concurrency }
+        ).pipe(
+          Effect.map((results) => {
+            const kept: Array<any> = []
+            for (const result of results) {
+              if (result._tag === "Some") kept.push(result.value)
+            }
+            return kept
+          })
+        ) as any
       }
-      return requireImpl(action, resource).pipe(Effect.andThen(effect))
-    }) as any,
-    filter: ((action: string, ...args: Array<unknown>) => {
-      if (args.length === 0) {
-        return (items: Iterable<unknown>) => filterImpl(action, items)
+
+      const shape: Shape<I, A, Id, Rs[number]> = {
+        authenticated: authenticatedImpl as any,
+        decide: makeResourceDual(decideImpl) as any,
+        explain: makeResourceDual(explainImpl) as any,
+        can: makeResourceDual(canImpl) as any,
+        preflight: (action) => planDecisionImpl(action).pipe(Effect.map(Authorizer.isAllow)),
+        require: makeResourceDual(requireImpl) as any,
+        guard: ((action: string, resource?: unknown) => <X, E, R>(effect: Effect.Effect<X, E, R>) => {
+          const entry = actionsMap.get(action)
+          if (entry?.views !== undefined) {
+            return Effect.die(
+              new Error(
+                `Permission.guard: action "${action}" declares views and cannot be used with guard; use policy.require so the projected view is consumed`
+              )
+            )
+          }
+          return requireImpl(action, resource).pipe(Effect.andThen(effect))
+        }) as any,
+        filter: ((action: string, ...args: Array<unknown>) => {
+          if (args.length === 0) {
+            return (items: Iterable<unknown>) => filterImpl(action, items)
+          }
+          if (
+            args.length === 1 &&
+            (args[0] === undefined || (typeof args[0] === "object" && args[0] !== null && !isIterable(args[0])))
+          ) {
+            const filterOptions = args[0] as { readonly concurrency?: Types.Concurrency | undefined } | undefined
+            return (items: Iterable<unknown>) => filterImpl(action, items, filterOptions)
+          }
+          return filterImpl(
+            action,
+            args[0] as Iterable<unknown>,
+            args[1] as { readonly concurrency?: Types.Concurrency | undefined } | undefined
+          )
+        }) as any,
+        plan: Effect.fnUntraced(function*(action: string) {
+          const decision = yield* planDecisionImpl(action)
+          return decision._tag === "Allow" ? decision.condition : Condition.never
+        }) as any,
+        planDecision: planDecisionImpl as any
       }
-      if (
-        args.length === 1 &&
-        (args[0] === undefined || (typeof args[0] === "object" && args[0] !== null && !isIterable(args[0])))
-      ) {
-        const filterOptions = args[0] as { readonly concurrency?: Types.Concurrency | undefined } | undefined
-        return (items: Iterable<unknown>) => filterImpl(action, items, filterOptions)
-      }
-      return filterImpl(
-        action,
-        args[0] as Iterable<unknown>,
-        args[1] as { readonly concurrency?: Types.Concurrency | undefined } | undefined
-      )
-    }) as any,
-    plan: Effect.fnUntraced(function*(action: string) {
-      const decision = yield* planDecision(action)
-      return decision._tag === "Allow" ? decision.condition : Condition.never
-    }) as any,
-    limit: dual(
+
+      return shape
+    }
+
+    /** @effect-expect-leaking I */
+    // @effect-diagnostics-next-line classSelfMismatch:off
+    class PolicyService extends Context.Service<Self, Shape<I, A, Id, Rs[number]>>()(id) {}
+
+    const fromAuthorizer = <E, R>(
+      authorizerLayer: Layer.Layer<Authorizer.Authorizer, E, R>
+    ): Layer.Layer<Self, E, R> =>
+      Layer.effect(
+        PolicyService,
+        Authorizer.Authorizer.pipe(Effect.map(bindAuthorizer))
+      ).pipe(Layer.provide(authorizerLayer)) as any
+
+    const Required = Context.Reference<any>(`${id}/Required`, { defaultValue: () => undefined })
+    const limit = dual(
       2,
       (target: Principal.Authenticated<A, Id>, allowed: Iterable<string>) => Principal.withLimit(target, allowed)
     )
+
+    let cachedLayer: Layer.Layer<Self, never, ServicesOf<Rs[number]>> | undefined
+    const service = Object.assign(PolicyService, {
+      [PolicyTypeId]: PolicyVariance,
+      principal,
+      Required,
+      Public: PublicSymbol,
+      actions: actionsMap,
+      aliases,
+      limit,
+      fromAuthorizer
+    })
+    return Object.defineProperty(service, "layer", {
+      get() {
+        return (cachedLayer ??= fromAuthorizer(Authorizer.layer(service as any)))
+      },
+      enumerable: true
+    }) as any
   }
-  return self
-}

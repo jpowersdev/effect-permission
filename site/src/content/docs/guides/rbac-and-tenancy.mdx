@@ -67,7 +67,7 @@ const ConnectionRules = TenantPermission.resource(
 )
 ```
 
-No action declared through the scoped builder can omit the `tenantId` predicate, and every allowed `Policy.plan` carries the tenant filter (`Principal.system` bypasses scoped rules, and denied plans return `Condition.never`).
+No action declared through the scoped builder can omit the `tenantId` predicate, and every allowed `policy.plan` carries the tenant filter (`Principal.system` bypasses scoped rules, and denied plans return `Condition.never`).
 
 ## 3. Different roles per tenant in one request (`Principal.lazy` + `Condition.contains`)
 

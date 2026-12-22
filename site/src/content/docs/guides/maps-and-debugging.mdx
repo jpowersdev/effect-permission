@@ -74,14 +74,15 @@ Actions
 
 ## Tracing a single decision with `explain`
 
-When a check returns `PermissionDenied` and you want to see which clause passed, failed, evaluated to `unknown`, or was short-circuited (`skipped`), call `Policy.explain`:
+When a check returns `PermissionDenied` and you want to see which clause passed, failed, evaluated to `unknown`, or was short-circuited (`skipped`), call `policy.explain`:
 
 ```ts
 import { Authorizer } from "@jpowersdev/effect-permission"
 import { Effect } from "effect"
 
 const trace = Effect.gen(function*() {
-  const explanation = yield* Policy.explain("documents:delete", doc)
+  const policy = yield* Policy
+  const explanation = yield* policy.explain("documents:delete", doc)
   console.log(Authorizer.formatExplanation(explanation))
   return explanation
 })
@@ -103,16 +104,22 @@ Check traces are plain JSON (`{ decision, source, forbid?, check?, views? }`) co
 
 ## Server-side denial logging without wire leaks
 
-`PermissionDenied` exposes the action and denial reason (`{ _tag, action, reason }`) without the rule tree, so clients never see internal rule structure. To log the full clause trace on the server automatically, wrap your authorizer layer with `Authorizer.logDenials`:
+`PermissionDenied` exposes the action and denial reason (`{ _tag, action, reason }`) without the rule tree, so clients never see internal rule structure. To log the full clause trace on the server automatically, decorate `Authorizer.layer(Policy)` with `Authorizer.logDenials` and bind it to `Policy` with `Policy.fromAuthorizer`:
 
 ```ts
 import { Authorizer } from "@jpowersdev/effect-permission"
 
 // Logs formatted denial trees at "Debug" (zero explanation overhead when Debug is disabled)
-const AppAuthorizer = Policy.layer.pipe(Authorizer.logDenials())
+const PolicyLive = Authorizer.layer(Policy).pipe(
+  Authorizer.logDenials(),
+  Policy.fromAuthorizer
+)
 
 // Or log at a higher severity
-const WarnAuthorizer = Policy.layer.pipe(Authorizer.logDenials({ level: "Warn" }))
+const WarnPolicyLive = Authorizer.layer(Policy).pipe(
+  Authorizer.logDenials({ level: "Warn" }),
+  Policy.fromAuthorizer
+)
 ```
 
 `Authorizer.logDenials` checks `LogLevel.isEnabled(level)` before running `explain`:
@@ -122,16 +129,17 @@ const WarnAuthorizer = Policy.layer.pipe(Authorizer.logDenials({ level: "Warn" }
 
 ## Forwarding explanations to an audit sink (`Authorizer.tap`)
 
-To route structured `Authorizer.Explanation` values to an audit log, queue, or metrics service instead of Effect's logger, use `Authorizer.tap`:
+To route structured `Authorizer.Explanation` values to an audit log, queue, or metrics service instead of Effect's logger, use `Authorizer.tap` before `Policy.fromAuthorizer`:
 
 ```ts
-const AuditedAuthorizer = Policy.layer.pipe(
+const AuditedPolicyLive = Authorizer.layer(Policy).pipe(
   Authorizer.tap((explanation, request) =>
     explanation.decision._tag === "Deny"
       ? Effect.flatMap(AuditLog, (audit) => audit.recordDenial(request.action, explanation))
       : Effect.void
-  )
+  ),
+  Policy.fromAuthorizer
 )
 ```
 
-Services required inside the callback (`AuditLog` above) propagate into the wrapped layer's requirements, and direct `Policy.explain` calls do not re-trigger `tap`. `tap` receives both `check` and `plan` calls along with the raw request; allowed plans can contain resolved principal values in their residual condition, and plan denials have no clause tree, so redact request data and residual conditions before forwarding audit events.
+Services required inside the callback (`AuditLog` above) propagate into the wrapped layer's requirements, and direct `policy.explain` calls do not re-trigger `tap`. `tap` receives both `check` and `plan` calls along with the raw request; allowed plans can contain resolved principal values in their residual condition, and plan denials have no clause tree, so redact request data and residual conditions before forwarding audit events.

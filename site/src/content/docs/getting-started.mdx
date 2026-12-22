@@ -35,7 +35,7 @@ bun add @jpowersdev/effect-permission effect
 
 ## First rules
 
-Define your caller service (`CurrentPrincipal`), declare rules against your domain schemas, and combine them into a typed `Policy` object:
+Define your caller service (`CurrentPrincipal`), declare rules against your domain schemas, and combine them into a typed `Policy` `Context.Service`:
 
 ```ts
 import { Condition, Permission, Principal } from "@jpowersdev/effect-permission"
@@ -48,6 +48,7 @@ class Document extends Schema.Class<Document, { readonly brand: unique symbol }>
   archived: Schema.Boolean
 }) {}
 
+/** @effect-leakable-service */
 class CurrentPrincipal extends Context.Service<
   CurrentPrincipal,
   Principal.Principal<{
@@ -79,14 +80,15 @@ const DocumentRules = Permission.resource(
   }
 )
 
-const Policy = Permission.policy(CurrentPrincipal, {
+class Policy extends Permission.Service<Policy>()("app/Policy", {
+  principal: CurrentPrincipal,
   rules: [DocumentRules]
-})
+}) {}
 ```
 
-## Enforce in handlers
+## Enforce in services and handlers
 
-Provide `CurrentPrincipal` (from your auth layer) and `Policy.layer` (the in-process `Authorizer`), then call `require`, `guard`, `filter`, or `can`:
+Yield `Policy` once in your service constructor or handler, provide `CurrentPrincipal` (from your auth layer) and `Policy.layer`, then call `require`, `guard`, `filter`, or `can`:
 
 ```ts
 const doc = Document.make({
@@ -103,22 +105,24 @@ const deleteFromRepo = (doc: Permission.Authorized<"documents:delete", Document>
   Effect.log(`Deleted ${doc.id}`)
 
 const program = Effect.gen(function*() {
+  const policy = yield* Policy
+
   // 1. Require and pass the branded Authorized resource to a repository
-  const authorized = yield* Policy.require("documents:delete", doc)
+  const authorized = yield* policy.require("documents:delete", doc)
   yield* deleteFromRepo(authorized)
 
   // 2. Or pipe directly after loading a record
   const readable = yield* fetchDocument("doc-1").pipe(
-    Effect.flatMap(Policy.require("documents:read"))
+    Effect.flatMap(policy.require("documents:read"))
   )
 
   // 3. Guard any Effect so it only runs when allowed
   yield* Effect.log(`Editing ${readable.id}`).pipe(
-    Policy.guard("documents:edit", readable)
+    policy.guard("documents:edit", readable)
   )
 
   // 4. Filter an in-memory collection with the same rule
-  const visible = yield* Policy.filter("documents:read", allDocs)
+  const visible = yield* policy.filter("documents:read", allDocs)
   return visible
 })
 
@@ -140,13 +144,13 @@ Effect.runPromise(
 - **No imposed user model.** `Principal` carries whatever attributes and branded subject IDs your app already uses.
 - **Rules are inspectable data.** `Condition` builds an expression tree using SQL three-valued logic, so the same rule runs in memory, simplifies for query plans, and prints as text.
 - **Typed failures.** `require` and `guard` fail with `Unauthenticated` (401), `PermissionDenied` (403), or `PermissionUnavailable` (503).
-- **Swappable engine.** Handlers call `Policy.*`, which delegates to the `Authorizer` service. Swap `Policy.layer` for test doubles or a remote engine without touching handlers.
+- **Swappable engine.** Services yield `Policy` once at construction time, which captures the underlying `Authorizer`. Swap `Policy.layer` with `Authorizer.layer(Policy).pipe(..., Policy.fromAuthorizer)` for logging, auditing, test doubles, or a remote engine without touching services or handlers.
 
 ## Next steps
 
 - [Principals and conditions](/effect-permission/guides/principals-and-conditions/): branded IDs, lazy attributes, credential limits, relations, and custom checks
 - [RBAC and multi-tenancy](/effect-permission/guides/rbac-and-tenancy/): global roles, `Permission.scoped`, per-tenant role buckets, and relation graphs
-- [Resource views](/effect-permission/guides/resource-views/): ordered tagged projections for `Policy.require` and `Policy.filter`
+- [Resource views](/effect-permission/guides/resource-views/): ordered tagged projections for `policy.require` and `policy.filter`
 - [Guarding HttpApi and Rpc](/effect-permission/guides/http-and-rpc/): middleware enforcement, startup coverage checks, and status code mapping
 - [Permission maps and debugging](/effect-permission/guides/maps-and-debugging/): `permissions.json` snapshots, `explain`, and server-side denial logging
 - [API reference](/effect-permission/api/): generated reference for all 7 modules

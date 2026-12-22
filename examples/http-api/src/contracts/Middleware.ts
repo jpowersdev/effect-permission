@@ -13,7 +13,7 @@ export class SessionHttpMiddleware extends HttpApiMiddleware.Service<
 
 /**
  * Enforces the endpoint or group's `Policy.Required` annotation before
- * the handler executes and provides `Authorizer` to the handler.
+ * the handler executes.
  */
 export class AuthorizeHttpMiddleware extends PermissionMiddleware.HttpApi<AuthorizeHttpMiddleware>()(
   "http-api/AuthorizeHttpMiddleware",

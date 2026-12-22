@@ -11,17 +11,18 @@ export const ConnectionsHandlersLive = HttpApiBuilder.group(
   (handlers) =>
     Effect.gen(function*() {
       const store = yield* IntegrationStore
+      const policy = yield* Policy
 
       return handlers
-        .handle("list", () => store.listConnections.pipe(Effect.flatMap(Policy.filter("connections:read"))))
+        .handle("list", () => store.listConnections.pipe(Effect.flatMap(policy.filter("connections:read"))))
         .handle(
           "get",
           ({ params }) =>
-            store.getConnection(params.connectionId).pipe(Effect.flatMap(Policy.require("connections:read")))
+            store.getConnection(params.connectionId).pipe(Effect.flatMap(policy.require("connections:read")))
         )
         .handle("create", ({ payload }) =>
           Effect.gen(function*() {
-            const caller = yield* Policy.authenticated("connections:create")
+            const caller = yield* policy.authenticated("connections:create")
             const id = yield* store.nextConnectionId
             const draft = Connection.make({
               id,
@@ -31,13 +32,13 @@ export const ConnectionsHandlersLive = HttpApiBuilder.group(
               endpointUrl: payload.endpointUrl,
               status: "active"
             })
-            const authorized = yield* Policy.require("connections:create", draft)
+            const authorized = yield* policy.require("connections:create", draft)
             return yield* store.insertConnection(authorized)
           }))
         .handle("update", ({ params, payload }) =>
           Effect.gen(function*() {
             const existing = yield* store.getConnection(params.connectionId)
-            yield* Policy.require("connections:update", existing)
+            yield* policy.require("connections:update", existing)
             const updated = Connection.make({
               id: existing.id,
               tenantId: existing.tenantId,
@@ -46,7 +47,7 @@ export const ConnectionsHandlersLive = HttpApiBuilder.group(
               endpointUrl: payload.endpointUrl ?? existing.endpointUrl,
               status: payload.status ?? existing.status
             })
-            const authorized = yield* Policy.require("connections:update", updated)
+            const authorized = yield* policy.require("connections:update", updated)
             return yield* store.saveConnection(authorized)
           }))
     })

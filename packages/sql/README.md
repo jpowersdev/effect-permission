@@ -15,36 +15,43 @@ Requires `effect` 4.1.2 or later and `@jpowersdev/effect-permission`.
 ```ts
 import { Condition, Permission, Principal } from "@jpowersdev/effect-permission"
 import { PermissionSql } from "@jpowersdev/effect-permission-sql"
-import { Context, Effect, Schema } from "effect"
+import { Context, Effect, Layer, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 
+/** @effect-leakable-service */
 class CurrentPrincipal extends Context.Service<
   CurrentPrincipal,
   Principal.Principal<{ readonly isAdmin: boolean }>
 >()("app/CurrentPrincipal") {}
 
-class Document extends Schema.Class<Document>("Document")({
+class Document extends Schema.Class<Document, { readonly brand: unique symbol }>("Document")({
   id: Schema.String,
   ownerId: Schema.String,
   title: Schema.String
 }) {}
 
-const DocumentRules = Permission.rules(CurrentPrincipal, Document)
-  .action("documents:read", {
-    check: ({ principal, resource: document }) =>
-      Condition.or(principal.attributes.isAdmin, Condition.eq(document.ownerId, principal.subject.id))
-  })
+const DocumentRules = Permission.resource(CurrentPrincipal, "documents", Document, ({ principal, resource: doc }) => ({
+  read: Condition.or(principal.attributes.isAdmin, Condition.eq(doc.ownerId, principal.subject.id))
+}))
 
-const Policy = Permission.policy(CurrentPrincipal, { rules: [DocumentRules] })
+class Policy extends Permission.Service<Policy>()("app/Policy", {
+  principal: CurrentPrincipal,
+  rules: [DocumentRules]
+}) {}
 
 class PermissionsSql extends PermissionSql.Service<PermissionsSql>()("app/PermissionsSql", {
   policy: Policy,
   tables: [PermissionSql.table(Document, "documents", { ownerId: "owner_id" })]
 }) {}
 
+// Provide layerRelations (from SqlClient) to Policy.layer, then Policy to PermissionsSql.layer:
+export const PolicyLive = Policy.layer.pipe(Layer.provide(PermissionsSql.layerRelations))
+export const PermissionsSqlLive = PermissionsSql.layer.pipe(Layer.provideMerge(PolicyLive))
+
 export const listDocuments = Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
-  const visible = yield* (yield* PermissionsSql).filter("documents:read")
+  const permissions = yield* PermissionsSql
+  const visible = yield* permissions.filter("documents:read")
   return yield* sql`SELECT title FROM documents WHERE ${visible}`
 })
 ```

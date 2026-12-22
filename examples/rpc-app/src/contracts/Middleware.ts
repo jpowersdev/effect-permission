@@ -12,8 +12,7 @@ export class SessionRpcMiddleware extends RpcMiddleware.Service<
 >()("rpc-app/SessionRpcMiddleware") {}
 
 /**
- * Checks the RPC's `Policy.Required` annotation before the handler runs
- * and provides `Authorizer` to the handler for record-level checks.
+ * Checks the RPC's `Policy.Required` annotation before the handler runs.
  */
 export class AuthorizeRpcMiddleware extends PermissionMiddleware.Rpc<AuthorizeRpcMiddleware>()(
   "rpc-app/AuthorizeRpcMiddleware",

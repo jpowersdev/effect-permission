@@ -80,12 +80,13 @@ const DocumentRules = Permission.resource(
   }
 )
 
-const Policy = Permission.policy(CurrentPrincipal, {
+class Policy extends Permission.Service<Policy>()("app/Policy", {
+  principal: CurrentPrincipal,
   rules: [DocumentRules]
-})
+}) {}
 
 const removeDocument = (doc: Document) =>
-  Policy.require("documents:delete", doc).pipe(
+  Policy.use((policy) => policy.require("documents:delete", doc)).pipe(
     Effect.flatMap(repo.delete)
   )
 ```
@@ -203,7 +204,7 @@ const removeDocument = (doc: Document) =>
         <div class="ep-card-title">Maps &amp; debugging</div>
         <div class="ep-card-sub">PermissionMap</div>
       </div>
-      <p class="ep-card-desc">Snapshot <code>permissions.json</code> in CI, trace denials with <code>Policy.explain</code>, and log server-side via <code>Authorizer.logDenials</code>.</p>
+      <p class="ep-card-desc">Snapshot <code>permissions.json</code> in CI, trace denials with <code>policy.explain</code>, and log server-side via <code>Authorizer.logDenials</code>.</p>
       <div class="ep-card-links">
         <a href="/effect-permission/api/permissionmap/">PermissionMap</a>
         <a href="/effect-permission/api/authorizer/#logdenials">Authorizer.logDenials</a>

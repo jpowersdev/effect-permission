@@ -21,7 +21,8 @@ const tsconfig = JSON.stringify({
     module: "NodeNext",
     strict: true,
     exactOptionalPropertyTypes: true,
-    noEmit: true,
+    declaration: true,
+    emitDeclarationOnly: true,
     types: []
   },
   include: ["consumer.ts"]
@@ -63,7 +64,7 @@ try {
     Path.join(coreConsumerDir, "consumer.ts"),
     `import { Context, Effect, Schema } from "effect"
 import * as PermissionPkg from "${permissionPkg.name}"
-import { Authorizer, Condition, Permission, PermissionMap, Principal } from "${permissionPkg.name}"
+import { Authorizer, Condition, Permission, PermissionMap, PermissionMiddleware, Principal } from "${permissionPkg.name}"
 import * as PermissionError from "${permissionPkg.name}/PermissionError"
 import * as PermissionMapSubpath from "${permissionPkg.name}/PermissionMap"
 
@@ -80,12 +81,12 @@ try {
   }
 }
 
-class CurrentPrincipal extends Context.Service<
+export class CurrentPrincipal extends Context.Service<
   CurrentPrincipal,
   Principal.Principal<{ readonly isAdmin: boolean }>
 >()("consumer/CurrentPrincipal") {}
 
-class Document extends Schema.Class<Document>("Document")({
+export class Document extends Schema.Class<Document>("Document")({
   id: Schema.String,
   ownerId: Schema.String
 }) {}
@@ -96,24 +97,39 @@ if (ref.source !== "resource" || ref.path.join(".") !== "ownerId") {
   throw new Error(\`unexpected refPath: \${JSON.stringify(ref)}\`)
 }
 
-const DocumentRules = Permission.resource(CurrentPrincipal, "documents", Document, ({ principal, resource: document }) => ({
+export const DocumentRules = Permission.resource(CurrentPrincipal, "documents", Document, ({ principal, resource: document }) => ({
   read: Condition.or(principal.attributes.isAdmin, Condition.eq(document.ownerId, principal.subject.id))
 }))
 
-const OpsRules = Permission.capabilities(CurrentPrincipal, "ops", ({ principal }) => ({
+export const OpsRules = Permission.capabilities(CurrentPrincipal, "ops", ({ principal }) => ({
   diagnostics: principal.attributes.isAdmin
 }))
 
-const Policy = Permission.policy(CurrentPrincipal, { rules: [DocumentRules, OpsRules] })
+export class Policy extends Permission.Service<Policy>()("consumer/Policy", {
+  principal: CurrentPrincipal,
+  rules: [DocumentRules, OpsRules]
+}) {}
+
+export class AuthorizeHttpMiddleware extends PermissionMiddleware.HttpApi<AuthorizeHttpMiddleware>()(
+  "consumer/AuthorizeHttpMiddleware",
+  Policy
+) {}
+
+export class AuthorizeRpcMiddleware extends PermissionMiddleware.Rpc<AuthorizeRpcMiddleware>()(
+  "consumer/AuthorizeRpcMiddleware",
+  Policy
+) {}
+
 const mapJson = PermissionMap.format(PermissionMapSubpath.describe(Policy), { format: "json" })
 if (!mapJson.includes("documents:read")) throw new Error(\`unexpected mapJson: \${mapJson}\`)
 
 const program = Effect.gen(function*() {
-  const own = yield* Policy.can("documents:read", new Document({ id: "d-1", ownerId: "u-1" }))
-  const other = yield* Policy.can("documents:read", new Document({ id: "d-2", ownerId: "u-2" }))
-  const diag = yield* Policy.can("ops:diagnostics")
-  const decision = yield* Policy.decide("documents:read", new Document({ id: "d-1", ownerId: "u-1" }))
-  const denied = yield* Effect.flip(Policy.require("documents:read", new Document({ id: "d-2", ownerId: "u-2" })))
+  const policy = yield* Policy
+  const own = yield* policy.can("documents:read", new Document({ id: "d-1", ownerId: "u-1" }))
+  const other = yield* policy.can("documents:read", new Document({ id: "d-2", ownerId: "u-2" }))
+  const diag = yield* policy.can("ops:diagnostics")
+  const decision = yield* policy.decide("documents:read", new Document({ id: "d-1", ownerId: "u-1" }))
+  const denied = yield* Effect.flip(policy.require("documents:read", new Document({ id: "d-2", ownerId: "u-2" })))
   return [own, other, diag, denied instanceof PermissionError.PermissionDenied, Authorizer.isAllow(decision)].join(" ")
 }).pipe(
   Effect.provideService(CurrentPrincipal, Principal.make({ subject: "u-1", attributes: { isAdmin: false } })),
@@ -159,38 +175,42 @@ import { Condition, Permission, Principal } from "${permissionPkg.name}"
 import { PermissionSql } from "${sqlPkg.name}"
 import * as PermissionSqlSubpath from "${sqlPkg.name}/PermissionSql"
 
-class CurrentPrincipal extends Context.Service<
+export class CurrentPrincipal extends Context.Service<
   CurrentPrincipal,
   Principal.Principal<{ readonly isAdmin: boolean }>
 >()("consumer/CurrentPrincipal") {}
 
-class Document extends Schema.Class<Document>("Document")({
+export class Document extends Schema.Class<Document>("Document")({
   id: Schema.String,
   ownerId: Schema.String,
   title: Schema.String
 }) {}
 
-const DocumentRules = Permission.resource(CurrentPrincipal, "documents", Document, ({ principal, resource: document }) => ({
+export const DocumentRules = Permission.resource(CurrentPrincipal, "documents", Document, ({ principal, resource: document }) => ({
   read: Condition.or(principal.attributes.isAdmin, Condition.eq(document.ownerId, principal.subject.id))
 }))
 
-const Policy = Permission.policy(CurrentPrincipal, { rules: [DocumentRules] })
+export class Policy extends Permission.Service<Policy>()("consumer/Policy", {
+  principal: CurrentPrincipal,
+  rules: [DocumentRules]
+}) {}
 
-class PermissionsSql extends PermissionSql.Service<PermissionsSql>()("consumer/PermissionsSql", {
+export class PermissionsSql extends PermissionSql.Service<PermissionsSql>()("consumer/PermissionsSql", {
   policy: Policy,
   tables: [PermissionSqlSubpath.table(Document, "documents", { ownerId: "owner_id" })]
 }) {}
 
 const program = Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
+  const permissions = yield* PermissionsSql
   yield* sql\`CREATE TABLE documents (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, title TEXT NOT NULL)\`
   yield* sql\`INSERT INTO documents VALUES ('d-1', 'u-1', 'Shift schedule'), ('d-2', 'u-2', 'Budget')\`
-  const visible = yield* (yield* PermissionsSql).filter("documents:read")
+  const visible = yield* permissions.filter("documents:read")
   const rows = yield* sql<{ readonly title: string }>\`SELECT title FROM documents WHERE \${visible}\`
   return rows.map((row) => row.title).join(",")
 }).pipe(
   Effect.provideService(CurrentPrincipal, Principal.make({ subject: "u-1", attributes: { isAdmin: false } })),
-  Effect.provide(Policy.layer.pipe(Layer.provideMerge(PermissionsSql.layer))),
+  Effect.provide(PermissionsSql.layer.pipe(Layer.provideMerge(Policy.layer))),
   Effect.provide(SqliteClient.layer({ filename: ":memory:" }))
 )
 

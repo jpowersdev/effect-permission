@@ -17,6 +17,7 @@ export interface Caller {
   readonly allowedProviders: ReadonlyArray<Connection["provider"]>
 }
 
+/** @effect-leakable-service */
 export class CurrentPrincipal extends Context.Service<
   CurrentPrincipal,
   Principal.Principal<Caller>
@@ -97,10 +98,11 @@ export const OpsRules = Permission.capabilities(CurrentPrincipal, "ops", () => (
   admin: caller.isSuperAdmin
 }))
 
-export const Policy = Permission.policy(CurrentPrincipal, {
+export class Policy extends Permission.Service<Policy>()("@examples/http-api/contracts/Policy", {
+  principal: CurrentPrincipal,
   rules: [ConnectionRules, SyncJobRules, WebhookRules, OpsRules],
   aliases: {
     "api:readonly": ["connections:read", "sync-jobs:read"],
     "webhooks:sender": ["webhooks:ingest"]
   }
-})
+}) {}

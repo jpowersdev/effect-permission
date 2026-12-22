@@ -11,11 +11,12 @@ export const WebhooksHandlersLive = HttpApiBuilder.group(
   (handlers) =>
     Effect.gen(function*() {
       const store = yield* IntegrationStore
+      const policy = yield* Policy
 
       return handlers
         .handle("ingest", ({ params, payload }) =>
           Effect.gen(function*() {
-            const caller = yield* Policy.authenticated("webhooks:ingest")
+            const caller = yield* policy.authenticated("webhooks:ingest")
             const id = yield* store.nextWebhookEventId
             const draft = WebhookEvent.make({
               id,
@@ -24,9 +25,9 @@ export const WebhooksHandlersLive = HttpApiBuilder.group(
               eventType: payload.eventType,
               receivedBy: caller.subject.id
             })
-            const authorized = yield* Policy.require("webhooks:ingest", draft)
+            const authorized = yield* policy.require("webhooks:ingest", draft)
             return yield* store.insertWebhook(authorized)
           }))
-        .handle("listDeliveries", () => store.listWebhooks.pipe(Effect.flatMap(Policy.filter("webhooks:read"))))
+        .handle("listDeliveries", () => store.listWebhooks.pipe(Effect.flatMap(policy.filter("webhooks:read"))))
     })
 )

@@ -25,9 +25,7 @@ const GroupHandlersLive = Layer.mergeAll(
   OpsHandlersLive
 ).pipe(Layer.provide(IntegrationStoreLive))
 
-const AuthorizationLive = PermissionMiddleware.layer(AuthorizeHttpMiddleware, IntegrationsApi).pipe(
-  Layer.provide(Policy.layer)
-)
+const AuthorizationLive = PermissionMiddleware.layer(AuthorizeHttpMiddleware, IntegrationsApi)
 
 /**
  * Complete `HttpApiBuilder` layer for `IntegrationsApi`. Validates at startup
@@ -36,6 +34,7 @@ const AuthorizationLive = PermissionMiddleware.layer(AuthorizeHttpMiddleware, In
 export const ApiLayer = HttpApiBuilder.layer(IntegrationsApi).pipe(
   Layer.provide(GroupHandlersLive),
   Layer.provide(AuthorizationLive),
+  Layer.provide(Policy.layer),
   Layer.provide(SessionHttpMiddlewareLive),
   Layer.provide(PlatformServices)
 )

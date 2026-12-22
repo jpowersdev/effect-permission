@@ -18,6 +18,7 @@ interface Member {
   readonly isSuperAdmin: boolean
 }
 
+/** @effect-leakable-service */
 class CurrentPrincipal extends Context.Service<
   CurrentPrincipal,
   Principal.Principal<Member>
@@ -25,17 +26,20 @@ class CurrentPrincipal extends Context.Service<
 
 const UnitMembership = Condition.relation<string, string>("unit:member")
 
-const Policy = Permission.policy(CurrentPrincipal, {
-  rules: [
-    Permission.resource(CurrentPrincipal, "units", Unit, ({ principal, resource: unit }) => ({
-      read: Condition.any([
-        principal.attributes.isSuperAdmin,
-        Condition.eq(unit.hospitalId, principal.attributes.homeHospitalId),
-        Condition.related(UnitMembership, principal.subject.id, unit.id)
-      ])
-    }))
-  ]
-})
+class Policy
+  extends Permission.Service<Policy>()("@jpowersdev/effect-permission-sql/test/PermissionSqlite.test/Policy", {
+    principal: CurrentPrincipal,
+    rules: [
+      Permission.resource(CurrentPrincipal, "units", Unit, ({ principal, resource: unit }) => ({
+        read: Condition.any([
+          principal.attributes.isSuperAdmin,
+          Condition.eq(unit.hospitalId, principal.attributes.homeHospitalId),
+          Condition.related(UnitMembership, principal.subject.id, unit.id)
+        ])
+      }))
+    ]
+  })
+{}
 
 const units = [
   Unit.make({ id: "u-1", hospitalId: "h-1" }),
@@ -64,18 +68,27 @@ const Seeded = Layer.effectDiscard(Effect.gen(function*() {
   }`
 }))
 
-// The service closes over the SQL client and the mappings, and also answers
-// the authorizer's relation lookups
+// Generator iterables verify PermissionSql materializes tables and relations once
+function* makeTables() {
+  yield PermissionSql.table(Unit, "unit", { hospitalId: "hospital_id" })
+}
+
+function* makeRelations() {
+  yield PermissionSql.relation(UnitMembership, { table: "profile_unit", subject: "profile_id", object: "unit_id" })
+}
+
 class PermissionsSql extends PermissionSql.Service<PermissionsSql>()("test/PermissionsSql", {
   policy: Policy,
-  tables: [PermissionSql.table(Unit, "unit", { hospitalId: "hospital_id" })],
-  relations: [
-    PermissionSql.relation(UnitMembership, { table: "profile_unit", subject: "profile_id", object: "unit_id" })
-  ]
+  tables: makeTables(),
+  relations: makeRelations()
 }) {}
 
-const TestLayer = Policy.layer.pipe(
-  Layer.provideMerge(PermissionsSql.layer),
+const PolicyLive = Policy.layer.pipe(
+  Layer.provide(PermissionsSql.layerRelations)
+)
+
+const TestLayer = PermissionsSql.layer.pipe(
+  Layer.provideMerge(PolicyLive),
   Layer.provideMerge(Seeded),
   Layer.provideMerge(SqliteClient.layer({ filename: ":memory:" })),
   Layer.provide(Reactivity.layer)
@@ -109,7 +122,7 @@ const lookups = Effect.fnUntraced(function*<A, E, R>(effect: Effect.Effect<A, E,
 })
 
 const canRead = (principal: Principal.Principal<Member>, unit: Unit) =>
-  Policy.can("units:read", unit).pipe(
+  Policy.use((policy) => policy.can("units:read", unit)).pipe(
     Effect.provideService(CurrentPrincipal, principal)
   )
 
@@ -132,7 +145,7 @@ describe("Permission with SQLite", () => {
       for (const principal of principals) {
         const visible = yield* visibleUnitIds.pipe(Effect.provideService(CurrentPrincipal, principal))
         for (const unit of units) {
-          const allowed = yield* Policy.can("units:read", unit).pipe(
+          const allowed = yield* Policy.use((policy) => policy.can("units:read", unit)).pipe(
             Effect.provideService(CurrentPrincipal, principal)
           )
           assert.strictEqual(
