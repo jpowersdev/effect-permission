@@ -308,7 +308,7 @@ const enforce = <P, I, X, E, R>(
     if (required === undefined) {
       return yield* PermissionError.PermissionDenied.make({ action: label, reason: "NoPermission" })
     }
-    const decision = yield* Permission.planDecision(policy, required)
+    const decision = yield* policy.planDecision(required)
     if (decision._tag === "Deny") {
       return yield* Authorizer.toError(decision)
     }

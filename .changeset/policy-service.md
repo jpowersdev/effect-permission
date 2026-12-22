@@ -18,7 +18,7 @@ Make `Policy` a first-class Effect `Context.Service` via `Permission.Service`, c
   ```
 
 - **Move request-time verbs onto the yielded policy instance (`Permission.Shape`)**:
-  Yield `Policy` once inside service constructors or handler layers (`const policy = yield* Policy`), then call `policy.require`, `policy.guard`, `policy.filter`, `policy.can`, `policy.decide`, `policy.explain`, `policy.preflight`, `policy.plan`, and `policy.authenticated`. Every bound method requires only your `CurrentPrincipal` service in `R`. Static metadata and pure helpers (`principal`, `actions`, `aliases`, `Required`, `Public`, `limit`, `layer`, `fromAuthorizer`) remain on `Policy`.
+  Yield `Policy` once inside service constructors or handler layers (`const policy = yield* Policy`), then call `policy.require`, `policy.guard`, `policy.filter`, `policy.can`, `policy.decide`, `policy.explain`, `policy.preflight`, `policy.plan`, `policy.planDecision`, and `policy.authenticated`. Every bound method requires only your `CurrentPrincipal` service in `R`. Static metadata and pure helpers (`principal`, `actions`, `aliases`, `Required`, `Public`, `limit`, `layer`, `fromAuthorizer`) remain on `Policy`.
 
 - **Bind custom or decorated authorizers with `Policy.fromAuthorizer`**:
   `Policy.layer` builds `Policy` from the default in-process `Authorizer.layer(Policy)`. To attach `Authorizer.logDenials`, `Authorizer.tap`, test layers, or a custom engine, pipe through `Policy.fromAuthorizer`:

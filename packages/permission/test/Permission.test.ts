@@ -1150,6 +1150,160 @@ describe("Permission", () => {
         assert.strictEqual(customRuns, 2)
         assert.strictEqual(tapped.length, 2)
         assert.strictEqual(logs.length, 2)
+
+        // Disabled log level still runs inner tap once and skips logging
+        yield* StackPolicy.use((p) => p.decide("units:check", units[0])).pipe(
+          Effect.provideService(CurrentPrincipal, nurse),
+          Effect.provide(tapFirst),
+          Effect.provideService(References.MinimumLogLevel, "Warning")
+        )
+        assert.strictEqual(customRuns, 3)
+        assert.strictEqual(tapped.length, 3)
+        assert.strictEqual(logs.length, 2)
+
+        // Stacked plan invokes both tap and logDenials on denial
+        yield* StackPolicy.use((p) => p.planDecision("units:check")).pipe(
+          Effect.provideService(CurrentPrincipal, Principal.guest),
+          Effect.provide(tapFirst),
+          Effect.provideService(References.MinimumLogLevel, "Info")
+        )
+        assert.strictEqual(tapped.length, 4)
+        assert.strictEqual(tapped[3].source, "guest")
+        assert.strictEqual(logs.length, 3)
+
+        // Two stacked tap layers both fire with single custom check evaluation
+        const tapOrder: Array<string> = []
+        const tapOnTap = Authorizer.layer(StackPolicy).pipe(
+          Authorizer.tap(() =>
+            Effect.sync(() => {
+              tapOrder.push("inner")
+            })
+          ),
+          Authorizer.tap(() =>
+            Effect.sync(() => {
+              tapOrder.push("outer")
+            })
+          ),
+          StackPolicy.fromAuthorizer
+        )
+        yield* StackPolicy.use((p) => p.decide("units:check", units[0])).pipe(
+          Effect.provideService(CurrentPrincipal, nurse),
+          Effect.provide(tapOnTap)
+        )
+        assert.strictEqual(customRuns, 4)
+        assert.deepStrictEqual(tapOrder, ["inner", "outer"])
       }))
+
+    it.effect("does not trigger tap or logDenials on direct policy.explain even when base Authorizer lacks explain", () =>
+      Effect.gen(function*() {
+        let baseChecks = 0
+        const checkOnlyLayer = Layer.succeed(Authorizer.Authorizer, {
+          check: (request) =>
+            Effect.sync(() => {
+              baseChecks++
+              return Authorizer.deny(request.action, "NoPermission")
+            }),
+          plan: (request) => Effect.succeed(Authorizer.deny(request.action, "NoPermission"))
+        })
+
+        const logs: Array<string> = []
+        const tapped: Array<Authorizer.Explanation> = []
+        const captureLogger = Logger.make((options) => {
+          logs.push(Array.isArray(options.message) ? String(options.message[0]) : String(options.message))
+        })
+
+        const tapFirst = Layer.merge(
+          checkOnlyLayer.pipe(
+            Authorizer.tap((entry) =>
+              Effect.sync(() => {
+                tapped.push(entry)
+              })
+            ),
+            Authorizer.logDenials({ level: "Info" }),
+            Policy.fromAuthorizer
+          ),
+          Logger.layer([captureLogger])
+        )
+
+        const logFirst = Layer.merge(
+          checkOnlyLayer.pipe(
+            Authorizer.logDenials({ level: "Info" }),
+            Authorizer.tap((entry) =>
+              Effect.sync(() => {
+                tapped.push(entry)
+              })
+            ),
+            Policy.fromAuthorizer
+          ),
+          Logger.layer([captureLogger])
+        )
+
+        // Direct explain on tapFirst: runs base.check once, triggers neither observer
+        const exp1 = yield* Policy.use((p) => p.explain("units:read", units[0])).pipe(
+          Effect.provideService(CurrentPrincipal, nurse),
+          Effect.provide(tapFirst),
+          Effect.provideService(References.MinimumLogLevel, "Info")
+        )
+        assert.strictEqual(exp1.source, "authorizer")
+        assert.strictEqual(baseChecks, 1)
+        assert.strictEqual(tapped.length, 0)
+        assert.strictEqual(logs.length, 0)
+
+        // Direct explain on logFirst: runs base.check once, triggers neither observer
+        const exp2 = yield* Policy.use((p) => p.explain("units:read", units[0])).pipe(
+          Effect.provideService(CurrentPrincipal, nurse),
+          Effect.provide(logFirst),
+          Effect.provideService(References.MinimumLogLevel, "Info")
+        )
+        assert.strictEqual(exp2.source, "authorizer")
+        assert.strictEqual(baseChecks, 2)
+        assert.strictEqual(tapped.length, 0)
+        assert.strictEqual(logs.length, 0)
+
+        // Normal decide on both orders triggers both observers once with single base.check
+        yield* Policy.use((p) => p.decide("units:read", units[0])).pipe(
+          Effect.provideService(CurrentPrincipal, nurse),
+          Effect.provide(tapFirst),
+          Effect.provideService(References.MinimumLogLevel, "Info")
+        )
+        assert.strictEqual(baseChecks, 3)
+        assert.strictEqual(tapped.length, 1)
+        assert.strictEqual(logs.length, 1)
+
+        yield* Policy.use((p) => p.decide("units:read", units[0])).pipe(
+          Effect.provideService(CurrentPrincipal, nurse),
+          Effect.provide(logFirst),
+          Effect.provideService(References.MinimumLogLevel, "Info")
+        )
+        assert.strictEqual(baseChecks, 4)
+        assert.strictEqual(tapped.length, 2)
+        assert.strictEqual(logs.length, 2)
+      }))
+
+    it.effect("captures Authorizer at layer construction so local Authorizer overrides have no effect", () =>
+      Effect.gen(function*() {
+        const policy = yield* Policy
+        const allowed = yield* policy.can("units:read", units[0]).pipe(
+          Effect.provideService(Authorizer.Authorizer, {
+            check: (request) => Effect.succeed(Authorizer.deny(request.action, "NoPermission")),
+            plan: (request) => Effect.succeed(Authorizer.deny(request.action, "NoPermission"))
+          }),
+          as(nurse)
+        )
+        assert.isTrue(allowed)
+      }).pipe(Effect.provide(TestLayer)))
+
+    it.effect("returns full plan decisions from policy.planDecision", () =>
+      Effect.gen(function*() {
+        const policy = yield* Policy
+        const guestDecision = yield* policy.planDecision("units:read").pipe(as(Principal.guest))
+        assert.deepStrictEqual(guestDecision, Authorizer.deny("units:read", "Unauthenticated"))
+
+        const nurseUpdate = yield* policy.planDecision("units:update").pipe(as(nurse))
+        assert.deepStrictEqual(nurseUpdate, Authorizer.deny("units:update", "NoPermission"))
+
+        const nurseRead = yield* policy.planDecision("units:read").pipe(as(nurse))
+        assert.strictEqual(nurseRead._tag, "Allow")
+      }).pipe(Effect.provide(TestLayer)))
   })
 })

@@ -511,7 +511,12 @@ const RemotePolicy = Layer.succeed(Authorizer.Authorizer, {
         ? Authorizer.allow(action)
         : Authorizer.deny(action, "Unauthenticated")
     ),
-  plan: ({ action }) => Effect.succeed(Authorizer.allow(action))
+  plan: ({ action, principal }) =>
+    Effect.succeed(
+      principal._tag === "Authenticated"
+        ? Authorizer.allow(action)
+        : Authorizer.deny(action, "Unauthenticated")
+    )
 }).pipe(Policy.fromAuthorizer)
 ```
 

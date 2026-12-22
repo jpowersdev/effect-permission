@@ -466,5 +466,70 @@ describe("PermissionMiddleware", () => {
         )
         assert.isTrue(Exit.hasDies(emptyRpcExit))
       }))
+
+    it.effect("works when Policy is wrapped with object spread or supplied as a structural stub", () =>
+      Effect.gen(function*() {
+        const WrappedPolicyLayer = Layer.effect(
+          Policy,
+          Policy.pipe(Effect.map((policy) => ({ ...policy })))
+        ).pipe(Layer.provide(PolicyLayer))
+
+        const wrappedClient = (principal: Principal.Principal<Member>) =>
+          HttpApiTest.groups(Api, ["units"]).pipe(
+            Effect.provide([
+              UnitsLive.pipe(Layer.provideMerge(HttpAuthLayer), Layer.provide(WrappedPolicyLayer)),
+              TestServices
+            ]),
+            Effect.provideService(
+              Authentication,
+              (httpEffect) => Effect.provideService(httpEffect, CurrentPrincipal, principal)
+            )
+          )
+
+        const guestError = yield* Effect.flip(
+          wrappedClient(Principal.guest).pipe(Effect.flatMap((c) => c.units.list()))
+        )
+        assert.strictEqual(guestError._tag, "Unauthenticated")
+
+        const nurseUnits = yield* wrappedClient(nurse).pipe(Effect.flatMap((c) => c.units.list()))
+        assert.deepStrictEqual(nurseUnits.map((unit) => unit.id), ["u-1", "u-2"])
+
+        const stubPolicy: Policy["Service"] = {
+          authenticated: () => Effect.fail(PermissionError.Unauthenticated.make({})),
+          can: (() => Effect.succeed(false)) as any,
+          decide: ((action: string) => Effect.succeed(Authorizer.deny(action, "NoPermission"))) as any,
+          explain: ((action: string) =>
+            Effect.succeed({
+              decision: Authorizer.deny(action, "NoPermission"),
+              source: "authorizer" as const
+            })) as any,
+          preflight: () => Effect.succeed(false),
+          require:
+            ((action: string) =>
+              Effect.fail(PermissionError.PermissionDenied.make({ action, reason: "NoPermission" }))) as any,
+          guard:
+            ((action: string) => () =>
+              Effect.fail(PermissionError.PermissionDenied.make({ action, reason: "NoPermission" }))) as any,
+          filter: (() => Effect.succeed([])) as any,
+          plan: () => Effect.succeed(Condition.never),
+          planDecision: (action) => Effect.succeed(Authorizer.deny(action, "Limit"))
+        }
+
+        const StubRpcLayer = Layer.mergeAll(
+          SwapsLive,
+          PermissionMiddleware.layer(RpcAuthorize, SwapRpcs),
+          Layer.succeed(RpcAuthentication, (effect) => Effect.provideService(effect, CurrentPrincipal, manager))
+        ).pipe(Layer.provide(Layer.succeed(Policy, stubPolicy)))
+
+        const stubError = yield* Effect.gen(function*() {
+          const client = yield* RpcTest.makeClient(SwapRpcs)
+          return yield* Effect.flip(client.ApproveSwap({ id: "s-2" }))
+        }).pipe(Effect.provide(StubRpcLayer), Effect.scoped)
+
+        assert.strictEqual(stubError._tag, "PermissionDenied")
+        if (stubError._tag === "PermissionDenied") {
+          assert.strictEqual(stubError.reason, "Limit")
+        }
+      }))
   })
 })

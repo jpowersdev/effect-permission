@@ -786,13 +786,13 @@ const CheckExplainSymbol: unique symbol = Symbol.for("@jpowersdev/effect-permiss
 
 type CheckExplainFn = (request: Request) => Effect.Effect<Explanation, PermissionError.PermissionUnavailable>
 
+const fallbackExplain = (base: Authorizer["Service"]): CheckExplainFn => (request) =>
+  base.check(request).pipe(Effect.map((decision): Explanation => ({ decision, source: "authorizer" })))
+
 const checkExplainOf = (base: Authorizer["Service"]): CheckExplainFn => {
   const stacked = (base as unknown as { readonly [CheckExplainSymbol]?: CheckExplainFn })[CheckExplainSymbol]
   if (stacked !== undefined) return stacked
-  return (request) =>
-    base.explain !== undefined
-      ? base.explain(request)
-      : base.check(request).pipe(Effect.map((decision): Explanation => ({ decision, source: "authorizer" })))
+  return base.explain !== undefined ? base.explain : fallbackExplain(base)
 }
 
 const attachCheckExplain = (
@@ -833,8 +833,10 @@ const planExplanation = (decision: Decision): Explanation => {
  * When the underlying authorizer implements `explain`, `check` delegates to
  * `explain` once and returns `explanation.decision`, so relations and custom
  * conditions are never evaluated twice. Calling `explain` directly does not
- * invoke `onExplanation`. Multiple `tap` and {@link logDenials} layers compose
- * cleanly in any order.
+ * invoke `onExplanation` (even when the base authorizer omits `explain`).
+ * Multiple `tap` and {@link logDenials} layers compose cleanly in any order;
+ * custom `Authorizer` wrappers outside `tap`/`logDenials` should avoid
+ * forwarding `explain` unchanged if they rely on `check` side effects.
  *
  * @see {@link logDenials}
  * @stability experimental
@@ -860,6 +862,7 @@ export const tap: {
       Effect.gen(function*() {
         const base = yield* Authorizer
         const baseCheckExplain = checkExplainOf(base)
+        const baseExplain = base.explain ?? fallbackExplain(base)
         const context = yield* Effect.context<R2>()
         const notify = (explanation: Explanation, request: Request) =>
           onExplanation(explanation, request).pipe(Effect.provideContext(context))
@@ -884,7 +887,7 @@ export const tap: {
                 })
                 return decision
               }),
-            ...(base.explain !== undefined ? { explain: base.explain } : {})
+            explain: baseExplain
           }),
           checkExplain
         )
@@ -947,6 +950,7 @@ export const logDenials: {
       Effect.gen(function*() {
         const base = yield* Authorizer
         const baseCheckExplain = checkExplainOf(base)
+        const baseExplain = base.explain ?? fallbackExplain(base)
 
         const checkExplain: CheckExplainFn = (request) =>
           Effect.gen(function*() {
@@ -981,7 +985,7 @@ export const logDenials: {
                 }
                 return decision
               }),
-            ...(base.explain !== undefined ? { explain: base.explain } : {})
+            explain: baseExplain
           }),
           checkExplain
         )

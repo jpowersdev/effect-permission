@@ -355,6 +355,19 @@ describe("Policy", () => {
     expect(policy.plan("posts:read")).type.toBe<
       Effect.Effect<Condition.Condition, PermissionError.PermissionUnavailable, CurrentPrincipal>
     >()
+    expect(policy.planDecision("posts:read")).type.toBe<
+      Effect.Effect<Authorizer.Decision, PermissionError.PermissionUnavailable, CurrentPrincipal>
+    >()
+    expect(policy.planDecision("ops:diagnostics")).type.toBe<
+      Effect.Effect<Authorizer.Decision, PermissionError.PermissionUnavailable, CurrentPrincipal>
+    >()
+
+    // Request-time verbs live only on the yielded policy shape, not statically on Policy
+    expect(Policy).type.not.toHaveProperty("require")
+    expect(Policy).type.not.toHaveProperty("filter")
+    expect(Policy).type.not.toHaveProperty("can")
+    expect(Policy).type.not.toHaveProperty("plan")
+    expect(Policy).type.not.toHaveProperty("planDecision")
 
     const authed = Principal.make({ subject: ProfileId.make("p-1"), attributes: { editor: true } })
     expect(Policy.limit(authed, ["posts:manage", "ops:diagnostics"])).type.toBe<
@@ -412,6 +425,22 @@ describe("Policy", () => {
       )
     ).type.toBe<Layer.Layer<Policy, never, AuditSink>>()
     expect(Authorizer.layerDenyAll.pipe(Policy.fromAuthorizer)).type.toBe<Layer.Layer<Policy>>()
+
+    // Policy.fromAuthorizer preserves both E and R from the supplied authorizer layer
+    interface CustomEngineError {
+      readonly _tag: "CustomEngineError"
+    }
+    class EngineConfig extends Context.Service<EngineConfig, { readonly url: string }>()(
+      "@jpowersdev/effect-permission/typetest/Permission.tst/EngineConfig"
+    ) {}
+    const fallibleAuthorizer = undefined as unknown as Layer.Layer<
+      Authorizer.Authorizer,
+      CustomEngineError,
+      EngineConfig
+    >
+    expect(fallibleAuthorizer.pipe(Policy.fromAuthorizer)).type.toBe<
+      Layer.Layer<Policy, CustomEngineError, EngineConfig>
+    >()
   })
 })
 

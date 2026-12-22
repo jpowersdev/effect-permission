@@ -64,7 +64,7 @@ try {
     Path.join(coreConsumerDir, "consumer.ts"),
     `import { Context, Effect, Schema } from "effect"
 import * as PermissionPkg from "${permissionPkg.name}"
-import { Authorizer, Condition, Permission, PermissionMap, Principal } from "${permissionPkg.name}"
+import { Authorizer, Condition, Permission, PermissionMap, PermissionMiddleware, Principal } from "${permissionPkg.name}"
 import * as PermissionError from "${permissionPkg.name}/PermissionError"
 import * as PermissionMapSubpath from "${permissionPkg.name}/PermissionMap"
 
@@ -109,6 +109,17 @@ export class Policy extends Permission.Service<Policy>()("consumer/Policy", {
   principal: CurrentPrincipal,
   rules: [DocumentRules, OpsRules]
 }) {}
+
+export class AuthorizeHttpMiddleware extends PermissionMiddleware.HttpApi<AuthorizeHttpMiddleware>()(
+  "consumer/AuthorizeHttpMiddleware",
+  Policy
+) {}
+
+export class AuthorizeRpcMiddleware extends PermissionMiddleware.Rpc<AuthorizeRpcMiddleware>()(
+  "consumer/AuthorizeRpcMiddleware",
+  Policy
+) {}
+
 const mapJson = PermissionMap.format(PermissionMapSubpath.describe(Policy), { format: "json" })
 if (!mapJson.includes("documents:read")) throw new Error(\`unexpected mapJson: \${mapJson}\`)
 

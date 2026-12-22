@@ -11,11 +11,14 @@
  * yield* Policy`) to get a bound {@link Shape} whose request-time checks
  * require only the principal service:
  *
- * - `can` returns `boolean` without failing, for conditionals and UI checks.
+ * - `can` returns `boolean` (never failing on deny; may still fail with
+ *   `PermissionUnavailable`), for conditionals and UI checks.
  * - `decide` returns the full `Authorizer.Decision` (`Allow` or `Deny` with reason).
  * - `preflight` returns whether the principal could perform the action at all
  *   without loading a resource (exact for capabilities; conservative preflight
  *   check for resource-bound actions).
+ * - `planDecision` returns the full `Authorizer.Decision` for planning an action
+ *   (`Allow` with the residual condition, or `Deny` with its reason).
  * - `require` fails unless allowed (`Unauthenticated` for guests,
  *   `PermissionDenied` otherwise) and brands resources as {@link Authorized}
  *   (supports data-first and data-last for resource actions). Actions that
@@ -97,21 +100,14 @@ import * as Principal from "./Principal.ts"
 const RulesTypeId = "~@jpowersdev/effect-permission/Permission/Rules" as const
 const PolicyTypeId = "~@jpowersdev/effect-permission/Permission/Policy" as const
 const AuthorizedTypeId = "~@jpowersdev/effect-permission/Permission/Authorized" as const
-const PlanDecisionKey = "~@jpowersdev/effect-permission/Permission/planDecision" as const
+
+const PolicyVariance = {
+  _Rules: (_: never) => _,
+  _Aliases: (_: never) => _
+}
 
 /** @internal */
 export const isPolicy = (u: unknown): u is Policy<any, any, any, any, any> => Predicate.hasProperty(u, PolicyTypeId)
-
-/** @internal */
-export const planDecision = <I>(
-  shape: Shape<I, any, any, any>,
-  action: string
-): Effect.Effect<Authorizer.Decision, PermissionError.PermissionUnavailable, I> =>
-  (shape as unknown as {
-    readonly [PlanDecisionKey]: (
-      action: string
-    ) => Effect.Effect<Authorizer.Decision, PermissionError.PermissionUnavailable, I>
-  })[PlanDecisionKey](action)
 
 const PublicSymbol: unique symbol = Symbol.for("@jpowersdev/effect-permission/Permission/Public")
 
@@ -2048,6 +2044,16 @@ export interface Shape<I, A, Id extends string, U extends Any> {
   plan<Ac extends ActionsOf<U>>(
     action: HasResource<U, Ac>
   ): Effect.Effect<Condition.Condition<ServicesOf<U>>, PermissionError.PermissionUnavailable, I>
+  /**
+   * Returns the full `Authorizer.Decision` for planning `action` (`Allow` with
+   * the simplified residual condition, or `Deny` with its reason). Used by
+   * `PermissionMiddleware` at HTTP and RPC boundaries to distinguish
+   * `Unauthenticated` from `PermissionDenied`, and available directly when
+   * callers need the denial reason for a preflight check.
+   */
+  planDecision<Ac extends ActionsOf<U>>(
+    action: Ac
+  ): Effect.Effect<Authorizer.Decision, PermissionError.PermissionUnavailable, I>
 }
 
 /**
@@ -2370,13 +2376,10 @@ export const Service =
         plan: Effect.fnUntraced(function*(action: string) {
           const decision = yield* planDecisionImpl(action)
           return decision._tag === "Allow" ? decision.condition : Condition.never
-        }) as any
+        }) as any,
+        planDecision: planDecisionImpl as any
       }
 
-      Object.defineProperty(shape, PlanDecisionKey, {
-        value: planDecisionImpl,
-        enumerable: false
-      })
       return shape
     }
 
@@ -2400,7 +2403,7 @@ export const Service =
 
     let cachedLayer: Layer.Layer<Self, never, ServicesOf<Rs[number]>> | undefined
     const service = Object.assign(PolicyService, {
-      [PolicyTypeId]: PolicyTypeId,
+      [PolicyTypeId]: PolicyVariance,
       principal,
       Required,
       Public: PublicSymbol,

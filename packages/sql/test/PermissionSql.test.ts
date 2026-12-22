@@ -107,7 +107,7 @@ describe("PermissionSql", () => {
       ])
     }))
 
-  it.effect("compiles a view-bearing action plan to a row predicate and projects returned rows via Policy.filter", () =>
+  it.effect("compiles a view-bearing action plan to a row predicate and projects returned rows via policy.filter", () =>
     Effect.gen(function*() {
       const UnitSummary = Schema.TaggedStruct("UnitSummary", {
         id: Schema.String,
@@ -171,5 +171,29 @@ describe("PermissionSql", () => {
         `("unit"."hospital_id" = ? OR EXISTS (SELECT 1 FROM "profile_unit" AS "permission_relation_0" WHERE "permission_relation_0"."profile_id" = ? AND "permission_relation_0"."unit_id" = "unit"."id"))`,
         ["h-1", "p-nurse"]
       ])
+    }).pipe(Effect.provide(TestLayer)))
+
+  it.effect("snapshots generator iterables in standalone PermissionSql.make so the effect can run repeatedly", () =>
+    Effect.gen(function*() {
+      function* genTables() {
+        yield UnitTable
+      }
+      function* genRelations() {
+        yield Memberships
+      }
+      const makeSql = PermissionSql.make(Policy, {
+        tables: genTables(),
+        relations: genRelations()
+      })
+      const first = yield* makeSql.pipe(
+        Effect.flatMap((sql) => sql.filter("units:read")),
+        Effect.provideService(CurrentPrincipal, nurse)
+      )
+      const second = yield* makeSql.pipe(
+        Effect.flatMap((sql) => sql.filter("units:read")),
+        Effect.provideService(CurrentPrincipal, nurse)
+      )
+      assert.deepStrictEqual(compile(first), compile(second))
+      assert.include(compile(second)[0], "profile_unit")
     }).pipe(Effect.provide(TestLayer)))
 })

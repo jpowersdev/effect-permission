@@ -233,7 +233,7 @@ const compile = (
  * **Gotchas**
  *
  * The condition must refer only to resource fields, as returned by
- * `Condition.simplify` or `Permissions.plan`. Principal references, custom
+ * `Condition.simplify` or `policy.plan`. Principal references, custom
  * conditions, nested fields, `oneOf` over a list field, and relations without
  * a mapping are defects.
  *
@@ -405,11 +405,12 @@ export const make = <P, I, A, Id extends string, U extends Permission.Any, Alias
     readonly tables: Iterable<Table<any>>
     readonly relations?: Iterable<RelationTable> | undefined
   }
-): Effect.Effect<Shape<I, U>, never, P> =>
-  Effect.gen(function*() {
+): Effect.Effect<Shape<I, U>, never, P> => {
+  const tables = new Map(Array.from(options.tables, (mapping) => [mapping.resource, mapping] as const))
+  const relations = new Map(Array.from(options.relations ?? [], (mapping) => [mapping.relation, mapping] as const))
+
+  return Effect.gen(function*() {
     const policy = yield* policyDef
-    const tables = new Map(Array.from(options.tables, (mapping) => [mapping.resource, mapping] as const))
-    const relations = new Map(Array.from(options.relations ?? [], (mapping) => [mapping.relation, mapping] as const))
 
     const tableFor = (resource: Schema.Top, label: string): Table => {
       const mapping = tables.get(resource)
@@ -431,6 +432,7 @@ export const make = <P, I, A, Id extends string, U extends Permission.Any, Alias
 
     return { filter, where } as Shape<I, U>
   })
+}
 
 /**
  * A service class created by {@link Service}.
