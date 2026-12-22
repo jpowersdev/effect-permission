@@ -7,8 +7,8 @@ sidebar:
 
 `PermissionMiddleware` splits authorization into two steps:
 
-1. **At the route or RPC boundary**, for protected routes (anything not annotated `Policy.Public`), the middleware runs `Authorizer.plan` before the handler executes. Guests fail immediately with `401`, disallowed capabilities or provably unsatisfiable rules fail with `403`, and the `Authorizer` service is provided into the handler. `Policy.Public` routes bypass `Authorizer.plan` and allow guests.
-2. **Inside the handler**, once a record is fetched from your database, `Policy.require` checks the record-specific rule and returns a branded `Authorized<Action, T>` value.
+1. **At the route or RPC boundary**, for protected routes (anything not annotated `Policy.Public`), the middleware checks the bound `Policy` plan before the handler executes. Guests fail immediately with `401`, and disallowed capabilities or provably unsatisfiable rules fail with `403`. `Policy.Public` routes bypass the plan check and allow guests.
+2. **Inside the handler or domain service**, yield `Policy` once during layer construction (`const policy = yield* Policy`). Once a record is fetched from your database, `policy.require` checks the record-specific rule and returns a branded `Authorized<Action, T>` value.
 
 The examples below assume `Policy` includes both `DocumentRules` and a resource-less `OpsRules` capability (`ops:diagnostics`):
 
@@ -19,14 +19,15 @@ const OpsRules = Permission.capabilities(CurrentPrincipal, "ops", ({ principal }
   diagnostics: Condition.contains(principal.attributes.roles, "admin")
 }))
 
-const Policy = Permission.policy(CurrentPrincipal, {
+class Policy extends Permission.Service<Policy>()("app/Policy", {
+  principal: CurrentPrincipal,
   rules: [DocumentRules, OpsRules]
-})
+}) {}
 ```
 
 ## Guarding an `HttpApi`
 
-Declare an authorization middleware bound to `Policy` with `PermissionMiddleware.HttpApi`. It requires `CurrentPrincipal`, provides `Authorizer.Authorizer` to handlers, and registers the permission errors with their HTTP statuses (`401`, `403`, `503`):
+Declare an authorization middleware bound to `Policy` with `PermissionMiddleware.HttpApi`. It requires `CurrentPrincipal` at request time and registers the permission errors with their HTTP statuses (`401`, `403`, `503`):
 
 ```ts
 import { PermissionMiddleware } from "@jpowersdev/effect-permission"
@@ -79,25 +80,29 @@ const OpsGroup = HttpApiGroup.make("Ops")
 const Api = HttpApi.make("Api").add(HealthGroup).add(DocumentsGroup).add(OpsGroup)
 ```
 
-Implement the middleware layer with `PermissionMiddleware.layer`. Building the layer always validates at startup that every endpoint is either explicitly `Policy.Public` or annotated with a declared action and guarded by `AuthorizeMiddleware`:
+Implement the middleware layer with `PermissionMiddleware.layer`. Building the layer requires `Policy` and always validates at startup that every endpoint is either explicitly `Policy.Public` or annotated with a declared action and guarded by `AuthorizeMiddleware`:
 
 ```ts
-const AuthorizeLive = PermissionMiddleware.layer(AuthorizeMiddleware, Api).pipe(
-  Layer.provide(Policy.layer)
-)
+const AuthorizeLive = PermissionMiddleware.layer(AuthorizeMiddleware, Api)
 ```
 
-Inside the handler, `Authorizer` is already provided, so you enforce record-level checks directly with data-last `Policy.require` and `Policy.filter`:
+Yield `Policy` once when constructing your handler group or domain service, then enforce record-level checks directly with data-last `policy.require` and `policy.filter` (and provide `Policy.layer` once across both `AuthorizeLive` and your handlers):
 
 ```ts
-const getDocument = (id: string) =>
-  documentRepo.findById(id).pipe(
-    Effect.flatMap(Policy.require("documents:read"))
+const makeDocumentHandlers = Effect.gen(function*() {
+  const policy = yield* Policy
+
+  const getDocument = (id: string) =>
+    documentRepo.findById(id).pipe(
+      Effect.flatMap(policy.require("documents:read"))
+    )
+
+  const listDocuments = documentRepo.listAll.pipe(
+    Effect.flatMap(policy.filter("documents:read"))
   )
 
-const listDocuments = documentRepo.listAll.pipe(
-  Effect.flatMap(Policy.filter("documents:read"))
-)
+  return { getDocument, listDocuments }
+})
 ```
 
 ## Guarding an `RpcGroup`
@@ -138,12 +143,12 @@ const OpsRpcs = RpcGroup.make(
   .middleware(AuthorizeRpcMiddleware)
   .middleware(SessionRpcMiddleware)
 
-const AuthorizeRpcLive = PermissionMiddleware.layer(AuthorizeRpcMiddleware, [DocumentRpcs, OpsRpcs]).pipe(
-  Layer.provide(Policy.layer)
-)
+const AuthorizeRpcLive = PermissionMiddleware.layer(AuthorizeRpcMiddleware, [DocumentRpcs, OpsRpcs])
 ```
 
-On `effect` `4.1.2`, an RPC whose handler calls `Policy.require` or `Policy.guard` must also declare `error: PermissionError.PermissionError` (as on `GetDocument` above). From `effect` `4.1.3` onward, handlers inherit their middleware errors automatically.
+Provide `Policy.layer` once across both `AuthorizeRpcLive` and your RPC handler layers.
+
+On `effect` `4.1.2`, an RPC whose handler calls `policy.require` or `policy.guard` must also declare `error: PermissionError.PermissionError` (as on `GetDocument` above). From `effect` `4.1.3` onward, handlers inherit their middleware errors automatically.
 
 ## Checking route coverage in unit tests
 
@@ -161,14 +166,14 @@ expect(rpcProblems).toEqual([])
 
 | Error | HTTP status | Fields | Cause |
 | --- | --- | --- | --- |
-| `PermissionError.Unauthenticated` | `401` | `{ action? }` | Caller is `Principal.guest` (or `Principal.system` in `Policy.authenticated`) |
+| `PermissionError.Unauthenticated` | `401` | `{ action? }` | Caller is `Principal.guest` (or `Principal.system` in `policy.authenticated`) |
 | `PermissionError.PermissionDenied` | `403` | `{ action, reason }` | Signed-in caller denied by `"NoPermission"`, `"Forbidden"`, or `"Limit"` |
 | `PermissionError.PermissionUnavailable` | `503` | `{}` | Lazy attribute, relation store, or custom condition failed |
 
 Handle denials with `Effect.catchTags`:
 
 ```ts
-const handled = Policy.require("documents:delete", doc).pipe(
+const handled = policy.require("documents:delete", doc).pipe(
   Effect.catchTags({
     Unauthenticated: () => Effect.succeed("sign in required"),
     PermissionDenied: (err) => Effect.succeed(`denied (${err.reason}) on ${err.action}`),

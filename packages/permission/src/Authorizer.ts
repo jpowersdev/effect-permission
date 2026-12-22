@@ -3,8 +3,9 @@
  *
  * `Authorizer` is the swap point of the permission modules: {@link layer}
  * evaluates an application's rules in process, and an adapter for a remote
- * engine is just another layer for the same service. Handlers never call it
- * directly; they go through the typed policy built by `Permission.policy`.
+ * engine is just another layer for the same service. Handlers and domain
+ * services never call it directly; they yield the policy service built by
+ * `Permission.Service`, which captures its authorizer at layer construction.
  *
  * A decision is {@link Allow} or {@link Deny}. Failing to decide, for example
  * because a relation lookup failed, is a `PermissionUnavailable` failure and
@@ -455,8 +456,8 @@ const schemaVarName = (schema: Schema.Top | undefined): string => {
 }
 
 /**
- * Creates an authorizer that evaluates the rules of a `Permission.policy`
- * object in process.
+ * Creates an authorizer that evaluates the rules of a `Permission.Service`
+ * policy in process.
  *
  * **Details**
  *
@@ -737,8 +738,10 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
   })
 
 /**
- * Provides an authorizer that evaluates the rules of a `Permission.policy`
- * object in process. `Policy.layer` is a shorthand for this.
+ * Provides an authorizer that evaluates the rules of a `Permission.Service`
+ * class in process. Combine with `Policy.fromAuthorizer` after decorating with
+ * {@link tap} or {@link logDenials}, or use `Policy.layer` directly when no
+ * customization is needed.
  *
  * @stability experimental
  * @category layers
@@ -779,6 +782,30 @@ export const layerUnsafeAllowAll: Layer.Layer<Authorizer> = Layer.succeed(Author
   plan: (request) => Effect.succeed(allow(request.action))
 })
 
+const CheckExplainSymbol: unique symbol = Symbol.for("@jpowersdev/effect-permission/Authorizer/checkExplain")
+
+type CheckExplainFn = (request: Request) => Effect.Effect<Explanation, PermissionError.PermissionUnavailable>
+
+const checkExplainOf = (base: Authorizer["Service"]): CheckExplainFn => {
+  const stacked = (base as unknown as { readonly [CheckExplainSymbol]?: CheckExplainFn })[CheckExplainSymbol]
+  if (stacked !== undefined) return stacked
+  return (request) =>
+    base.explain !== undefined
+      ? base.explain(request)
+      : base.check(request).pipe(Effect.map((decision): Explanation => ({ decision, source: "authorizer" })))
+}
+
+const attachCheckExplain = (
+  service: Authorizer["Service"],
+  checkExplain: CheckExplainFn
+): Authorizer["Service"] => {
+  Object.defineProperty(service, CheckExplainSymbol, {
+    value: checkExplain,
+    enumerable: false
+  })
+  return service
+}
+
 const planExplanation = (decision: Decision): Explanation => {
   if (decision._tag === "Allow") {
     return { decision, source: "plan" }
@@ -806,7 +833,8 @@ const planExplanation = (decision: Decision): Explanation => {
  * When the underlying authorizer implements `explain`, `check` delegates to
  * `explain` once and returns `explanation.decision`, so relations and custom
  * conditions are never evaluated twice. Calling `explain` directly does not
- * invoke `onExplanation`.
+ * invoke `onExplanation`. Multiple `tap` and {@link logDenials} layers compose
+ * cleanly in any order.
  *
  * @see {@link logDenials}
  * @stability experimental
@@ -831,31 +859,35 @@ export const tap: {
       Authorizer,
       Effect.gen(function*() {
         const base = yield* Authorizer
+        const baseCheckExplain = checkExplainOf(base)
         const context = yield* Effect.context<R2>()
         const notify = (explanation: Explanation, request: Request) =>
           onExplanation(explanation, request).pipe(Effect.provideContext(context))
 
-        return Authorizer.of({
-          check: (request) =>
-            Effect.gen(function*() {
-              const explanation: Explanation = base.explain !== undefined
-                ? yield* base.explain(request)
-                : { decision: yield* base.check(request), source: "authorizer" }
-              yield* notify(explanation, request)
-              return explanation.decision
-            }),
-          plan: (request) =>
-            Effect.gen(function*() {
-              const decision = yield* base.plan(request)
-              yield* notify(planExplanation(decision), {
-                principal: request.principal,
-                action: request.action,
-                resource: undefined
-              })
-              return decision
-            }),
-          ...(base.explain !== undefined ? { explain: base.explain } : {})
-        })
+        const checkExplain: CheckExplainFn = (request) =>
+          Effect.gen(function*() {
+            const explanation = yield* baseCheckExplain(request)
+            yield* notify(explanation, request)
+            return explanation
+          })
+
+        return attachCheckExplain(
+          Authorizer.of({
+            check: (request) => checkExplain(request).pipe(Effect.map((explanation) => explanation.decision)),
+            plan: (request) =>
+              Effect.gen(function*() {
+                const decision = yield* base.plan(request)
+                yield* notify(planExplanation(decision), {
+                  principal: request.principal,
+                  action: request.action,
+                  resource: undefined
+                })
+                return decision
+              }),
+            ...(base.explain !== undefined ? { explain: base.explain } : {})
+          }),
+          checkExplain
+        )
       })
     ).pipe(Layer.provide(self))
 )
@@ -914,32 +946,45 @@ export const logDenials: {
       Authorizer,
       Effect.gen(function*() {
         const base = yield* Authorizer
-        return Authorizer.of({
-          check: (request) =>
-            Effect.gen(function*() {
-              const enabled = yield* LogLevel.isEnabled(level)
-              if (!enabled) {
-                return yield* base.check(request)
-              }
-              const explanation: Explanation = base.explain !== undefined
-                ? yield* base.explain(request)
-                : { decision: yield* base.check(request), source: "authorizer" }
+        const baseCheckExplain = checkExplainOf(base)
+
+        const checkExplain: CheckExplainFn = (request) =>
+          Effect.gen(function*() {
+            const explanation = yield* baseCheckExplain(request)
+            const enabled = yield* LogLevel.isEnabled(level)
+            if (enabled) {
               yield* log(explanation)
-              return explanation.decision
-            }),
-          plan: (request) =>
-            Effect.gen(function*() {
-              const decision = yield* base.plan(request)
-              if (decision._tag === "Deny") {
+            }
+            return explanation
+          })
+
+        return attachCheckExplain(
+          Authorizer.of({
+            check: (request) =>
+              Effect.gen(function*() {
                 const enabled = yield* LogLevel.isEnabled(level)
-                if (enabled) {
-                  yield* log(planExplanation(decision))
+                if (!enabled) {
+                  return yield* base.check(request)
                 }
-              }
-              return decision
-            }),
-          ...(base.explain !== undefined ? { explain: base.explain } : {})
-        })
+                const explanation = yield* baseCheckExplain(request)
+                yield* log(explanation)
+                return explanation.decision
+              }),
+            plan: (request) =>
+              Effect.gen(function*() {
+                const decision = yield* base.plan(request)
+                if (decision._tag === "Deny") {
+                  const enabled = yield* LogLevel.isEnabled(level)
+                  if (enabled) {
+                    yield* log(planExplanation(decision))
+                  }
+                }
+                return decision
+              }),
+            ...(base.explain !== undefined ? { explain: base.explain } : {})
+          }),
+          checkExplain
+        )
       })
     ).pipe(Layer.provide(self))
   }

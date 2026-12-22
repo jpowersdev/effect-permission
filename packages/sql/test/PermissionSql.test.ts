@@ -15,6 +15,7 @@ interface Member {
   readonly isSuperAdmin: boolean
 }
 
+/** @effect-leakable-service */
 class CurrentPrincipal extends Context.Service<
   CurrentPrincipal,
   Principal.Principal<Member>
@@ -30,9 +31,10 @@ const UnitRules = Permission.resource(CurrentPrincipal, "units", Unit, ({ princi
   ])
 }))
 
-const Policy = Permission.policy(CurrentPrincipal, {
+class Policy extends Permission.Service<Policy>()("@jpowersdev/effect-permission-sql/test/PermissionSql.test/Policy", {
+  principal: CurrentPrincipal,
   rules: [UnitRules]
-})
+}) {}
 
 const nurse = Principal.make({
   subject: "p-nurse",
@@ -57,7 +59,7 @@ const TestLayer = Policy.layer.pipe(
 const compile = (fragment: Statement.Fragment) => Statement.makeCompilerSqlite().compile(fragment, false)
 
 const plan = (principal: typeof nurse) =>
-  Policy.plan("units:read").pipe(Effect.provideService(CurrentPrincipal, principal))
+  Policy.use((policy) => policy.plan("units:read")).pipe(Effect.provideService(CurrentPrincipal, principal))
 
 describe("PermissionSql", () => {
   it.effect("compiles a plan into a qualified, parameterized fragment", () =>
@@ -116,20 +118,24 @@ describe("PermissionSql", () => {
         hospitalId: Schema.String,
         name: Schema.String
       })
-      const ViewPolicy = Permission.policy(CurrentPrincipal, {
-        rules: [
-          Permission.resource(CurrentPrincipal, "units", Unit, ({ principal, resource: unit }) => ({
-            read: {
-              check: Condition.eq(unit.hospitalId, principal.attributes.homeHospitalId),
-              views: [
-                { schema: UnitAdminView, when: principal.attributes.isSuperAdmin },
-                { schema: UnitSummary, when: Condition.always }
-              ]
-            }
-          }))
-        ]
-      })
-      const viewPlan = yield* ViewPolicy.plan("units:read").pipe(
+      class ViewPolicy extends Permission.Service<ViewPolicy>()(
+        "@jpowersdev/effect-permission-sql/test/PermissionSql.test/ViewPolicy",
+        {
+          principal: CurrentPrincipal,
+          rules: [
+            Permission.resource(CurrentPrincipal, "units", Unit, ({ principal, resource: unit }) => ({
+              read: {
+                check: Condition.eq(unit.hospitalId, principal.attributes.homeHospitalId),
+                views: [
+                  { schema: UnitAdminView, when: principal.attributes.isSuperAdmin },
+                  { schema: UnitSummary, when: Condition.always }
+                ]
+              }
+            }))
+          ]
+        }
+      ) {}
+      const viewPlan = yield* ViewPolicy.use((policy) => policy.plan("units:read")).pipe(
         Effect.provideService(CurrentPrincipal, nurse),
         Effect.provide(ViewPolicy.layer)
       )
@@ -137,7 +143,7 @@ describe("PermissionSql", () => {
       assert.deepStrictEqual(compile(fragment), [`"unit"."hospital_id" = ?`, ["h-1"]])
 
       const rows = [Unit.make({ id: "u-1", hospitalId: "h-1", name: "ICU" })]
-      const projected = yield* ViewPolicy.filter("units:read", rows).pipe(
+      const projected = yield* ViewPolicy.use((policy) => policy.filter("units:read", rows)).pipe(
         Effect.provideService(CurrentPrincipal, nurse),
         Effect.provide(ViewPolicy.layer)
       )

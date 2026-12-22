@@ -35,15 +35,15 @@ Each module can be imported from `@jpowersdev/effect-permission` or directly fro
 
 ## Modules at a glance
 
-| Module                                                              | Purpose                                                                                                                                                                                                        |
-| ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`Principal`](#principal)                                           | The caller (authenticated user/service, guest, or system) with app-defined attributes, lazy lookups, and credential limits                                                                                     |
-| [`Condition`](#condition)                                           | Inspectable expressions rules are written in (comparisons, combinators, relations, and custom effectful checks)                                                                                                |
-| [`Permission`](#permission)                                         | Resource (with optional tagged `views`), scoped, and capability rules plus the typed `Policy` object (`guard`, `require`, `authenticated`, `can`, `decide`, `explain`, `preflight`, `filter`, `plan`, `limit`) |
-| [`Authorizer`](#authorizer)                                         | The decision service, relation stores, tracing spans, and test/custom engine layers                                                                                                                            |
-| [`PermissionError`](#permissionerror)                               | `Unauthenticated` (401), `PermissionDenied` (403), and `PermissionUnavailable` (503) schema errors                                                                                                             |
-| [`PermissionMap`](#printing-an-apps-permission-map-permissionsjson) | `Schema`-validated permission map introspection (`describe`, `format`) as text, Markdown, or `permissions.json`                                                                                                |
-| [`PermissionMiddleware`](#permissionmiddleware)                     | `HttpApi` and `Rpc` authorization middleware with startup coverage validation                                                                                                                                  |
+| Module                                                              | Purpose                                                                                                                                                                                                             |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`Principal`](#principal)                                           | The caller (authenticated user/service, guest, or system) with app-defined attributes, lazy lookups, and credential limits                                                                                          |
+| [`Condition`](#condition)                                           | Inspectable expressions rules are written in (comparisons, combinators, relations, and custom effectful checks)                                                                                                     |
+| [`Permission`](#permission)                                         | Resource (with optional tagged `views`), scoped, and capability rules plus the `Policy` `Context.Service` (`guard`, `require`, `authenticated`, `can`, `decide`, `explain`, `preflight`, `filter`, `plan`, `limit`) |
+| [`Authorizer`](#authorizer)                                         | The decision service, relation stores, tracing spans, and test/custom engine layers                                                                                                                                 |
+| [`PermissionError`](#permissionerror)                               | `Unauthenticated` (401), `PermissionDenied` (403), and `PermissionUnavailable` (503) schema errors                                                                                                                  |
+| [`PermissionMap`](#printing-an-apps-permission-map-permissionsjson) | `Schema`-validated permission map introspection (`describe`, `format`) as text, Markdown, or `permissions.json`                                                                                                     |
+| [`PermissionMiddleware`](#permissionmiddleware)                     | `HttpApi` and `Rpc` authorization middleware with startup coverage validation                                                                                                                                       |
 
 ---
 
@@ -64,6 +64,7 @@ class Member extends Schema.Class<Member>("app/Member")({
   isImpersonating: Schema.Boolean
 }) {}
 
+/** @effect-leakable-service */
 class CurrentPrincipal extends Context.Service<
   CurrentPrincipal,
   Principal.Principal<Member>
@@ -251,7 +252,7 @@ External query compilers can traverse a simplified `Condition` AST using `Condit
 
 ## `Permission`
 
-`Permission.resource` declares namespaced actions for a resource schema (`"documents:read"`, `"documents:edit"`), `Permission.scoped` builds a reusable `resource` helper with a shared base scope (such as tenant isolation), and `Permission.capabilities` declares namespaced capability grants not tied to an entity schema (`"ops:diagnostics"`). `Permission.policy` combines rule sets into the application's typed `Policy` object. Action keys are arbitrary strings; nothing is special-cased.
+`Permission.resource` declares namespaced actions for a resource schema (`"documents:read"`, `"documents:edit"`), `Permission.scoped` builds a reusable `resource` helper with a shared base scope (such as tenant isolation), and `Permission.capabilities` declares namespaced capability grants not tied to an entity schema (`"ops:diagnostics"`). `Permission.Service` combines rule sets into the application's typed `Policy` `Context.Service`. Action keys are arbitrary strings; nothing is special-cased.
 
 ### Declaring rules
 
@@ -266,6 +267,7 @@ class Document extends Schema.Class<Document, { readonly brand: unique symbol }>
   archived: Schema.Boolean
 }) {}
 
+/** @effect-leakable-service */
 class CurrentPrincipal extends Context.Service<
   CurrentPrincipal,
   Principal.Principal<{ readonly orgId: string; readonly isAdmin: boolean; readonly isImpersonating: boolean }>
@@ -300,69 +302,76 @@ const OpsRules = Permission.capabilities(CurrentPrincipal, "ops", ({ principal }
   diagnostics: principal.attributes.isAdmin
 }))
 
-const Policy = Permission.policy(CurrentPrincipal, {
+class Policy extends Permission.Service<Policy>()("app/Policy", {
+  principal: CurrentPrincipal,
   rules: [DocumentRules, OpsRules],
   aliases: {
     "documents:readonly": ["documents:read"]
   }
-})
+}) {}
 ```
 
-### Enforcing rules in functions and handlers
+### Enforcing rules in services and handlers
 
-`Policy` gives you compile-time checked methods for every enforcement pattern:
+Yield `Policy` once when constructing a domain service or handler group (`const policy = yield* Policy`). The underlying `Authorizer` is captured during layer construction, so every check method requires only `CurrentPrincipal` in `R`:
 
 ```ts
-// 1. Pipeable Effect guard: runs the effect only when allowed
-const renameDocument = (doc: Document, title: string) =>
-  Effect.log(`Renaming ${doc.id} to ${title}`).pipe(
-    Policy.guard("documents:edit", doc)
+const makeDocumentService = Effect.gen(function*() {
+  const policy = yield* Policy
+
+  // 1. Pipeable Effect guard: runs the effect only when allowed
+  const renameDocument = (doc: Document, title: string) =>
+    Effect.log(`Renaming ${doc.id} to ${title}`).pipe(
+      policy.guard("documents:edit", doc)
+    )
+
+  // Works for resource-less capabilities too
+  const runDiagnostics = Effect.succeed({ status: "ok" as const }).pipe(
+    policy.guard("ops:diagnostics")
   )
 
-// Works for resource-less capabilities too
-const runDiagnostics = Effect.succeed({ status: "ok" as const }).pipe(
-  Policy.guard("ops:diagnostics")
-)
+  // 2. Explicit check returning a type-branded `Authorized<Action, Resource>`
+  const deleteFromRepo = (doc: Permission.Authorized<"documents:delete", Document>) => Effect.log(`Deleting ${doc.id}`)
 
-// 2. Explicit check returning a type-branded `Authorized<Action, Resource>`
-const deleteFromRepo = (doc: Permission.Authorized<"documents:delete", Document>) => Effect.log(`Deleting ${doc.id}`)
+  const deleteDocument = Effect.fn("deleteDocument")(function*(doc: Document) {
+    const authorized = yield* policy.require("documents:delete", doc)
+    yield* deleteFromRepo(authorized)
+  })
 
-const deleteDocument = Effect.fn("deleteDocument")(function*(doc: Document) {
-  const authorized = yield* Policy.require("documents:delete", doc)
-  yield* deleteFromRepo(authorized)
-})
+  // Data-last `require` and `filter` pipe directly after a fetch (also supported on `can`, `decide`, and `explain`)
+  const getAuthorizedDocument = (id: string) => fetchDocument(id).pipe(Effect.flatMap(policy.require("documents:read")))
+  const listVisibleDocuments = Effect.succeed(allDocs).pipe(Effect.flatMap(policy.filter("documents:read")))
 
-// Data-last `require` and `filter` pipe directly after a fetch (also supported on `can`, `decide`, and `explain`)
-const getAuthorizedDocument = (id: string) => fetchDocument(id).pipe(Effect.flatMap(Policy.require("documents:read")))
-const listVisibleDocuments = Effect.succeed(allDocs).pipe(Effect.flatMap(Policy.filter("documents:read")))
+  const handler = Effect.gen(function*() {
+    // Resolve the signed-in principal in a handler (rejects guests & system with Unauthenticated)
+    const caller = yield* policy.authenticated("documents:read")
 
-const handler = Effect.gen(function*() {
-  // Resolve the signed-in principal in a handler (rejects guests & system with Unauthenticated)
-  const caller = yield* Policy.authenticated("documents:read")
+    // 3. Boolean / decision / explanation checks (never fail on deny)
+    const mayEdit = yield* policy.can("documents:edit", doc)
+    const decision = yield* policy.decide("documents:delete", doc) // Allow | Deny (with reason)
+    const explanation = yield* policy.explain("documents:delete", doc) // per-clause trace
+    console.log(Authorizer.formatExplanation(explanation))
+    // Conservative for resource rules: returns true unless the rule is provably never satisfiable
+    const showAdminNav = yield* policy.preflight("ops:diagnostics")
 
-  // 3. Boolean / decision / explanation checks (never fail on deny)
-  const mayEdit = yield* Policy.can("documents:edit", doc)
-  const decision = yield* Policy.decide("documents:delete", doc) // Allow | Deny (with reason)
-  const explanation = yield* Policy.explain("documents:delete", doc) // per-clause trace
-  console.log(Authorizer.formatExplanation(explanation))
-  // Conservative for resource rules: returns true unless the rule is provably never satisfiable
-  const showAdminNav = yield* Policy.preflight("ops:diagnostics")
+    // 4. Filter an in-memory collection using the same rule (sequential by default; pass { concurrency } to fan out)
+    const visibleDocs = yield* policy.filter("documents:read", allDocs)
 
-  // 4. Filter an in-memory collection using the same rule (sequential by default; pass { concurrency } to fan out)
-  const visibleDocs = yield* Policy.filter("documents:read", allDocs)
+    // 5. Inspect the simplified Condition AST for custom query compilers
+    const readFilter = yield* policy.plan("documents:read")
 
-  // 5. Inspect the simplified Condition AST for custom query compilers
-  const readFilter = yield* Policy.plan("documents:read")
+    // 6. Narrow a principal's credential with compile-time checked action/alias names (static helper)
+    const scopedPrincipal = pipe(caller, Policy.limit(["documents:readonly"]))
+    return { mayEdit, decision, showAdminNav, visibleDocs, readFilter, scopedPrincipal }
+  })
 
-  // 6. Narrow a principal's credential with compile-time checked action/alias names
-  const scopedPrincipal = pipe(caller, Policy.limit(["documents:readonly"]))
-  return { mayEdit, decision, showAdminNav, visibleDocs, readFilter, scopedPrincipal }
+  return { renameDocument, runDiagnostics, deleteDocument, getAuthorizedDocument, listVisibleDocuments, handler }
 })
 ```
 
 ### Resource views (projected disclosures)
 
-When different callers should receive different fields of the same record, declare ordered `views` on a `Permission.resource` or `Permission.scoped` action (most privileged first). `Policy.require` and `Policy.filter` project each allowed resource into the first matching tagged view instead of returning the raw record:
+When different callers should receive different fields of the same record, declare ordered `views` on a `Permission.resource` or `Permission.scoped` action (most privileged first). `policy.require` and `policy.filter` project each allowed resource into the first matching tagged view instead of returning the raw record:
 
 ```ts
 import { Condition, Permission, type Principal } from "@jpowersdev/effect-permission"
@@ -387,6 +396,7 @@ const PatientSummary = Schema.TaggedStruct(
 )
 const PatientView = Schema.Union([PatientClinical, PatientSummary])
 
+/** @effect-leakable-service */
 class StaffPrincipal extends Context.Service<
   StaffPrincipal,
   Principal.Principal<{ readonly hospitalId: string; readonly isClinician: boolean }>
@@ -402,11 +412,14 @@ const PatientRules = Permission.resource(StaffPrincipal, "patients", Patient, ({
   }
 }))
 
-const PatientPolicy = Permission.policy(StaffPrincipal, { rules: [PatientRules] })
+class PatientPolicy extends Permission.Service<PatientPolicy>()("app/PatientPolicy", {
+  principal: StaffPrincipal,
+  rules: [PatientRules]
+}) {}
 
-// Policy.require returns Authorized<"patients:read", PatientClinical | PatientSummary>; map to a label string
+// policy.require returns Authorized<"patients:read", PatientClinical | PatientSummary>; map to a label string
 const readPatientLabel = (patient: Patient) =>
-  PatientPolicy.require("patients:read", patient).pipe(
+  PatientPolicy.use((policy) => policy.require("patients:read", patient)).pipe(
     Effect.map(
       Match.type<typeof PatientView.Type>().pipe(
         Match.tag("PatientClinical", (v) => `${v.initials}: ${v.clinicalNotes}`),
@@ -418,40 +431,44 @@ const readPatientLabel = (patient: Patient) =>
 ```
 
 - Each view schema must expose `fields` and `make`, declare a required single-literal string `_tag` unique within the action and distinct from the resource's `_tag`, and pick a compatible subset of `resource.fields`.
-- `Policy.guard` rejects view-bearing actions at compile time and runtime so handlers must consume the projected view via `require` or `filter`.
+- `policy.guard` rejects view-bearing actions at compile time and runtime so handlers must consume the projected view via `require` or `filter`.
 - Views are evaluated in order after `forbid` and `check` pass; `false` and `unknown` (`null`) fall through to later views, and overlapping roles need an explicit combined view declared first. `Principal.system` selects `views[0]` for `check` and `explain`, and `Authorizer.layerUnsafeAllowAll` fails view-bearing checks with `PermissionUnavailable`.
 - Projected fields (and nested struct/class fields) must be own data properties; nested structs (including `Schema.Struct({})`) and `Schema.Class` fields are stripped/reconstructed to their declared keys, while opaque fields (`Schema.Unknown`, `Schema.Any`) pass through as declared.
-- Rows fetched with `Policy.plan` are still raw records and must be passed through `Policy.filter` or `Policy.require` to project. Custom authorizers return `Authorizer.allowView(action, viewTag)` from `check`.
+- Rows fetched with `policy.plan` are still raw records and must be passed through `policy.filter` or `policy.require` to project. Custom authorizers return `Authorizer.allowView(action, viewTag)` from `check`.
 
 ---
 
 ## `Authorizer`
 
-`Authorizer` is the service that makes decisions (`check`, `plan`, and optional `explain`). Handlers call `Policy.*` rather than `Authorizer` directly, which keeps the engine swappable via Effect layers.
+`Authorizer` is the low-level engine that makes decisions (`check`, `plan`, and optional `explain`). Application services yield `Policy` rather than `Authorizer` directly; `Policy.layer` and `Policy.fromAuthorizer` capture the engine once at layer construction so you can swap or decorate it without changing callers.
 
-### Default in-process authorizer
+### Default in-process policy layer
 
-`Policy.layer` (shorthand for `Authorizer.layer(Policy)`) evaluates your rules in process and records tracing spans (`Authorizer.check`, `Authorizer.plan`, `Authorizer.explain`) with `permission.action`, `permission.decision`, `permission.reason`, and `permission.view` attributes:
+`Policy.layer` builds `Policy` from the in-process `Authorizer.layer(Policy)` engine and records tracing spans (`Authorizer.check`, `Authorizer.plan`, `Authorizer.explain`) with `permission.action`, `permission.decision`, `permission.reason`, and `permission.view` attributes:
 
 ```ts
-const AppLive = Policy.layer
+const PolicyLive = Policy.layer
 ```
 
 ### Opt-in server-side denial logging and audit hooks
 
-To log per-clause denial traces on the server without leaking rule details over the wire (`PermissionDenied` exposes the action and denial reason without the rule tree), wrap your authorizer layer with `Authorizer.logDenials` or `Authorizer.tap`:
+To log per-clause denial traces on the server without leaking rule details over the wire (`PermissionDenied` exposes the action and denial reason without the rule tree), decorate `Authorizer.layer(Policy)` with `Authorizer.logDenials` or `Authorizer.tap` and bind it to `Policy` with `Policy.fromAuthorizer`:
 
 ```ts
 // Logs formatted denial trees at "Debug" (zero explanation overhead when Debug is disabled)
-const LoggedAuthorizer = Policy.layer.pipe(Authorizer.logDenials())
+const LoggedPolicyLive = Authorizer.layer(Policy).pipe(
+  Authorizer.logDenials(),
+  Policy.fromAuthorizer
+)
 
 // Or log at another level, or forward structured explanations to a custom audit sink
-const AuditedAuthorizer = Policy.layer.pipe(
+const AuditedPolicyLive = Authorizer.layer(Policy).pipe(
   Authorizer.tap((explanation) =>
     explanation.decision._tag === "Deny"
       ? Effect.logWarning(Authorizer.formatExplanation(explanation))
       : Effect.void
-  )
+  ),
+  Policy.fromAuthorizer
 )
 ```
 
@@ -482,12 +499,12 @@ Rules that do not use `Condition.related` do not require `Authorizer.Relations`.
 ### Test layers and custom engines
 
 ```ts
-// Built-in test layers
-const DenyEverything = Authorizer.layerDenyAll
-const AllowEverything = Authorizer.layerUnsafeAllowAll // tests & prototypes only
+// Built-in test layers bound to Policy
+const DenyEverything = Authorizer.layerDenyAll.pipe(Policy.fromAuthorizer)
+const AllowEverything = Authorizer.layerUnsafeAllowAll.pipe(Policy.fromAuthorizer) // tests & prototypes only
 
 // Swap in a remote or custom authorization engine
-const RemoteAuthorizer = Layer.succeed(Authorizer.Authorizer, {
+const RemotePolicy = Layer.succeed(Authorizer.Authorizer, {
   check: ({ action, principal }) =>
     Effect.succeed(
       principal._tag === "Authenticated"
@@ -495,7 +512,7 @@ const RemoteAuthorizer = Layer.succeed(Authorizer.Authorizer, {
         : Authorizer.deny(action, "Unauthenticated")
     ),
   plan: ({ action }) => Effect.succeed(Authorizer.allow(action))
-})
+}).pipe(Policy.fromAuthorizer)
 ```
 
 ---
@@ -506,7 +523,7 @@ Permission failures are `Schema.TaggedError` classes with HTTP status codes and 
 
 | Error                                   | Status | Fields               | Meaning                                                                            |
 | --------------------------------------- | ------ | -------------------- | ---------------------------------------------------------------------------------- |
-| `PermissionError.Unauthenticated`       | `401`  | `{ action? }`        | Caller is `Principal.guest` (or `Principal.system` in `Policy.authenticated`)      |
+| `PermissionError.Unauthenticated`       | `401`  | `{ action? }`        | Caller is `Principal.guest` (or `Principal.system` in `policy.authenticated`)      |
 | `PermissionError.PermissionDenied`      | `403`  | `{ action, reason }` | Caller is signed in, denied by `"NoPermission"`, `"Forbidden"`, or `"Limit"`       |
 | `PermissionError.PermissionUnavailable` | `503`  | `{}`                 | Decision could not be made (lazy load, relation store, or custom condition failed) |
 
@@ -515,7 +532,7 @@ Permission failures are `Schema.TaggedError` classes with HTTP status codes and 
 Handle permission failures with `Effect.catchTags`:
 
 ```ts
-const handled = Policy.require("documents:delete", doc).pipe(
+const handled = policy.require("documents:delete", doc).pipe(
   Effect.catchTags({
     Unauthenticated: () => Effect.succeed("redirect to sign-in"),
     PermissionDenied: (err) => Effect.succeed(`denied (${err.reason}) for ${err.action}`),
@@ -528,9 +545,9 @@ const handled = Policy.require("documents:delete", doc).pipe(
 
 ## `PermissionMiddleware`
 
-`PermissionMiddleware` gates `HttpApi` endpoints and `Rpc` procedures before handlers run, provides `Authorizer` to handlers so `Policy.require` and `Policy.guard` work inside them, and always validates at startup that every endpoint or RPC is explicitly annotated (and guarded unless `Policy.Public`).
+`PermissionMiddleware` gates `HttpApi` endpoints and `Rpc` procedures before handlers run, and always validates at startup that every endpoint or RPC is explicitly annotated (and guarded unless `Policy.Public`). Provide `Policy.layer` (or your decorated policy layer) once across both the middleware and your handlers/services.
 
-For resource-bound actions, the middleware checks whether the principal could perform the action at all (via `Authorizer.plan`); handlers then perform the entity-specific check once a record is loaded. For resource-less capability actions, the middleware evaluates the rule completely.
+For resource-bound actions, the middleware checks whether the principal could perform the action at all (via the policy's `plan`); handlers then yield `Policy` during construction and perform entity-specific checks once records are loaded. For resource-less capability actions, the middleware evaluates the rule completely.
 
 ### HttpApi middleware
 
@@ -580,11 +597,10 @@ const OpsGroup = HttpApiGroup.make("Ops")
 
 const Api = HttpApi.make("Api").add(HealthGroup).add(DocumentsGroup).add(OpsGroup)
 
-// 3. Implement the middleware and validate every endpoint at startup
-const AuthorizeLive = PermissionMiddleware.layer(AuthorizeMiddleware, Api).pipe(
-  Layer.provide(Policy.layer)
-)
+// 3. Implement the middleware (requires Policy) and validate every endpoint at startup
+const AuthorizeLive = PermissionMiddleware.layer(AuthorizeMiddleware, Api)
 
+// Provide Policy.layer once to both AuthorizeLive and your handler/service layers.
 // You can also run validation directly in unit tests:
 const problems = PermissionMiddleware.validate(AuthorizeMiddleware, Api)
 ```
@@ -626,16 +642,15 @@ const OpsRpcs = RpcGroup.make(
   .middleware(AuthorizeRpcMiddleware)
   .middleware(SessionRpcMiddleware)
 
-const AuthorizeRpcLive = PermissionMiddleware.layer(AuthorizeRpcMiddleware, [DocumentRpcs, OpsRpcs]).pipe(
-  Layer.provide(Policy.layer)
-)
+const AuthorizeRpcLive = PermissionMiddleware.layer(AuthorizeRpcMiddleware, [DocumentRpcs, OpsRpcs])
 
+// Provide Policy.layer once across AuthorizeRpcLive and your RPC handler layers.
 // Or check coverage directly in tests:
 const rpcProblems = PermissionMiddleware.validate(AuthorizeRpcMiddleware, [DocumentRpcs, OpsRpcs])
 ```
 
 > [!TIP]
-> On `effect` `4.1.2`, an RPC whose handler calls `Policy.require` or `Policy.guard` must also include `PermissionError.PermissionError` in its `error` schema. From `effect` `4.1.3` onward, handlers may fail with their middleware's errors automatically ([Effect-TS/effect#10418](https://github.com/Effect-TS/effect/pull/10418)).
+> On `effect` `4.1.2`, an RPC whose handler calls `policy.require` or `policy.guard` must also include `PermissionError.PermissionError` in its `error` schema. From `effect` `4.1.3` onward, handlers may fail with their middleware's errors automatically ([Effect-TS/effect#10418](https://github.com/Effect-TS/effect/pull/10418)).
 
 ---
 
@@ -797,7 +812,7 @@ Aliases
   documents:readonly  -> documents:read
 ```
 
-Because this output comes directly from the `Condition` AST and middleware annotations, `PERMISSIONS.md` and `permissions.json` snapshots stay in sync with declared rules and endpoint/RPC boundaries. Handler-level `Policy.require` calls and custom condition implementations are not included. See [`examples/http-api/permissions.json`](examples/http-api/permissions.json) and [`examples/rpc-app/permissions.json`](examples/rpc-app/permissions.json) for generated examples verified in CI.
+Because this output comes directly from the `Condition` AST and middleware annotations, `PERMISSIONS.md` and `permissions.json` snapshots stay in sync with declared rules and endpoint/RPC boundaries. Handler-level `policy.require` calls and custom condition implementations are not included. See [`examples/http-api/permissions.json`](examples/http-api/permissions.json) and [`examples/rpc-app/permissions.json`](examples/rpc-app/permissions.json) for generated examples verified in CI.
 
 ---
 

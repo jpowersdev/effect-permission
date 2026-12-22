@@ -62,29 +62,33 @@ const UnitsGroup = HttpApiGroup.make("units")
 const Api = HttpApi.make("api").add(UnitsGroup)
 
 const UnitsLive = HttpApiBuilder.group(Api, "units", (handlers) =>
-  handlers
-    .handle("list", () => Policy.filter("units:read", units).pipe(Effect.orDie))
-    .handle("rename", ({ params, payload }) =>
-      Effect.gen(function*() {
-        const existing = units.find((unit) => unit.id === params.id)!
-        yield* Policy.require("units:update", existing)
-        return Unit.make({ id: existing.id, hospitalId: existing.hospitalId, name: payload.name })
-      }))
-    .handle("health", () => Effect.succeed("ok")))
+  Effect.gen(function*() {
+    const policy = yield* Policy
+    return handlers
+      .handle("list", () => policy.filter("units:read", units).pipe(Effect.orDie))
+      .handle("rename", ({ params, payload }) =>
+        Effect.gen(function*() {
+          const existing = units.find((unit) => unit.id === params.id)!
+          yield* policy.require("units:update", existing)
+          return Unit.make({ id: existing.id, hospitalId: existing.hospitalId, name: payload.name })
+        }))
+      .handle("health", () => Effect.succeed("ok"))
+  }))
 
 const TestServices = Layer.mergeAll(Path.layer, Etag.layerWeak, HttpPlatform.layer).pipe(
   Layer.provideMerge(FileSystem.layerNoop({}))
 )
 
-const HttpAuthLayer = PermissionMiddleware.layer(Authorize, Api).pipe(
-  Layer.provide(Policy.layer),
+const PolicyLayer = Policy.layer.pipe(
   Layer.provide(Authorizer.layerRelationsMemory(memberships))
 )
+
+const HttpAuthLayer = PermissionMiddleware.layer(Authorize, Api)
 
 const httpClient = (principal: Principal.Principal<Member>) =>
   HttpApiTest.groups(Api, ["units"]).pipe(
     Effect.provide([
-      UnitsLive.pipe(Layer.provideMerge(HttpAuthLayer)),
+      UnitsLive.pipe(Layer.provideMerge(HttpAuthLayer), Layer.provide(PolicyLayer)),
       TestServices
     ]),
     Effect.provideService(
@@ -124,22 +128,23 @@ const SwapRpcs = RpcGroup.make(AcceptSwap, ApproveSwap).middleware(RpcAuthorize)
 const swaps = [swap({ id: "s-1" }), swap({ id: "s-2", status: "accepted" })]
 const find = (id: string) => swaps.find((swap) => swap.id === id)!
 
-const SwapsLive = SwapRpcs.toLayer({
-  AcceptSwap: ({ id }) => Policy.require("swaps:accept", find(id)),
-  ApproveSwap: ({ id }) => Policy.require("swaps:approve", find(id))
-})
-
-const RpcAuthLayer = PermissionMiddleware.layer(RpcAuthorize, SwapRpcs).pipe(
-  Layer.provide(Policy.layer),
-  Layer.provide(Authorizer.layerRelationsMemory(memberships))
+const SwapsLive = SwapRpcs.toLayer(
+  Effect.gen(function*() {
+    const policy = yield* Policy
+    return {
+      AcceptSwap: ({ id }) => policy.require("swaps:accept", find(id)),
+      ApproveSwap: ({ id }) => policy.require("swaps:approve", find(id))
+    }
+  })
 )
+
+const RpcAuthLayer = PermissionMiddleware.layer(RpcAuthorize, SwapRpcs)
 
 const rpcClient = (principal: Principal.Principal<Member>) =>
   RpcTest.makeClient(SwapRpcs).pipe(
-    Effect.provide([
-      SwapsLive,
-      RpcAuthLayer
-    ]),
+    Effect.provide(
+      Layer.mergeAll(SwapsLive, RpcAuthLayer).pipe(Layer.provide(PolicyLayer))
+    ),
     Effect.provideService(
       RpcAuthentication,
       (effect) => Effect.provideService(effect, CurrentPrincipal, principal)
@@ -242,7 +247,7 @@ describe("PermissionMiddleware", () => {
         const exit = yield* Effect.exit(
           PermissionMiddleware.layer(Authorize, [Api, Unguarded]).pipe(
             Layer.build,
-            Effect.provide(Authorizer.layerDenyAll),
+            Effect.provide(Authorizer.layerDenyAll.pipe(Policy.fromAuthorizer)),
             Effect.scoped
           )
         )
@@ -252,17 +257,19 @@ describe("PermissionMiddleware", () => {
     it.effect("evaluates relations on resource-less actions at the middleware boundary", () =>
       Effect.gen(function*() {
         const OpsGrant = Condition.relation<string, string>("ops:grant")
-        const OpsPerms = Permission.policy(CurrentPrincipal, {
+        class OpsPerms extends Permission.Service<OpsPerms>()("test/permission/OpsPerms", {
+          principal: CurrentPrincipal,
           rules: [
             Permission.capabilities(CurrentPrincipal, "ops", ({ principal }) => ({
               deploy: Condition.related(OpsGrant, principal.subject.id, "prod")
             }))
           ]
-        })
+        }) {}
         class OpsAuthorize extends PermissionMiddleware.HttpApi<OpsAuthorize>()(
           "test/permission/OpsAuthorize",
           OpsPerms
         ) {}
+        assert.notStrictEqual(OpsPerms.Required.key, Policy.Required.key)
         const OpsApi = HttpApi.make("ops").add(
           HttpApiGroup.make("ops")
             .add(HttpApiEndpoint.post("deploy", "/deploy", { success: Schema.String }))
@@ -331,7 +338,7 @@ describe("PermissionMiddleware", () => {
         const exit = yield* Effect.exit(
           PermissionMiddleware.layer(RpcAuthorize, [SwapRpcs, Unannotated]).pipe(
             Layer.build,
-            Effect.provide(Authorizer.layerDenyAll),
+            Effect.provide(Authorizer.layerDenyAll.pipe(Policy.fromAuthorizer)),
             Effect.scoped
           )
         )
@@ -413,7 +420,7 @@ describe("PermissionMiddleware", () => {
           /PermissionMiddleware\.describe/
         )
         assert.throws(
-          () => PermissionMiddleware.layer(Authentication as any, Api),
+          () => (PermissionMiddleware.layer as (middleware: unknown, target: unknown) => unknown)(Authentication, Api),
           /PermissionMiddleware\.layer/
         )
         assert.throws(
@@ -444,7 +451,7 @@ describe("PermissionMiddleware", () => {
         const emptyHttpExit = yield* Effect.exit(
           PermissionMiddleware.layer(Authorize, []).pipe(
             Layer.build,
-            Effect.provide(Authorizer.layerDenyAll),
+            Effect.provide(Authorizer.layerDenyAll.pipe(Policy.fromAuthorizer)),
             Effect.scoped
           )
         )
@@ -453,7 +460,7 @@ describe("PermissionMiddleware", () => {
         const emptyRpcExit = yield* Effect.exit(
           PermissionMiddleware.layer(RpcAuthorize, []).pipe(
             Layer.build,
-            Effect.provide(Authorizer.layerDenyAll),
+            Effect.provide(Authorizer.layerDenyAll.pipe(Policy.fromAuthorizer)),
             Effect.scoped
           )
         )

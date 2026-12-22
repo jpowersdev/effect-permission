@@ -23,6 +23,7 @@ export interface Member {
   readonly isImpersonating: boolean
 }
 
+/** @effect-leakable-service */
 export class CurrentPrincipal extends Context.Service<
   CurrentPrincipal,
   Principal.Principal<Member>
@@ -72,12 +73,13 @@ export const SwapRules = Permission.resource(
   })
 )
 
-export const Policy = Permission.policy(CurrentPrincipal, {
+export class Policy extends Permission.Service<Policy>()("@jpowersdev/effect-permission/test/utils/Policy", {
+  principal: CurrentPrincipal,
   rules: [UnitRules, SwapRules],
   aliases: {
     "swaps:respond": ["swaps:read", "swaps:accept"]
   }
-})
+}) {}
 
 const member = (overrides: Partial<Member>): Member => ({
   homeHospitalId: "h-1",

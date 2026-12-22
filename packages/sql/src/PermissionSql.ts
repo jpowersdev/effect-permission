@@ -4,10 +4,10 @@
  *
  * {@link table} maps a resource schema to its table and columns, and
  * {@link relation} maps a `Condition.Relation` to the table that stores its
- * facts. {@link Service} declares the application's service: its layer closes
- * over the SQL client and the mappings, its `filter` compiles an action's plan
- * into a `Statement.Fragment` so a list query returns only what the principal
- * may see, and it answers the authorizer's relation lookups.
+ * facts. {@link Service} declares the application's service with two layers:
+ * `layerRelations` provides `Authorizer.Relations` from `SqlClient`, and
+ * `layer` captures the bound `Policy` service so `filter` compiles an action's
+ * plan into a `Statement.Fragment` requiring only the principal.
  *
  * **Details**
  *
@@ -33,7 +33,10 @@
  *   relations: [PermissionSql.relation(UnitMembership, { table: "profile_units", subject: "profile_id", object: "unit_id" })]
  * }) {}
  *
- * // In a repository built with `PermissionsSql.layer` available
+ * const PolicyLive = Policy.layer.pipe(Layer.provide(PermissionsSql.layerRelations))
+ * const PermissionsSqlLive = PermissionsSql.layer.pipe(Layer.provide(PolicyLive))
+ *
+ * // In a repository built with `PermissionsSqlLive` available
  * const permissionsSql = yield* PermissionsSql
  * const visible = yield* permissionsSql.filter("units:read")
  * const units = yield* sql`SELECT * FROM units WHERE ${visible} ORDER BY name`
@@ -288,11 +291,9 @@ const Related = Request.of<Related>()
  * **Details**
  *
  * - `filter` compiles the plan for an action into a fragment for the action's
- *   resource table. It needs only the principal and the authorizer, which the
- *   authorization middleware provides.
+ *   resource table. The bound policy is captured during layer construction, so
+ *   `filter` requires only the principal service `I`.
  * - `where` compiles any condition over a resource's fields.
- * - `related` looks up one relation fact in its table. Lookups that run at the
- *   same time share one query per relation table.
  *
  * @stability experimental
  * @category models
@@ -301,52 +302,15 @@ const Related = Request.of<Related>()
 export interface Shape<I, U extends Permission.Any> {
   readonly filter: <Ac extends Permission.ResourceActionsOf<U>>(
     action: Ac
-  ) => Effect.Effect<Statement.Fragment, PermissionError.PermissionUnavailable, I | Authorizer.Authorizer>
+  ) => Effect.Effect<Statement.Fragment, PermissionError.PermissionUnavailable, I>
   readonly where: (condition: Condition.Condition<any>, resource: Schema.Top) => Effect.Effect<Statement.Fragment>
-  readonly related: Authorizer.RelationStore["has"]
 }
 
-/**
- * Creates the operations of a {@link Service}, closing over the SQL client.
- *
- * **When to use**
- *
- * Use to build a service of your own instead of declaring one with
- * {@link Service}.
- *
- * @stability experimental
- * @category constructors
- * @since 0.1.0
- */
-export const make = <I, A, Id extends string, U extends Permission.Any, Aliases extends string>(
-  policy: Permission.Policy<I, A, Id, U, Aliases>,
-  options: {
-    readonly tables: Iterable<Table<any>>
-    readonly relations?: Iterable<RelationTable> | undefined
-  }
-): Effect.Effect<Shape<I, U>, never, SqlClient.SqlClient> =>
+const makeRelationStore = (
+  relations: ReadonlyMap<Condition.Relation<any, any>, RelationTable>
+): Effect.Effect<Authorizer.RelationStore, never, SqlClient.SqlClient> =>
   Effect.gen(function*() {
     const sql = yield* SqlClient.SqlClient
-    const tables = new Map(Array.from(options.tables, (mapping) => [mapping.resource, mapping] as const))
-    const relations = new Map(Array.from(options.relations ?? [], (mapping) => [mapping.relation, mapping] as const))
-
-    const tableFor = (resource: Schema.Top, label: string): Table => {
-      const mapping = tables.get(resource)
-      if (mapping === undefined) throw new Error(`PermissionSql: no table for the resource of ${label}`)
-      return mapping
-    }
-
-    const where = (condition: Condition.Condition<any>, resource: Schema.Top) =>
-      Effect.sync(() => compile(condition, tableFor(resource, "this condition"), relations))
-
-    const filter = Effect.fnUntraced(function*(action: string) {
-      const condition = yield* policy.plan(action as any)
-      const resource = policy.actions.get(action)?.resource
-      if (resource === undefined) {
-        throw new Error(`PermissionSql: "${action}" has no resource table`)
-      }
-      return yield* Effect.sync(() => compile(condition, tableFor(resource, `"${action}"`), relations))
-    })
 
     // Lookups are batched by relation table and by transaction, so a lookup
     // inside a transaction still sees that transaction's writes
@@ -409,7 +373,7 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
       }
     }).pipe(RequestResolver.batchN(100))
 
-    const related: Authorizer.RelationStore["has"] = (relation, subject, object) => {
+    const has: Authorizer.RelationStore["has"] = (relation, subject, object) => {
       const mapping = relations.get(relation)
       if (mapping === undefined) {
         return Effect.logWarning(`No table is mapped for relation "${relation.name}"`).pipe(
@@ -419,7 +383,53 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
       return Effect.request(Related({ mapping, subject, object }), resolver)
     }
 
-    return { filter, where, related } as Shape<I, U>
+    return { has }
+  })
+
+/**
+ * Creates the operations of a {@link Service}, capturing the bound policy
+ * service and table mappings.
+ *
+ * **When to use**
+ *
+ * Use to build a service of your own instead of declaring one with
+ * {@link Service}.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const make = <P, I, A, Id extends string, U extends Permission.Any, Aliases extends string>(
+  policyDef: Context.Key<P, Permission.Shape<I, A, Id, U>> & Permission.Policy<I, A, Id, U, Aliases>,
+  options: {
+    readonly tables: Iterable<Table<any>>
+    readonly relations?: Iterable<RelationTable> | undefined
+  }
+): Effect.Effect<Shape<I, U>, never, P> =>
+  Effect.gen(function*() {
+    const policy = yield* policyDef
+    const tables = new Map(Array.from(options.tables, (mapping) => [mapping.resource, mapping] as const))
+    const relations = new Map(Array.from(options.relations ?? [], (mapping) => [mapping.relation, mapping] as const))
+
+    const tableFor = (resource: Schema.Top, label: string): Table => {
+      const mapping = tables.get(resource)
+      if (mapping === undefined) throw new Error(`PermissionSql: no table for the resource of ${label}`)
+      return mapping
+    }
+
+    const where = (condition: Condition.Condition<any>, resource: Schema.Top) =>
+      Effect.sync(() => compile(condition, tableFor(resource, "this condition"), relations))
+
+    const filter = Effect.fnUntraced(function*(action: string) {
+      const condition = yield* policy.plan(action as any)
+      const resource = policyDef.actions.get(action)?.resource
+      if (resource === undefined) {
+        throw new Error(`PermissionSql: "${action}" has no resource table`)
+      }
+      return yield* Effect.sync(() => compile(condition, tableFor(resource, `"${action}"`), relations))
+    })
+
+    return { filter, where } as Shape<I, U>
   })
 
 /**
@@ -429,25 +439,29 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
  * @category models
  * @since 0.1.0
  */
-export type ServiceClass<Self, Id extends string, I, U extends Permission.Any> =
+export type ServiceClass<Self, Id extends string, P, I, U extends Permission.Any> =
   & Context.ServiceClass<Self, Id, Shape<I, U>>
   & {
     /**
-     * Provides the service, and the relation store the authorizer uses for
-     * relation lookups. Requires a `SqlClient`.
+     * Provides the query compiler service, capturing the bound policy.
      */
-    readonly layer: Layer.Layer<Self | Authorizer.Relations, never, SqlClient.SqlClient>
+    readonly layer: Layer.Layer<Self, never, P>
+    /**
+     * Provides the `Authorizer.Relations` store backed by the mapped SQL
+     * relation tables. Requires a `SqlClient`.
+     */
+    readonly layerRelations: Layer.Layer<Authorizer.Relations, never, SqlClient.SqlClient>
   }
 
 /**
- * Declares the application's SQL permission service for a `Permission.Policy`
- * object and its table mappings.
+ * Declares the application's SQL permission service for a `Permission.Service`
+ * policy class and its table and relation mappings.
  *
  * **Details**
  *
- * The service's `layer` closes over the SQL client and the mappings, so its
- * methods never require them. It also provides the relation store, so provide
- * it to the authorizer layer as well: `Policy.layer.pipe(Layer.provideMerge(PermissionsSql.layer))`.
+ * Exposes two layers so the relation store and query compiler compose without
+ * a cycle: provide `layerRelations` (which needs `SqlClient`) to `Policy.layer`,
+ * and provide that `Policy` layer to `layer`.
  *
  * @stability experimental
  * @category constructors
@@ -455,22 +469,31 @@ export type ServiceClass<Self, Id extends string, I, U extends Permission.Any> =
  */
 export const Service =
   <Self>() =>
-  <const Id extends string, I, A, PrincipalId extends string, U extends Permission.Any, Aliases extends string>(
+  <const Id extends string, P, I, A, PrincipalId extends string, U extends Permission.Any, Aliases extends string>(
     id: Id,
     options: {
-      readonly policy: Permission.Policy<I, A, PrincipalId, U, Aliases>
+      readonly policy:
+        & Context.Key<P, Permission.Shape<I, A, PrincipalId, U>>
+        & Permission.Policy<I, A, PrincipalId, U, Aliases>
       readonly tables: Iterable<Table<any>>
       readonly relations?: Iterable<RelationTable> | undefined
     }
-  ): ServiceClass<Self, Id, I, U> => {
+  ): ServiceClass<Self, Id, P, I, U> => {
+    const tableList = Array.from(options.tables)
+    const relationList = Array.from(options.relations ?? [])
+    const relationsMap = new Map(Arr.map(relationList, (mapping) => [mapping.relation, mapping] as const))
+
     /** @effect-diagnostics-next-line classSelfMismatch:off */
     class PermissionSqlService extends Context.Service<Self, Shape<I, U>>()(id) {}
-    const service = Layer.effect(PermissionSqlService, make(options.policy, options))
-    const store = Layer.effect(
-      Authorizer.Relations,
-      PermissionSqlService.pipe(Effect.map((self): Authorizer.RelationStore => ({ has: self.related })))
+
+    const layer = Layer.effect(
+      PermissionSqlService,
+      make(options.policy, { tables: tableList, relations: relationList })
     )
+    const layerRelations = Layer.effect(Authorizer.Relations, makeRelationStore(relationsMap))
+
     return Object.assign(PermissionSqlService, {
-      layer: store.pipe(Layer.provideMerge(service))
+      layer,
+      layerRelations
     }) as any
   }

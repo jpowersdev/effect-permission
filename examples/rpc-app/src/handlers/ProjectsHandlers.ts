@@ -7,17 +7,18 @@ import { WorkspaceStore } from "../services/WorkspaceStore.ts"
 export const ProjectsHandlersLive = ProjectsRpcs.toLayer(
   Effect.gen(function*() {
     const store = yield* WorkspaceStore
+    const policy = yield* Policy
 
     return {
       Ping: () => Effect.succeed("pong" as const),
 
-      ListProjects: () => store.listProjects.pipe(Effect.flatMap(Policy.filter("projects:read"))),
+      ListProjects: () => store.listProjects.pipe(Effect.flatMap(policy.filter("projects:read"))),
 
-      GetProject: ({ projectId }) => store.getProject(projectId).pipe(Effect.flatMap(Policy.require("projects:read"))),
+      GetProject: ({ projectId }) => store.getProject(projectId).pipe(Effect.flatMap(policy.require("projects:read"))),
 
       CreateProject: ({ name, workspaceId }) =>
         Effect.gen(function*() {
-          const caller = yield* Policy.authenticated("projects:create")
+          const caller = yield* policy.authenticated("projects:create")
           const id = yield* store.nextProjectId
           const draft = Project.make({
             id,
@@ -26,14 +27,14 @@ export const ProjectsHandlersLive = ProjectsRpcs.toLayer(
             name,
             archived: false
           })
-          const authorized = yield* Policy.require("projects:create", draft)
+          const authorized = yield* policy.require("projects:create", draft)
           return yield* store.insertProject(authorized)
         }),
 
       RenameProject: ({ name, projectId }) =>
         Effect.gen(function*() {
           const project = yield* store.getProject(projectId)
-          yield* Policy.require("projects:update", project)
+          yield* policy.require("projects:update", project)
           const updated = Project.make({
             id: project.id,
             orgId: project.orgId,
@@ -41,7 +42,7 @@ export const ProjectsHandlersLive = ProjectsRpcs.toLayer(
             name,
             archived: project.archived
           })
-          const authorized = yield* Policy.require("projects:update", updated)
+          const authorized = yield* policy.require("projects:update", updated)
           return yield* store.saveProject(authorized)
         })
     }

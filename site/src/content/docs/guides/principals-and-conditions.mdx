@@ -30,6 +30,7 @@ interface CallerAttributes {
   readonly isImpersonating: boolean
 }
 
+/** @effect-leakable-service */
 class CurrentPrincipal extends Context.Service<
   CurrentPrincipal,
   Principal.Principal<CallerAttributes, typeof UserId.Type>
@@ -45,7 +46,7 @@ const caller = Principal.make({
 })
 ```
 
-In handlers that need the signed-in caller directly, call `Policy.authenticated()`. It returns the narrowed `Principal.Authenticated` or fails with `Unauthenticated` for guests and system principals.
+In handlers that need the signed-in caller directly, call `policy.authenticated()`. It returns the narrowed `Principal.Authenticated` or fails with `Unauthenticated` for guests and system principals.
 
 ## Avoiding over-fetching with `Principal.lazy`
 
@@ -88,16 +89,17 @@ Because `Condition.or` short-circuits, super-admins never execute the lookup. Wh
 
 ## Narrowing API keys and scoped tokens with `limit`
 
-API keys, OAuth tokens, and CI credentials often act on behalf of a user with a narrower set of actions. Declare action aliases in `Permission.policy` and intersect limits with `Policy.limit`:
+API keys, OAuth tokens, and CI credentials often act on behalf of a user with a narrower set of actions. Declare action aliases in `Permission.Service` and intersect limits with `Policy.limit`:
 
 ```ts
-const Policy = Permission.policy(CurrentPrincipal, {
+class Policy extends Permission.Service<Policy>()("app/Policy", {
+  principal: CurrentPrincipal,
   rules: [DocumentRules, OpsRules],
   aliases: {
     "documents:readonly": ["documents:read"],
     "documents:write": ["documents:read", "documents:edit"]
   }
-})
+}) {}
 
 // Intersects with any existing limits; cannot widen a restricted token
 const apiKeyCaller = Policy.limit(caller, ["documents:readonly"])
@@ -124,7 +126,7 @@ const AdminDocRules = Permission.resource(CurrentPrincipal, "documents", Documen
 }))
 ```
 
-These predicates are ordinary `Condition` expressions, so they work identically with `Policy.plan`, `Policy.explain`, and `PermissionMap`.
+These predicates are ordinary `Condition` expressions, so they work identically with `policy.plan`, `policy.explain`, and `PermissionMap`.
 
 ## Writing conditions and `forbid` overrides
 

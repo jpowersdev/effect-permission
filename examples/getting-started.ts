@@ -10,6 +10,7 @@ import { Condition, Permission, Principal } from "@jpowersdev/effect-permission"
 import { Array as Arr, Context, Effect, Schema } from "effect"
 
 // 1. The caller, as rules see them. Attributes belong to the application.
+/** @effect-leakable-service */
 class CurrentPrincipal extends Context.Service<
   CurrentPrincipal,
   Principal.Principal<{ readonly isAdmin: boolean }>
@@ -40,9 +41,10 @@ const DocumentRules = Permission.resource(
   }
 )
 
-const Policy = Permission.policy(CurrentPrincipal, {
+class Policy extends Permission.Service<Policy>()("examples/getting-started/Policy", {
+  principal: CurrentPrincipal,
   rules: [DocumentRules]
-})
+}) {}
 
 const documents = [
   Document.make({ id: "doc-1", ownerId: "user-1", title: "Q4 Roadmap", archived: false }),
@@ -50,33 +52,35 @@ const documents = [
   Document.make({ id: "doc-3", ownerId: "user-1", title: "2025 Retro", archived: true })
 ]
 
-const renameDocument = (document: Document, title: string) =>
-  Effect.succeed(
-    Document.make({
-      id: document.id,
-      ownerId: document.ownerId,
-      title,
-      archived: document.archived
-    })
-  ).pipe(
-    Policy.guard("documents:edit", document)
-  )
-
 const alice = Principal.make({
   subject: "user-1",
   attributes: { isAdmin: false }
 })
 
 const program = Effect.gen(function*() {
+  const policy = yield* Policy
+
+  const renameDocument = (document: Document, title: string) =>
+    Effect.succeed(
+      Document.make({
+        id: document.id,
+        ownerId: document.ownerId,
+        title,
+        archived: document.archived
+      })
+    ).pipe(
+      policy.guard("documents:edit", document)
+    )
+
   // Check a single record: fails with PermissionDenied if not allowed
-  const authorized = yield* Policy.require("documents:read", documents[0])
+  const authorized = yield* policy.require("documents:read", documents[0])
   yield* Effect.log(`alice may read: ${authorized.title}`)
 
   // Filter a list in memory using the same rule
-  const visible = yield* Policy.filter("documents:read", documents)
+  const visible = yield* policy.filter("documents:read", documents)
   yield* Effect.log(`alice sees: ${Arr.join(Arr.map(visible, (document) => document.title), ", ")}`)
 
-  // Guard an Effect function with Policy.guard
+  // Guard an Effect function with policy.guard
   const renamed = yield* renameDocument(documents[0], "Q4 Roadmap (Final)")
   yield* Effect.log(`alice renamed to: ${renamed.title}`)
 
@@ -90,7 +94,7 @@ const program = Effect.gen(function*() {
 
   // Guests fail with Unauthenticated (401)
   const guestRead = yield* Effect.flip(
-    Policy.require("documents:read", documents[0]).pipe(
+    policy.require("documents:read", documents[0]).pipe(
       Effect.provideService(CurrentPrincipal, Principal.guest)
     )
   )

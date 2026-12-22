@@ -17,6 +17,7 @@ export interface Member {
   readonly impersonation?: { readonly by: UserId } | undefined
 }
 
+/** @effect-leakable-service */
 export class CurrentPrincipal extends Context.Service<
   CurrentPrincipal,
   Principal.Principal<Member, UserId>
@@ -106,10 +107,11 @@ export const ReleaseRules = OrgPermission.resource(
   }
 )
 
-export const Policy = Permission.policy(CurrentPrincipal, {
+export class Policy extends Permission.Service<Policy>()("@examples/rpc-app/contracts/Policy", {
+  principal: CurrentPrincipal,
   rules: [ProjectRules, ReleaseRules],
   aliases: {
     "releases:readonly": ["projects:read", "releases:read"],
     "releases:ci": ["projects:read", "releases:read", "releases:create"]
   }
-})
+}) {}

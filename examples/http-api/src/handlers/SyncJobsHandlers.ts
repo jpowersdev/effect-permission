@@ -11,18 +11,19 @@ export const SyncJobsHandlersLive = HttpApiBuilder.group(
   (handlers) =>
     Effect.gen(function*() {
       const store = yield* IntegrationStore
+      const policy = yield* Policy
 
       return handlers
-        .handle("list", () => store.listSyncJobs.pipe(Effect.flatMap(Policy.filter("sync-jobs:read"))))
+        .handle("list", () => store.listSyncJobs.pipe(Effect.flatMap(policy.filter("sync-jobs:read"))))
         .handle(
           "get",
-          ({ params }) => store.getSyncJob(params.syncJobId).pipe(Effect.flatMap(Policy.require("sync-jobs:read")))
+          ({ params }) => store.getSyncJob(params.syncJobId).pipe(Effect.flatMap(policy.require("sync-jobs:read")))
         )
         .handle("trigger", ({ payload }) =>
           Effect.gen(function*() {
-            const caller = yield* Policy.authenticated("sync-jobs:trigger")
+            const caller = yield* policy.authenticated("sync-jobs:trigger")
             const connection = yield* store.getConnection(payload.connectionId)
-            yield* Policy.require("connections:read", connection)
+            yield* policy.require("connections:read", connection)
             const id = yield* store.nextSyncJobId
             const draft = SyncJob.make({
               id,
@@ -32,7 +33,7 @@ export const SyncJobsHandlersLive = HttpApiBuilder.group(
               triggeredBy: caller.subject.id,
               status: "queued"
             })
-            const authorized = yield* Policy.require("sync-jobs:trigger", draft)
+            const authorized = yield* policy.require("sync-jobs:trigger", draft)
             return yield* store.insertSyncJob(authorized)
           }))
     })

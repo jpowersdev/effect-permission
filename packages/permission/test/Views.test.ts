@@ -59,6 +59,7 @@ interface Staff {
   readonly clearanceLevel?: number | undefined
 }
 
+/** @effect-leakable-service */
 class StaffPrincipal extends Context.Service<
   StaffPrincipal,
   Principal.Principal<Staff>
@@ -100,9 +101,12 @@ const PatientRules = HospitalScope.resource(
   }
 )
 
-const PatientPolicy = Permission.policy(StaffPrincipal, {
-  rules: [PatientRules]
-})
+class PatientPolicy
+  extends Permission.Service<PatientPolicy>()("@jpowersdev/effect-permission/test/Views.test/PatientPolicy", {
+    principal: StaffPrincipal,
+    rules: [PatientRules]
+  })
+{}
 
 const makeStaff = (subject: string, overrides: Partial<Staff> = {}): Principal.Authenticated<Staff> =>
   Principal.make({
@@ -157,8 +161,7 @@ const TestLayer = PatientPolicy.layer.pipe(
 )
 
 const runAs =
-  (principal: Principal.Principal<Staff>) =>
-  <A, E>(effect: Effect.Effect<A, E, StaffPrincipal | Authorizer.Authorizer>) =>
+  (principal: Principal.Principal<Staff>) => <A, E>(effect: Effect.Effect<A, E, StaffPrincipal | PatientPolicy>) =>
     effect.pipe(Effect.provideService(StaffPrincipal, principal), Effect.provide(TestLayer))
 
 describe("Resource views", () => {
@@ -169,7 +172,7 @@ describe("Resource views", () => {
       const desk = makeStaff("u-desk", { roles: ["frontdesk"] })
 
       // Nurse treating pat-1 matches Clinical first (even though also billing), preserving class identity & stripping nested excess
-      const clinicalView = yield* PatientPolicy.require("patients:read", patient1).pipe(runAs(nurse))
+      const clinicalView = yield* PatientPolicy.use((p) => p.require("patients:read", patient1)).pipe(runAs(nurse))
       assert.strictEqual(clinicalView._tag, "Clinical")
       assert.isTrue(clinicalView instanceof PatientClinical)
       assert.isFalse("ssn" in clinicalView)
@@ -185,8 +188,9 @@ describe("Resource views", () => {
       const withRel = PatientPolicy.layer.pipe(
         Layer.provide(Authorizer.layerRelationsMemory([TreatingProvider.of("u-nurse2", "pat-2")]))
       )
-      const withOptional = yield* Effect.succeed(patient2).pipe(
-        Effect.flatMap(PatientPolicy.require("patients:read")),
+      const withOptional = yield* PatientPolicy.use((p) =>
+        Effect.succeed(patient2).pipe(Effect.flatMap(p.require("patients:read")))
+      ).pipe(
         Effect.provideService(StaffPrincipal, nurseOnPat2),
         Effect.provide(withRel)
       )
@@ -196,7 +200,7 @@ describe("Resource views", () => {
       }
 
       // Billing gets Billing struct without clinicalNotes or psychNotes, with normal Object.prototype
-      const billingView = yield* PatientPolicy.require("patients:read", patient1).pipe(runAs(billing))
+      const billingView = yield* PatientPolicy.use((p) => p.require("patients:read", patient1)).pipe(runAs(billing))
       assert.strictEqual(billingView._tag, "Billing")
       assert.strictEqual(Object.getPrototypeOf(billingView), Object.prototype)
       assert.strictEqual(typeof billingView.hasOwnProperty, "function")
@@ -211,7 +215,7 @@ describe("Resource views", () => {
       })
 
       // Frontdesk falls through to Summary
-      const summaryView = yield* PatientPolicy.require("patients:read", patient1).pipe(runAs(desk))
+      const summaryView = yield* PatientPolicy.use((p) => p.require("patients:read", patient1)).pipe(runAs(desk))
       assert.strictEqual(summaryView._tag, "Summary")
       assert.deepStrictEqual(summaryView as unknown, {
         _tag: "Summary",
@@ -228,7 +232,7 @@ describe("Resource views", () => {
       const desk = makeStaff("u-desk", { roles: ["frontdesk"] })
 
       // Different hospital fails scoped base check
-      const wrongHospital = yield* PatientPolicy.require("patients:read", patientOtherHospital).pipe(
+      const wrongHospital = yield* PatientPolicy.use((p) => p.require("patients:read", patientOtherHospital)).pipe(
         Effect.flip,
         runAs(nurse)
       )
@@ -238,7 +242,7 @@ describe("Resource views", () => {
       }
 
       // Scoped forbid overrides views
-      const forbidden = yield* PatientPolicy.require("patients:read", patient1).pipe(
+      const forbidden = yield* PatientPolicy.use((p) => p.require("patients:read", patient1)).pipe(
         Effect.flip,
         runAs(impersonating)
       )
@@ -248,7 +252,7 @@ describe("Resource views", () => {
       }
 
       // Strict views without fallback denies frontdesk
-      const noMatch = yield* PatientPolicy.require("patients:readStrict", patient1).pipe(
+      const noMatch = yield* PatientPolicy.use((p) => p.require("patients:readStrict", patient1)).pipe(
         Effect.flip,
         runAs(desk)
       )
@@ -256,17 +260,16 @@ describe("Resource views", () => {
       if (noMatch._tag === "PermissionDenied") {
         assert.strictEqual(noMatch.reason, "NoPermission")
       }
-      const canStrict = yield* PatientPolicy.can("patients:readStrict", patient1).pipe(runAs(desk))
+      const canStrict = yield* PatientPolicy.use((p) => p.can("patients:readStrict", patient1)).pipe(runAs(desk))
       assert.isFalse(canStrict)
     }))
 
   it.effect("supports data-last filter for piping viewed resource lists", () =>
     Effect.gen(function*() {
       const nurse = makeStaff("u-nurse", { roles: ["nurse"] })
-      const projected = yield* Effect.succeed([patient1, patient2, patientOtherHospital]).pipe(
-        Effect.flatMap(PatientPolicy.filter("patients:read")),
-        runAs(nurse)
-      )
+      const projected = yield* PatientPolicy.use((p) =>
+        Effect.succeed([patient1, patient2, patientOtherHospital]).pipe(Effect.flatMap(p.filter("patients:read")))
+      ).pipe(runAs(nurse))
       assert.deepStrictEqual(
         projected.map((item) => ({ _tag: item._tag, id: item.id })),
         [
@@ -315,20 +318,25 @@ describe("Resource views", () => {
           }
         })
       )
-      const DynamicPolicy = Permission.policy(StaffPrincipal, { rules: [DynamicRules] })
+      class DynamicPolicy
+        extends Permission.Service<DynamicPolicy>()("@jpowersdev/effect-permission/test/Views.test/DynamicPolicy", {
+          principal: StaffPrincipal,
+          rules: [DynamicRules]
+        })
+      {}
       const caller = makeStaff("u-1")
-      const run = <A, E>(effect: Effect.Effect<A, E, StaffPrincipal | Authorizer.Authorizer>) =>
+      const run = <A, E>(effect: Effect.Effect<A, E, StaffPrincipal | DynamicPolicy>) =>
         effect.pipe(Effect.provideService(StaffPrincipal, caller), Effect.provide(DynamicPolicy.layer))
 
-      const fallback = yield* DynamicPolicy.require("patients:unknownFallback", patient1).pipe(run)
+      const fallback = yield* DynamicPolicy.use((p) => p.require("patients:unknownFallback", patient1)).pipe(run)
       assert.strictEqual(fallback._tag, "Summary")
 
-      const skipped = yield* DynamicPolicy.require("patients:shortCircuit", patient1).pipe(run)
+      const skipped = yield* DynamicPolicy.use((p) => p.require("patients:shortCircuit", patient1)).pipe(run)
       assert.strictEqual(skipped._tag, "Summary")
       assert.strictEqual(secondViewRuns, 0)
 
       // Operational error in earlier view propagates instead of silently falling back
-      const unavailable = yield* DynamicPolicy.require("patients:failingEarlier", patient1).pipe(
+      const unavailable = yield* DynamicPolicy.use((p) => p.require("patients:failingEarlier", patient1)).pipe(
         Effect.flip,
         run
       )
@@ -339,6 +347,9 @@ describe("Resource views", () => {
     Effect.gen(function*() {
       const nurse = makeStaff("u-nurse", { roles: ["nurse"] })
       let checks = 0
+      const BaseAuthorizerLayer = Authorizer.layer(PatientPolicy).pipe(
+        Layer.provide(Authorizer.layerRelationsMemory([TreatingProvider.of("u-nurse", "pat-1")]))
+      )
       const CountingLayer = Authorizer.Authorizer.pipe(
         Effect.map((base) =>
           Authorizer.Authorizer.of({
@@ -350,13 +361,12 @@ describe("Resource views", () => {
           })
         ),
         Layer.effect(Authorizer.Authorizer),
-        Layer.provide(TestLayer)
+        Layer.provide(BaseAuthorizerLayer),
+        PatientPolicy.fromAuthorizer
       )
 
-      const results = yield* PatientPolicy.filter(
-        "patients:read",
-        [patient1, patientOtherHospital, patient2],
-        { concurrency: 2 }
+      const results = yield* PatientPolicy.use((p) =>
+        p.filter("patients:read", [patient1, patientOtherHospital, patient2], { concurrency: 2 })
       ).pipe(
         Effect.provideService(StaffPrincipal, nurse),
         Effect.provide(CountingLayer)
@@ -374,19 +384,19 @@ describe("Resource views", () => {
   it.effect("selects the first view for Principal.system and fails closed for malformed custom authorizers and layerUnsafeAllowAll", () =>
     Effect.gen(function*() {
       const sys = Principal.system("nightly-export")
-      const sysView = yield* PatientPolicy.require("patients:read", patient1).pipe(runAs(sys))
+      const sysView = yield* PatientPolicy.use((p) => p.require("patients:read", patient1)).pipe(runAs(sys))
       assert.strictEqual(sysView._tag, "Clinical")
       assert.isFalse("psychNotes" in sysView)
 
-      const sysPlan = yield* PatientPolicy.plan("patients:read").pipe(runAs(sys))
+      const sysPlan = yield* PatientPolicy.use((p) => p.plan("patients:read")).pipe(runAs(sys))
       assert.isTrue(Condition.isAlways(sysPlan))
 
       // layerUnsafeAllowAll returns bare allow without view -> fails closed with PermissionUnavailable
       const desk = makeStaff("u-desk")
-      const unsafeErr = yield* PatientPolicy.require("patients:read", patient1).pipe(
+      const unsafeErr = yield* PatientPolicy.use((p) => p.require("patients:read", patient1)).pipe(
         Effect.flip,
         Effect.provideService(StaffPrincipal, desk),
-        Effect.provide(Authorizer.layerUnsafeAllowAll)
+        Effect.provide(Authorizer.layerUnsafeAllowAll.pipe(PatientPolicy.fromAuthorizer))
       )
       assert.strictEqual(unsafeErr._tag, "PermissionUnavailable")
 
@@ -394,8 +404,8 @@ describe("Resource views", () => {
       const ValidCustom = Layer.succeed(Authorizer.Authorizer, {
         check: ({ action }) => Effect.succeed(Authorizer.allowView(action, "Summary")),
         plan: ({ action }) => Effect.succeed(Authorizer.allow(action))
-      })
-      const customOk = yield* PatientPolicy.require("patients:read", patient1).pipe(
+      }).pipe(PatientPolicy.fromAuthorizer)
+      const customOk = yield* PatientPolicy.use((p) => p.require("patients:read", patient1)).pipe(
         Effect.provideService(StaffPrincipal, desk),
         Effect.provide(ValidCustom)
       )
@@ -405,15 +415,15 @@ describe("Resource views", () => {
       const BadViewCustom = Layer.succeed(Authorizer.Authorizer, {
         check: ({ action }) => Effect.succeed(Authorizer.allowView(action, "NonExistent")),
         plan: ({ action }) => Effect.succeed(Authorizer.allow(action))
-      })
+      }).pipe(PatientPolicy.fromAuthorizer)
       const badOps: ReadonlyArray<
-        Effect.Effect<void, PermissionError.PermissionError, StaffPrincipal | Authorizer.Authorizer>
+        Effect.Effect<void, PermissionError.PermissionError, StaffPrincipal | PatientPolicy>
       > = [
-        PatientPolicy.require("patients:read", patient1).pipe(Effect.asVoid),
-        PatientPolicy.can("patients:read", patient1).pipe(Effect.asVoid),
-        PatientPolicy.decide("patients:read", patient1).pipe(Effect.asVoid),
-        PatientPolicy.filter("patients:read", [patient1]).pipe(Effect.asVoid),
-        PatientPolicy.explain("patients:read", patient1).pipe(Effect.asVoid)
+        PatientPolicy.use((p) => p.require("patients:read", patient1)).pipe(Effect.asVoid),
+        PatientPolicy.use((p) => p.can("patients:read", patient1)).pipe(Effect.asVoid),
+        PatientPolicy.use((p) => p.decide("patients:read", patient1)).pipe(Effect.asVoid),
+        PatientPolicy.use((p) => p.filter("patients:read", [patient1])).pipe(Effect.asVoid),
+        PatientPolicy.use((p) => p.explain("patients:read", patient1)).pipe(Effect.asVoid)
       ]
       for (const op of badOps) {
         const err = yield* op.pipe(
@@ -428,8 +438,8 @@ describe("Resource views", () => {
       const WrongActionCustom = Layer.succeed(Authorizer.Authorizer, {
         check: () => Effect.succeed(Authorizer.allowView("patients:readStrict", "Summary")),
         plan: ({ action }) => Effect.succeed(Authorizer.allow(action))
-      })
-      const wrongActionErr = yield* PatientPolicy.require("patients:read", patient1).pipe(
+      }).pipe(PatientPolicy.fromAuthorizer)
+      const wrongActionErr = yield* PatientPolicy.use((p) => p.require("patients:read", patient1)).pipe(
         Effect.flip,
         Effect.provideService(StaffPrincipal, desk),
         Effect.provide(WrongActionCustom)
@@ -437,16 +447,17 @@ describe("Resource views", () => {
       assert.strictEqual(wrongActionErr._tag, "PermissionUnavailable")
     }))
 
-  it.effect("rejects Policy.guard at runtime for view-bearing actions", () =>
+  it.effect("rejects policy.guard at runtime for view-bearing actions", () =>
     Effect.gen(function*() {
-      const policyAny = PatientPolicy as {
-        readonly guard: (
-          action: string,
-          resource: Patient
-        ) => <X, E, R>(effect: Effect.Effect<X, E, R>) => Effect.Effect<X, E, R>
-      }
-      const exit = yield* Effect.succeed(patient1).pipe(
-        policyAny.guard("patients:read", patient1),
+      const exit = yield* PatientPolicy.use((p) => {
+        const policyAny = p as unknown as {
+          readonly guard: (
+            action: string,
+            resource: Patient
+          ) => <X, E, R>(effect: Effect.Effect<X, E, R>) => Effect.Effect<X, E, R>
+        }
+        return Effect.succeed(patient1).pipe(policyAny.guard("patients:read", patient1))
+      }).pipe(
         runAs(makeStaff("u-desk")),
         Effect.exit
       )
@@ -462,14 +473,14 @@ describe("Resource views", () => {
       const billing = makeStaff("u-billing", { roles: ["billing"] })
 
       // readStrict has only nurse+treating and billing -> frontdesk folds to Condition.never
-      const deskStrictPlan = yield* PatientPolicy.plan("patients:readStrict").pipe(runAs(desk))
-      const deskPreflight = yield* PatientPolicy.preflight("patients:readStrict").pipe(runAs(desk))
+      const deskStrictPlan = yield* PatientPolicy.use((p) => p.plan("patients:readStrict")).pipe(runAs(desk))
+      const deskPreflight = yield* PatientPolicy.use((p) => p.preflight("patients:readStrict")).pipe(runAs(desk))
       assert.isTrue(Condition.isNever(deskStrictPlan))
       assert.isFalse(deskPreflight)
 
       // Billing matches Billing view -> plan folds to hospitalId === "h-1"
-      const billingStrictPlan = yield* PatientPolicy.plan("patients:readStrict").pipe(runAs(billing))
-      const billingPreflight = yield* PatientPolicy.preflight("patients:readStrict").pipe(runAs(billing))
+      const billingStrictPlan = yield* PatientPolicy.use((p) => p.plan("patients:readStrict")).pipe(runAs(billing))
+      const billingPreflight = yield* PatientPolicy.use((p) => p.preflight("patients:readStrict")).pipe(runAs(billing))
       assert.isFalse(Condition.isNever(billingStrictPlan))
       assert.isTrue(billingPreflight)
     }))
@@ -479,7 +490,7 @@ describe("Resource views", () => {
       const billing = makeStaff("u-billing", { roles: ["billing"] })
       const desk = makeStaff("u-desk", { roles: ["frontdesk"] })
 
-      const allowedExp = yield* PatientPolicy.explain("patients:read", patient1).pipe(runAs(billing))
+      const allowedExp = yield* PatientPolicy.use((p) => p.explain("patients:read", patient1)).pipe(runAs(billing))
       assert.strictEqual(allowedExp.source, "views")
       assert.strictEqual(allowedExp.decision._tag, "Allow")
       if (allowedExp.decision._tag === "Allow") {
@@ -499,7 +510,7 @@ describe("Resource views", () => {
       assert.include(formattedAllow, "[skipped] Summary")
 
       // Denied because no view matched
-      const deniedExp = yield* PatientPolicy.explain("patients:readStrict", patient1).pipe(runAs(desk))
+      const deniedExp = yield* PatientPolicy.use((p) => p.explain("patients:readStrict", patient1)).pipe(runAs(desk))
       assert.strictEqual(deniedExp.source, "views")
       assert.strictEqual(deniedExp.decision._tag, "Deny")
       assert.deepStrictEqual(
@@ -517,10 +528,14 @@ describe("Resource views", () => {
         logs.push(Array.isArray(message) ? message.map(String).join(" ") : String(message))
       })
       const LoggedLayer = Layer.mergeAll(
-        TestLayer.pipe(Authorizer.logDenials({ level: "Warn" })),
+        Authorizer.layer(PatientPolicy).pipe(
+          Authorizer.logDenials({ level: "Warn" }),
+          PatientPolicy.fromAuthorizer,
+          Layer.provide(Authorizer.layerRelationsMemory([TreatingProvider.of("u-nurse", "pat-1")]))
+        ),
         Logger.layer([captureLogger])
       )
-      const billingLogged = yield* PatientPolicy.require("patients:read", patient1).pipe(
+      const billingLogged = yield* PatientPolicy.use((p) => p.require("patients:read", patient1)).pipe(
         Effect.provideService(StaffPrincipal, billing),
         Effect.provide(LoggedLayer),
         Effect.provideService(References.MinimumLogLevel, "Info")
@@ -528,7 +543,7 @@ describe("Resource views", () => {
       assert.strictEqual(billingLogged._tag, "Billing")
       assert.strictEqual(logs.length, 0)
 
-      const deniedLogged = yield* PatientPolicy.require("patients:readStrict", patient1).pipe(
+      const deniedLogged = yield* PatientPolicy.use((p) => p.require("patients:readStrict", patient1)).pipe(
         Effect.flip,
         Effect.provideService(StaffPrincipal, desk),
         Effect.provide(LoggedLayer),
@@ -551,7 +566,7 @@ describe("Resource views", () => {
           return "LEAK_VALUE"
         }
       }
-      const getterExit = yield* PatientPolicy.require("patients:read", withGetter as any).pipe(
+      const getterExit = yield* PatientPolicy.use((p) => p.require("patients:read", withGetter as any)).pipe(
         runAs(makeStaff("u-desk")),
         Effect.exit
       )
@@ -572,10 +587,11 @@ describe("Resource views", () => {
           }
         }
       })
-      const nestedGetterExit = yield* PatientPolicy.require("patients:read", nestedGetterPatient as any).pipe(
-        runAs(makeStaff("u-nurse", { roles: ["nurse"] })),
-        Effect.exit
-      )
+      const nestedGetterExit = yield* PatientPolicy.use((p) => p.require("patients:read", nestedGetterPatient as any))
+        .pipe(
+          runAs(makeStaff("u-nurse", { roles: ["nurse"] })),
+          Effect.exit
+        )
       assert.isTrue(Exit.isFailure(nestedGetterExit))
       assert.isFalse(nestedGetterRan)
       if (Exit.isFailure(nestedGetterExit)) {
@@ -589,7 +605,7 @@ describe("Resource views", () => {
         initials: patient1.initials,
         ssn: "SUPER_SECRET_SSN"
       }
-      const invalidExit = yield* PatientPolicy.require("patients:read", invalidResource as any).pipe(
+      const invalidExit = yield* PatientPolicy.use((p) => p.require("patients:read", invalidResource as any)).pipe(
         runAs(makeStaff("u-desk")),
         Effect.exit
       )
@@ -647,7 +663,12 @@ describe("Resource views", () => {
         ]
       }
     }))
-    const CompoundPolicy = Permission.policy(StaffPrincipal, { rules: [CompoundRules] })
+    class CompoundPolicy
+      extends Permission.Service<CompoundPolicy>()("@jpowersdev/effect-permission/test/Views.test/CompoundPolicy", {
+        principal: StaffPrincipal,
+        rules: [CompoundRules]
+      })
+    {}
     const compoundText = PermissionMap.format(CompoundPolicy)
     assert.include(
       compoundText,
@@ -681,23 +702,28 @@ describe("Resource views", () => {
       const PlainRules = Permission.resource(StaffPrincipal, "patients", Patient, () => ({
         archive: Condition.always
       }))
-      const PlainPolicy = Permission.policy(StaffPrincipal, { rules: [PlainRules] })
+      class PlainPolicy
+        extends Permission.Service<PlainPolicy>()("@jpowersdev/effect-permission/test/Views.test/PlainPolicy", {
+          principal: StaffPrincipal,
+          rules: [PlainRules]
+        })
+      {}
       const desk = makeStaff("u-desk")
 
       // View selected for a plain action fails closed across require, filter, guard, can, decide, explain
       const ViewOnPlainAuthorizer = Layer.succeed(Authorizer.Authorizer, {
         check: ({ action }) => Effect.succeed(Authorizer.allowView(action, "Summary")),
         plan: ({ action }) => Effect.succeed(Authorizer.allow(action))
-      })
+      }).pipe(PlainPolicy.fromAuthorizer)
       const plainOps: ReadonlyArray<
-        Effect.Effect<void, PermissionError.PermissionError, StaffPrincipal | Authorizer.Authorizer>
+        Effect.Effect<void, PermissionError.PermissionError, StaffPrincipal | PlainPolicy>
       > = [
-        PlainPolicy.require("patients:archive", patient1).pipe(Effect.asVoid),
-        PlainPolicy.filter("patients:archive", [patient1]).pipe(Effect.asVoid),
-        Effect.void.pipe(PlainPolicy.guard("patients:archive", patient1)),
-        PlainPolicy.can("patients:archive", patient1).pipe(Effect.asVoid),
-        PlainPolicy.decide("patients:archive", patient1).pipe(Effect.asVoid),
-        PlainPolicy.explain("patients:archive", patient1).pipe(Effect.asVoid)
+        PlainPolicy.use((p) => p.require("patients:archive", patient1)).pipe(Effect.asVoid),
+        PlainPolicy.use((p) => p.filter("patients:archive", [patient1])).pipe(Effect.asVoid),
+        PlainPolicy.use((p) => Effect.void.pipe(p.guard("patients:archive", patient1))),
+        PlainPolicy.use((p) => p.can("patients:archive", patient1)).pipe(Effect.asVoid),
+        PlainPolicy.use((p) => p.decide("patients:archive", patient1)).pipe(Effect.asVoid),
+        PlainPolicy.use((p) => p.explain("patients:archive", patient1)).pipe(Effect.asVoid)
       ]
       for (const op of plainOps) {
         const err = yield* op.pipe(
@@ -715,21 +741,21 @@ describe("Resource views", () => {
           Authorizer.allowView("patients:archive", "Summary")
         ]
       ) {
-        const BadPlanAuthorizer = Layer.succeed(Authorizer.Authorizer, {
+        const BadPlanPolicyLayer = Layer.succeed(Authorizer.Authorizer, {
           check: ({ action }) => Effect.succeed(Authorizer.allow(action)),
           plan: () => Effect.succeed(badPlan)
-        })
-        const planErr = yield* PlainPolicy.plan("patients:archive").pipe(
+        }).pipe(PlainPolicy.fromAuthorizer)
+        const planErr = yield* PlainPolicy.use((p) => p.plan("patients:archive")).pipe(
           Effect.flip,
           Effect.provideService(StaffPrincipal, desk),
-          Effect.provide(BadPlanAuthorizer)
+          Effect.provide(BadPlanPolicyLayer)
         )
         assert.strictEqual(planErr._tag, "PermissionUnavailable")
 
-        const preflightErr = yield* PlainPolicy.preflight("patients:archive").pipe(
+        const preflightErr = yield* PlainPolicy.use((p) => p.preflight("patients:archive")).pipe(
           Effect.flip,
           Effect.provideService(StaffPrincipal, desk),
-          Effect.provide(BadPlanAuthorizer)
+          Effect.provide(BadPlanPolicyLayer)
         )
         assert.strictEqual(preflightErr._tag, "PermissionUnavailable")
 
@@ -753,7 +779,7 @@ describe("Resource views", () => {
           (handlers) => handlers.handle("archive", () => Effect.succeed("ok"))
         )
         const MiddlewareLayer = PermissionMiddleware.layer(AuthMiddleware, Api).pipe(
-          Layer.provide(BadPlanAuthorizer)
+          Layer.provide(BadPlanPolicyLayer)
         )
         const TestHttpServices = Layer.mergeAll(Path.layer, Etag.layerWeak, HttpPlatform.layer).pipe(
           Layer.provideMerge(FileSystem.layerNoop({}))
@@ -779,22 +805,29 @@ describe("Resource views", () => {
             ? { check: Condition.always, views }
             : { check: Condition.always }
         }))
-        return Permission.policy(StaffPrincipal, { rules: [Rules] })
+        class CondPolicy extends Permission.Service<CondPolicy>()(
+          `@jpowersdev/effect-permission/test/Views.test/CondPolicy/${useViews}`,
+          {
+            principal: StaffPrincipal,
+            rules: [Rules]
+          }
+        ) {}
+        return CondPolicy
       }
       const desk = makeStaff("u-desk")
 
-      const viewPolicy = makePolicy(true)
-      const projected = yield* viewPolicy.require("patients:read", patient1).pipe(
+      const ViewPolicy = makePolicy(true)
+      const projected = yield* ViewPolicy.use((p) => p.require("patients:read", patient1)).pipe(
         Effect.provideService(StaffPrincipal, desk),
-        Effect.provide(viewPolicy.layer)
+        Effect.provide(ViewPolicy.layer)
       )
       assert.strictEqual(projected._tag, "Summary")
       assert.isFalse("ssn" in projected)
 
-      const plainPolicy = makePolicy(false)
-      const raw = yield* plainPolicy.require("patients:read", patient1).pipe(
+      const PlainPolicy = makePolicy(false)
+      const raw = yield* PlainPolicy.use((p) => p.require("patients:read", patient1)).pipe(
         Effect.provideService(StaffPrincipal, desk),
-        Effect.provide(plainPolicy.layer)
+        Effect.provide(PlainPolicy.layer)
       )
       assert.strictEqual(raw._tag, "Patient")
       if (raw._tag === "Patient") {
@@ -872,9 +905,14 @@ describe("Resource views", () => {
           views: [{ schema: LiteralTagView, when: Condition.always }]
         }
       }))
-      const NestedPolicy = Permission.policy(StaffPrincipal, { rules: [NestedRules] })
+      class NestedPolicy
+        extends Permission.Service<NestedPolicy>()("@jpowersdev/effect-permission/test/Views.test/NestedPolicy", {
+          principal: StaffPrincipal,
+          rules: [NestedRules]
+        })
+      {}
       const desk = makeStaff("u-desk")
-      const runNested = <A, E>(effect: Effect.Effect<A, E, StaffPrincipal | Authorizer.Authorizer>) =>
+      const runNested = <A, E>(effect: Effect.Effect<A, E, StaffPrincipal | NestedPolicy>) =>
         effect.pipe(Effect.provideService(StaffPrincipal, desk), Effect.provide(NestedPolicy.layer))
 
       const rec = RecordWithNested.make({
@@ -894,7 +932,7 @@ describe("Resource views", () => {
         opaque: { passthrough: true },
         requiredWithDefault: "REAL"
       })
-      const projected = yield* NestedPolicy.require("records:read", rec).pipe(runNested)
+      const projected = yield* NestedPolicy.use((p) => p.require("records:read", rec)).pipe(runNested)
       assert.strictEqual(projected._tag, "LiteralTagView")
       assert.deepStrictEqual(projected.meta, {})
       assert.isTrue(projected.emptyObj instanceof EmptyClass)
@@ -926,7 +964,10 @@ describe("Resource views", () => {
           Object.assign({}, rec, { listEmpty: [fnWithSecret] })
         ]
       ) {
-        const badExit = yield* NestedPolicy.require("records:read", badMeta as any).pipe(runNested, Effect.exit)
+        const badExit = yield* NestedPolicy.use((p) => p.require("records:read", badMeta as any)).pipe(
+          runNested,
+          Effect.exit
+        )
         assert.isTrue(Exit.isFailure(badExit))
         if (Exit.isFailure(badExit)) {
           assert.isFalse(String(badExit.cause).includes("FN_SECRET"))
@@ -998,8 +1039,14 @@ describe("Resource views", () => {
       const UnionEmptyRules = Permission.resource(StaffPrincipal, "records", UnionHost, () => ({
         read: { views: [{ schema: UnionEmptyView, when: Condition.always }] }
       }))
-      const UnionEmptyPolicy = Permission.policy(StaffPrincipal, { rules: [UnionEmptyRules] })
-      const runUnion = <A, E>(effect: Effect.Effect<A, E, StaffPrincipal | Authorizer.Authorizer>) =>
+      class UnionEmptyPolicy extends Permission.Service<UnionEmptyPolicy>()(
+        "@jpowersdev/effect-permission/test/Views.test/UnionEmptyPolicy",
+        {
+          principal: StaffPrincipal,
+          rules: [UnionEmptyRules]
+        }
+      ) {}
+      const runUnion = <A, E>(effect: Effect.Effect<A, E, StaffPrincipal | UnionEmptyPolicy>) =>
         effect.pipe(Effect.provideService(StaffPrincipal, desk), Effect.provide(UnionEmptyPolicy.layer))
 
       const now = new Date("2026-01-01T00:00:00.000Z")
@@ -1017,7 +1064,7 @@ describe("Resource views", () => {
       }
 
       // Valid refined string (nested NullOr(Union)), discriminated union, Date across all union shapes all succeed
-      const uStr = yield* UnionEmptyPolicy.require("records:read", baseUnion).pipe(runUnion)
+      const uStr = yield* UnionEmptyPolicy.use((p) => p.require("records:read", baseUnion)).pipe(runUnion)
       assert.strictEqual(uStr.payload, "0123456789")
       assert.deepStrictEqual(uStr.tagged, { kind: "b", data: "hello" })
       assert.deepStrictEqual(uStr.multiArr, [now])
@@ -1026,43 +1073,50 @@ describe("Resource views", () => {
       assert.deepStrictEqual(uStr.dateInner, { kind: "a", when: now })
       assert.strictEqual(uStr.dateNested, now)
 
-      const uNull = yield* UnionEmptyPolicy.require("records:read", {
-        ...baseUnion,
-        payload: null,
-        tagged: { kind: "b", data: null },
-        structOrDate: { a: "ok", extra: "LEAK" },
-        recordOverlap: { x: { v: "ok", extra: "LEAK" } }
-      }).pipe(runUnion)
+      const uNull = yield* UnionEmptyPolicy.use((p) =>
+        p.require("records:read", {
+          ...baseUnion,
+          payload: null,
+          tagged: { kind: "b", data: null },
+          structOrDate: { a: "ok", extra: "LEAK" },
+          recordOverlap: { x: { v: "ok", extra: "LEAK" } }
+        })
+      ).pipe(runUnion)
       assert.strictEqual(uNull.payload, null)
       assert.deepStrictEqual(uNull.tagged, { kind: "b", data: null })
       assert.deepStrictEqual(uNull.structOrDate, { a: "ok" })
       assert.deepStrictEqual(uNull.recordOverlap, { x: { v: "ok" } })
 
-      const uUndef = yield* UnionEmptyPolicy.require("records:read", {
-        ...baseUnion,
-        tagged: { kind: "b", data: undefined }
-      }).pipe(runUnion)
+      const uUndef = yield* UnionEmptyPolicy.use((p) =>
+        p.require("records:read", {
+          ...baseUnion,
+          tagged: { kind: "b", data: undefined }
+        })
+      ).pipe(runUnion)
       assert.deepStrictEqual(uUndef.tagged, { kind: "b", data: undefined })
 
-      const uObj = yield* UnionEmptyPolicy.require("records:read", {
-        ...baseUnion,
-        payload: { secret: "stripped" },
-        tagged: { kind: "a", data: { v: "ok", extra: "LEAK" } }
-      }).pipe(runUnion)
+      const uObj = yield* UnionEmptyPolicy.use((p) =>
+        p.require("records:read", {
+          ...baseUnion,
+          payload: { secret: "stripped" },
+          tagged: { kind: "a", data: { v: "ok", extra: "LEAK" } }
+        })
+      ).pipe(runUnion)
       assert.deepStrictEqual(uObj.payload, {})
       assert.deepStrictEqual(uObj.tagged, { kind: "a", data: { v: "ok" } })
 
       // Short string fails refinement instead of falling into Struct({})
-      const shortStrExit = yield* UnionEmptyPolicy.require("records:read", {
-        ...baseUnion,
-        payload: "small"
-      }).pipe(runUnion, Effect.exit)
+      const shortStrExit = yield* UnionEmptyPolicy.use((p) =>
+        p.require("records:read", {
+          ...baseUnion,
+          payload: "small"
+        })
+      ).pipe(runUnion, Effect.exit)
       assert.isTrue(Exit.isFailure(shortStrExit))
 
       // Function fails closed
-      const unionFnExit = yield* UnionEmptyPolicy.require(
-        "records:read",
-        { ...baseUnion, payload: fnWithSecret } as any
+      const unionFnExit = yield* UnionEmptyPolicy.use((p) =>
+        p.require("records:read", { ...baseUnion, payload: fnWithSecret } as any)
       ).pipe(runUnion, Effect.exit)
       assert.isTrue(Exit.isFailure(unionFnExit))
 
@@ -1077,10 +1131,12 @@ describe("Resource views", () => {
           return "DATE_GETTER_SECRET"
         }
       })
-      const dateGetterExit = yield* UnionEmptyPolicy.require("records:read", {
-        ...baseUnion,
-        structOrDate: dateWithGetter
-      }).pipe(runUnion, Effect.exit)
+      const dateGetterExit = yield* UnionEmptyPolicy.use((p) =>
+        p.require("records:read", {
+          ...baseUnion,
+          structOrDate: dateWithGetter
+        })
+      ).pipe(runUnion, Effect.exit)
       assert.isTrue(Exit.isFailure(dateGetterExit))
       assert.isFalse(dateGetterRan)
 
@@ -1091,10 +1147,12 @@ describe("Resource views", () => {
           return "INHERITED_DATE_SECRET"
         }
       }
-      const inheritedDateExit = yield* UnionEmptyPolicy.require("records:read", {
-        ...baseUnion,
-        structOrDate: new DateWithInheritedGetter(0)
-      }).pipe(runUnion, Effect.exit)
+      const inheritedDateExit = yield* UnionEmptyPolicy.use((p) =>
+        p.require("records:read", {
+          ...baseUnion,
+          structOrDate: new DateWithInheritedGetter(0)
+        })
+      ).pipe(runUnion, Effect.exit)
       assert.isTrue(Exit.isFailure(inheritedDateExit))
       assert.isFalse(inheritedDateGetterRan)
 
@@ -1116,7 +1174,13 @@ describe("Resource views", () => {
       const NestedDateRules = Permission.resource(StaffPrincipal, "nd", NestedDateHost, () => ({
         read: { views: [{ schema: NestedDateView, when: Condition.always }] }
       }))
-      const NestedDatePolicy = Permission.policy(StaffPrincipal, { rules: [NestedDateRules] })
+      class NestedDatePolicy extends Permission.Service<NestedDatePolicy>()(
+        "@jpowersdev/effect-permission/test/Views.test/NestedDatePolicy",
+        {
+          principal: StaffPrincipal,
+          rules: [NestedDateRules]
+        }
+      ) {}
       const dateWithNestedInherited = Object.assign(new Date(0), {
         a: Object.create({
           get v() {
@@ -1125,12 +1189,14 @@ describe("Resource views", () => {
           }
         })
       })
-      const nestedInheritedExit = yield* NestedDatePolicy.require("nd:read", {
-        _tag: "NestedDateHost",
-        id: "1",
-        item: dateWithNestedInherited,
-        arrDecl: []
-      }).pipe(
+      const nestedInheritedExit = yield* NestedDatePolicy.use((p) =>
+        p.require("nd:read", {
+          _tag: "NestedDateHost",
+          id: "1",
+          item: dateWithNestedInherited,
+          arrDecl: []
+        })
+      ).pipe(
         Effect.provideService(StaffPrincipal, desk),
         Effect.provide(NestedDatePolicy.layer),
         Effect.exit
@@ -1149,12 +1215,14 @@ describe("Resource views", () => {
           return "DECL_ARR_SECRET"
         }
       })
-      const declArrExit = yield* NestedDatePolicy.require("nd:read", {
-        _tag: "NestedDateHost",
-        id: "2",
-        item: now,
-        arrDecl: declArrWithGetter
-      }).pipe(
+      const declArrExit = yield* NestedDatePolicy.use((p) =>
+        p.require("nd:read", {
+          _tag: "NestedDateHost",
+          id: "2",
+          item: now,
+          arrDecl: declArrWithGetter
+        })
+      ).pipe(
         Effect.provideService(StaffPrincipal, desk),
         Effect.provide(NestedDatePolicy.layer),
         Effect.exit
@@ -1205,17 +1273,24 @@ describe("Resource views", () => {
       const RecursiveRules = Permission.resource(StaffPrincipal, "rec", RecursiveHost, () => ({
         read: { views: [{ schema: RecursiveView, when: Condition.always }] }
       }))
-      const RecursivePolicy = Permission.policy(StaffPrincipal, { rules: [RecursiveRules] })
+      class RecursivePolicy
+        extends Permission.Service<RecursivePolicy>()("@jpowersdev/effect-permission/test/Views.test/RecursivePolicy", {
+          principal: StaffPrincipal,
+          rules: [RecursiveRules]
+        })
+      {}
       let deepExpr: ExprRaw = { op: "lit", v: "leaf", secret: "LEAK" }
       for (let i = 0; i < 25; i++) {
         deepExpr = { op: i % 2 === 0 ? "and" : "or", left: deepExpr, secret: `LEAK_${i}` }
       }
-      const projectedRec = yield* RecursivePolicy.require("rec:read", {
-        _tag: "RecursiveHost",
-        id: "r-deep",
-        expr: deepExpr,
-        repeatedPrim: "ok"
-      }).pipe(
+      const projectedRec = yield* RecursivePolicy.use((p) =>
+        p.require("rec:read", {
+          _tag: "RecursiveHost",
+          id: "r-deep",
+          expr: deepExpr,
+          repeatedPrim: "ok"
+        })
+      ).pipe(
         Effect.provideService(StaffPrincipal, desk),
         Effect.provide(RecursivePolicy.layer)
       )
@@ -1232,18 +1307,20 @@ describe("Resource views", () => {
 
       // Overlapping key between Struct and Record rejects nested getter without executing it
       let recordOverlapGetterRan = false
-      const recordOverlapExit = yield* UnionEmptyPolicy.require("records:read", {
-        ...baseUnion,
-        recordOverlap: {
-          x: {
-            extra: "LEAK",
-            get v() {
-              recordOverlapGetterRan = true
-              return "RECORD_OVERLAP_SECRET"
+      const recordOverlapExit = yield* UnionEmptyPolicy.use((p) =>
+        p.require("records:read", {
+          ...baseUnion,
+          recordOverlap: {
+            x: {
+              extra: "LEAK",
+              get v() {
+                recordOverlapGetterRan = true
+                return "RECORD_OVERLAP_SECRET"
+              }
             }
           }
-        }
-      }).pipe(runUnion, Effect.exit)
+        })
+      ).pipe(runUnion, Effect.exit)
       assert.isTrue(Exit.isFailure(recordOverlapExit))
       assert.isFalse(recordOverlapGetterRan)
 
@@ -1258,25 +1335,29 @@ describe("Resource views", () => {
           return "ARR_INDEX_SECRET"
         }
       })
-      const arrIndexExit = yield* UnionEmptyPolicy.require("records:read", {
-        ...baseUnion,
-        multiArr: arrWithIndexGetter
-      }).pipe(runUnion, Effect.exit)
+      const arrIndexExit = yield* UnionEmptyPolicy.use((p) =>
+        p.require("records:read", {
+          ...baseUnion,
+          multiArr: arrWithIndexGetter
+        })
+      ).pipe(runUnion, Effect.exit)
       assert.isTrue(Exit.isFailure(arrIndexExit))
       assert.isFalse(arrIndexGetterRan)
 
       // Multi-array union rejects nested struct getter without executing it
       let multiArrGetterRan = false
-      const multiArrExit = yield* UnionEmptyPolicy.require("records:read", {
-        ...baseUnion,
-        multiArr: [{
-          secretNote: "MULTI_ARR_SECRET",
-          get phone() {
-            multiArrGetterRan = true
-            return "MULTI_ARR_SECRET"
-          }
-        }]
-      }).pipe(runUnion, Effect.exit)
+      const multiArrExit = yield* UnionEmptyPolicy.use((p) =>
+        p.require("records:read", {
+          ...baseUnion,
+          multiArr: [{
+            secretNote: "MULTI_ARR_SECRET",
+            get phone() {
+              multiArrGetterRan = true
+              return "MULTI_ARR_SECRET"
+            }
+          }]
+        })
+      ).pipe(runUnion, Effect.exit)
       assert.isTrue(Exit.isFailure(multiArrExit))
       assert.isFalse(multiArrGetterRan)
 
@@ -1294,7 +1375,7 @@ describe("Resource views", () => {
         contactExpando: ContactPubClass.make({ phone: "555" }),
         opaque: null
       }
-      const missingExit = yield* NestedPolicy.require("records:read", missingRequired as any).pipe(
+      const missingExit = yield* NestedPolicy.use((p) => p.require("records:read", missingRequired as any)).pipe(
         runNested,
         Effect.exit
       )
@@ -1312,7 +1393,10 @@ describe("Resource views", () => {
           return Reflect.getOwnPropertyDescriptor(_target, prop)
         }
       })
-      const proxyExit = yield* NestedPolicy.require("records:read", throwingProxy).pipe(runNested, Effect.exit)
+      const proxyExit = yield* NestedPolicy.use((p) => p.require("records:read", throwingProxy)).pipe(
+        runNested,
+        Effect.exit
+      )
       assert.isTrue(Exit.isFailure(proxyExit))
       if (Exit.isFailure(proxyExit)) {
         assert.include(String(proxyExit.cause), `failed to read property "id"`)
@@ -1333,8 +1417,13 @@ describe("Resource views", () => {
           read: { views: [{ schema: BadMakeSchema, when: Condition.always }] }
         })
       )
-      const BadMakePolicy = Permission.policy(StaffPrincipal, { rules: [BadMakeRules] })
-      const badTagExit = yield* BadMakePolicy.require("records:read", rec).pipe(
+      class BadMakePolicy
+        extends Permission.Service<BadMakePolicy>()("@jpowersdev/effect-permission/test/Views.test/BadMakePolicy", {
+          principal: StaffPrincipal,
+          rules: [BadMakeRules]
+        })
+      {}
+      const badTagExit = yield* BadMakePolicy.use((p) => p.require("records:read", rec)).pipe(
         Effect.provideService(StaffPrincipal, desk),
         Effect.provide(BadMakePolicy.layer),
         Effect.exit

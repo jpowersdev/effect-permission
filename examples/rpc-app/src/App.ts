@@ -8,10 +8,11 @@ import { ReleasesHandlersLive } from "./handlers/ReleasesHandlers.ts"
 import { AuthenticatorLive, SessionRpcMiddlewareLive } from "./services/Authenticator.ts"
 import { initialMemberships, WorkspaceStoreLive } from "./services/WorkspaceStore.ts"
 
-const AuthorizationLive = PermissionMiddleware.layer(AuthorizeRpcMiddleware, AppRpcs).pipe(
-  Layer.provide(Policy.layer),
+const PolicyLive = Policy.layer.pipe(
   Layer.provide(Authorizer.layerRelationsMemory(initialMemberships))
 )
+
+const AuthorizationLive = PermissionMiddleware.layer(AuthorizeRpcMiddleware, AppRpcs)
 
 const HandlersLive = Layer.mergeAll(ProjectsHandlersLive, ReleasesHandlersLive).pipe(
   Layer.provide(WorkspaceStoreLive)
@@ -23,4 +24,6 @@ const SessionLive = SessionRpcMiddlewareLive.pipe(Layer.provideMerge(Authenticat
  * Complete server layer for `AppRpcs`: validates at startup that every RPC in
  * `AppRpcs` is annotated and guarded by `AuthorizeRpcMiddleware`.
  */
-export const AppLayer = Layer.mergeAll(HandlersLive, AuthorizationLive, SessionLive)
+export const AppLayer = Layer.mergeAll(HandlersLive, AuthorizationLive, SessionLive).pipe(
+  Layer.provide(PolicyLive)
+)
