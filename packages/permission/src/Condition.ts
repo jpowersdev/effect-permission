@@ -41,7 +41,9 @@ import * as Predicate from "effect/Predicate"
 import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import type * as Types from "effect/Types"
+import type * as Authorizer from "./Authorizer.ts"
 import * as InternalRef from "./internal/ref.ts"
+import { RelationsKey } from "./internal/relations.ts"
 import type * as PermissionError from "./PermissionError.ts"
 import * as Principal from "./Principal.ts"
 
@@ -223,39 +225,10 @@ export interface RelationTuple {
   readonly object: unknown
 }
 
-/**
- * Answers relation lookups for `Authorizer.layer`.
- *
- * @stability experimental
- * @category models
- * @since 0.6.0
- */
-export interface RelationStore {
-  readonly has: (
-    relation: Relation<any, any>,
-    subject: unknown,
-    object: unknown
-  ) => Effect.Effect<boolean, PermissionError.PermissionUnavailable>
-}
-
-/**
- * The relation store service required by `Authorizer.layer` whenever rules use
- * `Condition.related`.
- *
- * **Details**
- *
- * Provide one with `Authorizer.layerRelationsMemory` or your own
- * database-backed store. Rules that do not use `Condition.related` do not
- * require this service.
- *
- * @stability experimental
- * @category services
- * @since 0.6.0
- */
-export class Relations extends Context.Service<Relations, RelationStore>()(
-  // @effect-diagnostics-next-line deterministicKeys:off
-  "@jpowersdev/effect-permission/Authorizer/Relations"
-) {}
+// `Authorizer.Relations`, looked up by key: importing the class would be a
+// runtime import cycle.
+// @effect-diagnostics-next-line serviceNotAsClass:off
+const Relations = Context.Service<Authorizer.Relations, Authorizer.RelationStore>(RelationsKey)
 
 /**
  * Declares a relation between subjects and objects.
@@ -698,8 +671,9 @@ export const isNotNull = (value: Operand<unknown>): Condition => not(isNull(valu
  * **Details**
  *
  * A bare optional reference is unknown when it is missing, and `forbid` treats
- * unknown as forbidden, so an unset flag would deny everyone. This is SQL's
- * `IS TRUE`, which is never unknown.
+ * unknown as forbidden, so an unset flag would deny everyone. `forbid` rejects
+ * one at compile time, but not when it is inside a combinator such as `or`. This
+ * is SQL's `IS TRUE`, which is never unknown.
  *
  * **Example** (Forbidding on an optional flag)
  *
@@ -993,7 +967,7 @@ export const related = <Subject, Object, S = NoInfer<Subject>, O = NoInfer<Objec
   relation: Relation<Subject, Object>,
   subject: Operand<S> & Operand<NoInfer<ComparableType<Subject, S>>>,
   object: Operand<O> & Operand<NoInfer<ComparableType<Object, O>>>
-): Condition<Relations> => make<Related>({ _tag: "Related", relation, subject, object })
+): Condition<Authorizer.Relations> => make<Related>({ _tag: "Related", relation, subject, object })
 
 /**
  * Creates a condition from an effect that receives the real principal and
@@ -1501,7 +1475,7 @@ export const evaluate: {
   ) => Effect.Effect<
     boolean,
     NoInfer<E> | CustomConditionError | PermissionError.PermissionUnavailable,
-    Exclude<R, Relations> | NoInfer<R2>
+    Exclude<R, Authorizer.Relations> | NoInfer<R2>
   >
   (options: {
     readonly principal: unknown
@@ -1528,7 +1502,7 @@ export const evaluate: {
   ): Effect.Effect<
     boolean,
     NoInfer<E> | CustomConditionError | PermissionError.PermissionUnavailable,
-    Exclude<R, Relations> | NoInfer<R2>
+    Exclude<R, Authorizer.Relations> | NoInfer<R2>
   >
   <R>(
     self: Condition<R>,
@@ -1643,7 +1617,7 @@ export const explain: {
   ) => Effect.Effect<
     Explanation,
     NoInfer<E> | CustomConditionError | PermissionError.PermissionUnavailable,
-    Exclude<R, Relations> | NoInfer<R2>
+    Exclude<R, Authorizer.Relations> | NoInfer<R2>
   >
   (options: {
     readonly principal: unknown
@@ -1674,7 +1648,7 @@ export const explain: {
   ): Effect.Effect<
     Explanation,
     NoInfer<E> | CustomConditionError | PermissionError.PermissionUnavailable,
-    Exclude<R, Relations> | NoInfer<R2>
+    Exclude<R, Authorizer.Relations> | NoInfer<R2>
   >
   <R>(
     self: Condition<R>,

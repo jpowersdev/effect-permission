@@ -121,7 +121,7 @@ In a rule like `Condition.or(principal.attributes.isAdmin, Condition.contains(pr
 
 ### Credential limits
 
-Use compile-time checked `Policy.limit` (or `Principal.withLimit` for dynamic scopes decoded from a JWT or database at runtime) to narrow a credential like a read-only API key or single-purpose token:
+Use `Policy.limit` to narrow a credential like a read-only API key or single-purpose token:
 
 ```ts
 import { pipe } from "effect"
@@ -154,7 +154,7 @@ Rules are written with inspectable `Condition` expressions rather than opaque pr
 
 Conditions follow SQL three-valued logic so in-memory checks and query compilers agree: comparing `null` or `undefined` produces unknown, `not(unknown)` is unknown, and unknown never passes (including `forbid` rules, which fail closed when unknown). Comparisons reject mismatched branded IDs at compile time while still accepting plain literals.
 
-A missing optional flag is unknown, so `forbid: principal.attributes.isReadOnly` denies everyone who doesn't have the flag set. Use `Condition.isTrue(principal.attributes.isReadOnly)` when missing means false.
+`forbid` doesn't accept an optional flag directly: a missing flag is unknown, so it would deny everyone who doesn't have it set. Use `Condition.isTrue(principal.attributes.isReadOnly)` when missing means false. The compiler can't see inside `Condition.or` and other combinators, so wrap optional flags there too.
 
 ### Comparisons and combinators
 
@@ -313,6 +313,22 @@ class Policy extends Permission.Service<Policy>()("app/Policy", {
 }) {}
 ```
 
+Pipe a rule set into `Permission.forbid` when most of its actions share the same `forbid`. Actions added later are covered too, unless they're listed in `except`:
+
+```ts
+const { attributes: caller } = Principal.refs(CurrentPrincipal)
+
+const ProjectRules = Permission.resource(CurrentPrincipal, "projects", Project, ({ resource: project }) => ({
+  read: Condition.eq(project.orgId, caller.orgId),
+  update: Condition.eq(project.orgId, caller.orgId),
+  delete: Condition.and(Condition.eq(project.orgId, caller.orgId), caller.isAdmin)
+})).pipe(
+  Permission.forbid(caller.isImpersonating, { except: ["read"] })
+)
+```
+
+If a `forbid` has no exceptions, such as a suspended account, put it on `Permission.scoped` so it covers every action on every resource in the scope. An action's own `forbid` and the scope's still apply to actions listed in `except`.
+
 ### Enforcing rules in services and handlers
 
 Yield `Policy` once when constructing a domain service or handler group (`const policy = yield* Policy`). The underlying `Authorizer` is captured during layer construction, so every check method requires only `CurrentPrincipal` in `R`:
@@ -375,11 +391,11 @@ const makeDocumentService = Effect.gen(function*() {
 
 ### Telling a client what to show
 
-`policy.allowed` lists every action the caller could perform, and `Policy.Action` is the schema for their names. Together they make an endpoint a UI can use to decide which screens and buttons to offer:
+`policy.allowed` lists every action the caller could perform, and `Policy.ActionName` is the schema for their names. Together they make an endpoint a UI can use to decide which screens and buttons to offer:
 
 ```ts
 class Permissions extends Schema.Class<Permissions>("Permissions")({
-  allowed: Schema.Array(Policy.Action)
+  allowed: Schema.Array(Policy.ActionName)
 }) {}
 
 const getPermissions = policy.allowed.pipe(

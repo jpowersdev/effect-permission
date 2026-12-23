@@ -63,19 +63,15 @@ export const ProjectRules = OrgPermission.resource(
     const read = inWorkspace(project.workspaceId)
     return {
       read,
-      create: {
-        check: isWorkspaceManager(project.workspaceId),
-        forbid: isImpersonating
-      },
-      update: {
-        check: read.pipe(
-          Condition.and(Condition.eq(project.archived, false)),
-          Condition.and(isWorkspaceManager(project.workspaceId))
-        ),
-        forbid: isImpersonating
-      }
+      create: isWorkspaceManager(project.workspaceId),
+      update: read.pipe(
+        Condition.and(Condition.eq(project.archived, false)),
+        Condition.and(isWorkspaceManager(project.workspaceId))
+      )
     }
   }
+).pipe(
+  Permission.forbid(isImpersonating, { except: ["read"] })
 )
 
 export const ReleaseRules = OrgPermission.resource(
@@ -89,22 +85,18 @@ export const ReleaseRules = OrgPermission.resource(
     )
     return {
       read,
-      create: {
-        check: memberOfWorkspace,
-        forbid: isImpersonating
-      },
-      approve: {
-        check: Condition.all([
-          read,
-          Condition.eq(release.status, "pending_review"),
-          Condition.notEq(release.authorId, subject.id),
-          caller.canApproveReleases,
-          isWorkspaceManager(release.workspaceId)
-        ]),
-        forbid: isImpersonating
-      }
+      create: memberOfWorkspace,
+      approve: Condition.all([
+        read,
+        Condition.eq(release.status, "pending_review"),
+        Condition.notEq(release.authorId, subject.id),
+        caller.canApproveReleases,
+        isWorkspaceManager(release.workspaceId)
+      ])
     }
   }
+).pipe(
+  Permission.forbid(isImpersonating, { except: ["read"] })
 )
 
 export class Policy extends Permission.Service<Policy>()("@examples/rpc-app/contracts/Policy", {
