@@ -806,6 +806,16 @@ const attachCheckExplain = (
   return service
 }
 
+/**
+ * Whether `tap` and `logDenials` report the current decision. `false` for policy
+ * methods that ask a question, where a `Deny` is an answer and not a refusal.
+ *
+ * @internal
+ */
+export const IsReported = Context.Reference<boolean>("@jpowersdev/effect-permission/Authorizer/IsReported", {
+  defaultValue: () => true
+})
+
 const planExplanation = (decision: Decision): Explanation => {
   if (decision._tag === "Allow") {
     return { decision, source: "plan" }
@@ -819,9 +829,10 @@ const planExplanation = (decision: Decision): Explanation => {
 }
 
 /**
- * Wraps an {@link Authorizer} layer so every `check` and `plan` decision
- * invokes `onExplanation` with a structured {@link Explanation}, without
- * changing the returned `Decision` or wire errors.
+ * Wraps an {@link Authorizer} layer so `check` and `plan` decisions invoke
+ * `onExplanation` with a structured {@link Explanation}, without changing the
+ * returned `Decision` or wire errors. Policy methods that only ask a question
+ * (`can`, `filter`, `plan`, `preflight`, and `allowed`) don't invoke it.
  *
  * **When to use**
  *
@@ -877,10 +888,16 @@ export const tap: {
 
         return attachCheckExplain(
           Authorizer.of({
-            check: (request) => checkExplain(request).pipe(Effect.map((explanation) => explanation.decision)),
+            check: (request) =>
+              Effect.gen(function*() {
+                if (!(yield* IsReported)) return yield* base.check(request)
+                const explanation = yield* checkExplain(request)
+                return explanation.decision
+              }),
             plan: (request) =>
               Effect.gen(function*() {
                 const decision = yield* base.plan(request)
+                if (!(yield* IsReported)) return decision
                 yield* notify(planExplanation(decision), {
                   principal: request.principal,
                   action: request.action,
@@ -899,7 +916,9 @@ export const tap: {
 /**
  * Wraps an {@link Authorizer} layer so denied checks and plans are logged on
  * the server with their formatted {@link Explanation}, while wire errors
- * (`PermissionDenied`, `Unauthenticated`) remain unchanged.
+ * (`PermissionDenied`, `Unauthenticated`) remain unchanged. Policy methods that
+ * only ask a question (`can`, `filter`, `plan`, `preflight`, and `allowed`) log
+ * nothing.
  *
  * **When to use**
  *
@@ -967,7 +986,7 @@ export const logDenials: {
           Authorizer.of({
             check: (request) =>
               Effect.gen(function*() {
-                const enabled = yield* LogLevel.isEnabled(level)
+                const enabled = (yield* IsReported) && (yield* LogLevel.isEnabled(level))
                 if (!enabled) {
                   return yield* base.check(request)
                 }
@@ -978,7 +997,7 @@ export const logDenials: {
             plan: (request) =>
               Effect.gen(function*() {
                 const decision = yield* base.plan(request)
-                if (decision._tag === "Deny") {
+                if (decision._tag === "Deny" && (yield* IsReported)) {
                   const enabled = yield* LogLevel.isEnabled(level)
                   if (enabled) {
                     yield* log(planExplanation(decision))

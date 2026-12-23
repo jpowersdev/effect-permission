@@ -142,4 +142,17 @@ const AuditedPolicyLive = Authorizer.layer(Policy).pipe(
 )
 ```
 
-Services required inside the callback (`AuditLog` above) propagate into the wrapped layer's requirements, and direct `policy.explain` calls do not re-trigger `tap`. `tap` receives both `check` and `plan` calls along with the raw request; allowed plans can contain resolved principal values in their residual condition, and plan denials have no clause tree, so redact request data and residual conditions before forwarding audit events.
+Services required inside the callback (`AuditLog` above) propagate into the wrapped layer's requirements, and direct `policy.explain` calls do not re-trigger `tap`. `tap` receives reported `check` and `plan` calls along with the raw request; allowed plans can contain resolved principal values in their residual condition, and plan denials have no clause tree, so redact request data and residual conditions before forwarding audit events.
+
+## What gets reported
+
+Enforcing a permission is reported to `logDenials` and `tap`. Asking about one isn't, because "no" is a normal answer: filtering 200 rows down to 10 would otherwise log 190 denials.
+
+| Reported                                               | Not reported                                     |
+| ------------------------------------------------------ | ------------------------------------------------ |
+| `require`, `requireAll`, `requirePreflight`, `guard`   | `can`, `filter`, `plan`, `preflight`, `allowed`  |
+| `PermissionMiddleware`                                 | `explain`                                        |
+| `decide`, `planDecision`                               |                                                  |
+
+- To refuse a request, use `require`. If you fail by hand after `can` returns `false`, nothing is logged.
+- To find out why `filter` dropped a row, call `policy.explain` on it.

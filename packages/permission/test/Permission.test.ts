@@ -275,6 +275,28 @@ describe("Permission", () => {
         assert.isFalse(guestCanRead)
       }).pipe(Effect.provide(TestLayer)))
 
+    it.effect("lists the actions a principal could perform", () =>
+      Effect.gen(function*() {
+        const policy = yield* Policy
+        const forNurse = yield* policy.allowed.pipe(as(nurse))
+        const forLimited = yield* policy.allowed.pipe(as(Policy.limit(nurse, ["units:read"])))
+        const forGuest = yield* policy.allowed.pipe(as(Principal.guest))
+        assert.deepStrictEqual(forNurse, ["units:read", "swaps:read", "swaps:accept"])
+        assert.deepStrictEqual(forLimited, ["units:read"])
+        assert.deepStrictEqual(forGuest, [])
+      }).pipe(Effect.provide(TestLayer)))
+
+    it("exposes the declared action names as a schema, without aliases", () => {
+      assert.deepStrictEqual(Policy.Action.literals, [
+        "units:read",
+        "units:update",
+        "swaps:read",
+        "swaps:accept",
+        "swaps:approve"
+      ])
+      assert.isFalse(Schema.is(Policy.Action)("swaps:respond"))
+    })
+
     it.effect("fails via requirePreflight when a principal could never perform an action", () =>
       Effect.gen(function*() {
         const policy = yield* Policy
@@ -1103,17 +1125,18 @@ describe("Permission", () => {
         assert.strictEqual(customRuns, 2)
         assert.strictEqual(logs.length, 1)
 
-        // Custom level + plan denial (e.g. guest hitting preflight plan)
+        // Custom level + plan denial (e.g. guest failing requirePreflight)
         const WarnLayer = Layer.merge(
           Authorizer.layer(CustomPolicy).pipe(Authorizer.logDenials({ level: "Warn" }), CustomPolicy.fromAuthorizer),
           Logger.layer([captureLogger])
         )
-        const preflight = yield* CustomPolicy.use((p) => p.preflight("units:read")).pipe(
+        const refused = yield* CustomPolicy.use((p) => p.requirePreflight("units:read")).pipe(
           Effect.provideService(CurrentPrincipal, Principal.guest),
           Effect.provide(WarnLayer),
-          Effect.provideService(References.MinimumLogLevel, "Info")
+          Effect.provideService(References.MinimumLogLevel, "Info"),
+          denial
         )
-        assert.isFalse(preflight)
+        assert.strictEqual(refused, "Unauthenticated")
         assert.strictEqual(logs.length, 2)
         assert.strictEqual(logs[1].level, "Warn")
         assert.include(logs[1].text, "DENY units:read (Unauthenticated)")
@@ -1152,8 +1175,8 @@ describe("Permission", () => {
         assert.strictEqual(recorded[0].check?.outcome, "false")
 
         // Plan invokes tap once
-        const canUpdate = yield* policy.preflight("units:update").pipe(as(nurse))
-        assert.isFalse(canUpdate)
+        const plan = yield* policy.planDecision("units:update").pipe(as(nurse))
+        assert.strictEqual(plan._tag, "Deny")
         assert.strictEqual(recorded.length, 2)
         assert.strictEqual(recorded[1].source, "plan")
 
@@ -1270,6 +1293,37 @@ describe("Permission", () => {
         assert.strictEqual(customRuns, 1)
         assert.strictEqual(tapped.length, 1)
         assert.strictEqual(logs.length, 0)
+      }))
+
+    it.effect("reports refusals, but not answers to questions", () =>
+      Effect.gen(function*() {
+        const tapped: Array<string> = []
+        const logged: Array<unknown> = []
+        const layer = Authorizer.layer(Policy).pipe(
+          Authorizer.tap((explanation) => Effect.sync(() => void tapped.push(explanation.decision.action))),
+          Authorizer.logDenials({ level: "Info" }),
+          Policy.fromAuthorizer,
+          Layer.provide(Authorizer.layerRelationsMemory(memberships)),
+          Layer.provideMerge(Logger.layer([Logger.make(({ message }) => void logged.push(message))]))
+        )
+        yield* Effect.gen(function*() {
+          const policy = yield* Policy
+          const allowed = yield* policy.allowed.pipe(as(nurse))
+          assert.notInclude(allowed, "units:update")
+          const mayUpdate = yield* policy.preflight("units:update").pipe(as(nurse))
+          assert.isFalse(mayUpdate)
+          const canRead = yield* policy.can("units:read", units[2]).pipe(as(nurse))
+          assert.isFalse(canRead)
+          const readable = yield* policy.filter("units:read", units).pipe(as(nurse))
+          assert.strictEqual(readable.length, 2)
+          yield* policy.plan("units:update").pipe(as(nurse))
+          assert.deepStrictEqual([tapped, logged], [[], []])
+
+          yield* denial(policy.requirePreflight("units:update").pipe(as(nurse)))
+          yield* denial(policy.require("units:read", units[2]).pipe(as(nurse)))
+          assert.deepStrictEqual(tapped, ["units:update", "units:read"])
+          assert.strictEqual(logged.length, 2)
+        }).pipe(Effect.provide(layer))
       }))
 
     it.effect("notifies both tap and logDenials on stacked plan denials", () =>

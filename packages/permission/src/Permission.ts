@@ -18,6 +18,8 @@
  *   without loading a resource (exact for capabilities; conservative preflight
  *   check for resource-bound actions).
  * - `requirePreflight` is `preflight` that fails instead of returning `false`.
+ * - `allowed` lists every action whose `preflight` passes, for telling a UI what
+ *   to show.
  * - `planDecision` returns the full `Authorizer.Decision` for planning an action
  *   (`Allow` with the residual condition, or `Deny` with its reason).
  * - `require` fails unless allowed (`Unauthenticated` for guests,
@@ -1972,6 +1974,17 @@ export interface Shape<I, A, Id extends string, U extends Any> {
     action: Ac
   ): Effect.Effect<void, PermissionError.PermissionError, I>
   /**
+   * Lists the actions whose `preflight` passes for the principal, in the order
+   * the rules declare them. Send it to a client so it can show only what the
+   * principal could use; `ServiceClass.Action` is the matching schema.
+   *
+   * **Gotchas**
+   *
+   * A listed action may still be denied on a particular resource, so the server
+   * must check each one.
+   */
+  readonly allowed: Effect.Effect<ReadonlyArray<ActionsOf<U>>, PermissionError.PermissionUnavailable, I>
+  /**
    * Fails unless the principal may perform a capability action:
    * `Unauthenticated` for guests, `PermissionDenied` otherwise.
    */
@@ -2161,6 +2174,11 @@ export type ServiceClass<
   & Policy<I, A, Id, U, Aliases>
   & {
     /**
+     * Schema for the names of the declared actions, for sending them over the
+     * wire. Aliases are not included.
+     */
+    readonly Action: Schema.Literals<ReadonlyArray<ActionsOf<U>>>
+    /**
      * A memoized in-process policy layer for these rules.
      */
     readonly layer: Layer.Layer<Self, never, ServicesOf<U>>
@@ -2260,6 +2278,7 @@ export const Service =
     }
     const aliases = new Map(Record.toEntries(options.aliases ?? {}))
     validateAliases(actionsMap, aliases)
+    const Action = Schema.Literals(Arr.fromIterable(actionsMap.keys()) as ReadonlyArray<any>)
 
     const validateDecision = (
       action: string,
@@ -2350,14 +2369,18 @@ export const Service =
     const bindAuthorizer = (
       authorizer: Authorizer.Authorizer["Service"]
     ): Shape<I, A, Id, Rs[number]> => {
-      const checkWithView = Effect.fnUntraced(function*(action: string, resource: unknown) {
+      // `reported` covers only the authorizer call, and is always set, so a
+      // custom condition that calls a policy itself reports as usual.
+      const checkWithView = Effect.fnUntraced(function*(action: string, resource: unknown, reported: boolean) {
         const current = yield* principal
-        const decision = yield* authorizer.check({ principal: current, action, resource })
+        const decision = yield* authorizer.check({ principal: current, action, resource }).pipe(
+          Effect.provideService(Authorizer.IsReported, reported)
+        )
         return yield* validateDecision(action, decision)
       })
 
       const decideImpl = (action: string, resource: unknown) =>
-        checkWithView(action, resource).pipe(Effect.map(({ decision }) => decision))
+        checkWithView(action, resource, true).pipe(Effect.map(({ decision }) => decision))
 
       const explainImpl = Effect.fnUntraced(function*(action: string, resource: unknown) {
         const current = yield* principal
@@ -2369,17 +2392,23 @@ export const Service =
         return explanation
       })
 
-      const planDecisionImpl = Effect.fnUntraced(function*(action: string) {
+      const planWith = Effect.fnUntraced(function*(action: string, reported: boolean) {
         const current = yield* principal
-        const decision = yield* authorizer.plan({ principal: current, action })
+        const decision = yield* authorizer.plan({ principal: current, action }).pipe(
+          Effect.provideService(Authorizer.IsReported, reported)
+        )
         return yield* validatePlanDecision(action, decision)
       })
 
+      const planDecisionImpl = (action: string) => planWith(action, true)
+
+      const preflightImpl = (action: string) => planWith(action, false).pipe(Effect.map(Authorizer.isAllow))
+
       const canImpl = (action: string, resource?: unknown) =>
-        decideImpl(action, resource).pipe(Effect.map(Authorizer.isAllow))
+        checkWithView(action, resource, false).pipe(Effect.map(({ decision }) => Authorizer.isAllow(decision)))
 
       const requireImpl = (action: string, resource?: unknown) =>
-        checkWithView(action, resource).pipe(
+        checkWithView(action, resource, true).pipe(
           Effect.flatMap(({ decision, view }) => {
             if (decision._tag === "Deny") {
               return Effect.fail(Authorizer.toError(decision))
@@ -2403,7 +2432,7 @@ export const Service =
         return Effect.forEach(
           items,
           (item) =>
-            checkWithView(action, item).pipe(
+            checkWithView(action, item, false).pipe(
               Effect.map(({ decision, view }) =>
                 decision._tag === "Allow" && view !== undefined
                   ? { _tag: "Some" as const, value: view.project(item) }
@@ -2454,13 +2483,14 @@ export const Service =
         decide: makeResourceDual(decideImpl) as any,
         explain: makeResourceDual(explainImpl) as any,
         can: makeResourceDual(canImpl) as any,
-        preflight: (action) => planDecisionImpl(action).pipe(Effect.map(Authorizer.isAllow)),
+        preflight: preflightImpl,
         requirePreflight: (action) =>
           planDecisionImpl(action).pipe(
             Effect.flatMap((decision) =>
               Authorizer.isDeny(decision) ? Effect.fail(Authorizer.toError(decision)) : Effect.void
             )
           ),
+        allowed: Effect.filter(Action.literals, preflightImpl, { concurrency: 1 }),
         require: makeResourceDual(requireImpl) as any,
         guard: ((action: string, resource?: unknown) => <X, E, R>(effect: Effect.Effect<X, E, R>) => {
           const entry = actionsMap.get(action)
@@ -2477,7 +2507,7 @@ export const Service =
         requireAll: makeListDual(requireAllImpl) as any,
         watch,
         plan: Effect.fnUntraced(function*(action: string) {
-          const decision = yield* planDecisionImpl(action)
+          const decision = yield* planWith(action, false)
           return decision._tag === "Allow" ? decision.condition : Condition.never
         }) as any,
         planDecision: planDecisionImpl as any
@@ -2511,6 +2541,7 @@ export const Service =
       Required,
       Public: PublicSymbol,
       actions: actionsMap,
+      Action,
       aliases,
       limit,
       fromAuthorizer
