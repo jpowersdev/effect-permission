@@ -125,6 +125,8 @@ const documentEvents = (token: string, doc: Document) =>
 
 The first check runs immediately, and each wait is 80 to 100% of `interval`. `principal` must load the caller again rather than return one that is already built. A failure to load it also ends the stream, so retry inside it if short outages shouldn't.
 
+For a stream that covers many resources, watch `policy.requirePreflight("documents:read")`. It fails once the caller could no longer read any document, without needing one to check.
+
 When a stream filters each event with `policy.can`, refresh the principal those checks read as well:
 
 ```ts

@@ -35,15 +35,15 @@ Each module can be imported from `@jpowersdev/effect-permission` or directly fro
 
 ## Modules at a glance
 
-| Module                                                              | Purpose                                                                                                                                                                                                                                    |
-| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [`Principal`](#principal)                                           | The caller (authenticated user/service, guest, or system) with app-defined attributes, lazy lookups, and credential limits                                                                                                                 |
-| [`Condition`](#condition)                                           | Inspectable expressions rules are written in (comparisons, combinators, relations, and custom effectful checks)                                                                                                                            |
-| [`Permission`](#permission)                                         | Resource (with optional tagged `views`), scoped, and capability rules plus the `Policy` `Context.Service` (`guard`, `require`, `authenticated`, `can`, `decide`, `explain`, `preflight`, `requireAll`, `filter`, `watch`, `plan`, `limit`) |
-| [`Authorizer`](#authorizer)                                         | The decision service, relation stores, tracing spans, and test/custom engine layers                                                                                                                                                        |
-| [`PermissionError`](#permissionerror)                               | `Unauthenticated` (401), `PermissionDenied` (403), and `PermissionUnavailable` (503) schema errors                                                                                                                                         |
-| [`PermissionMap`](#printing-an-apps-permission-map-permissionsjson) | `Schema`-validated permission map introspection (`describe`, `format`) as text, Markdown, or `permissions.json`                                                                                                                            |
-| [`PermissionMiddleware`](#permissionmiddleware)                     | `HttpApi` and `Rpc` authorization middleware with startup coverage validation                                                                                                                                                              |
+| Module                                                              | Purpose                                                                                                                                                                                                                                                        |
+| ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`Principal`](#principal)                                           | The caller (authenticated user/service, guest, or system) with app-defined attributes, lazy lookups, and credential limits                                                                                                                                     |
+| [`Condition`](#condition)                                           | Inspectable expressions rules are written in (comparisons, combinators, relations, and custom effectful checks)                                                                                                                                                |
+| [`Permission`](#permission)                                         | Resource (with optional tagged `views`), scoped, and capability rules plus the `Policy` `Context.Service` (`guard`, `require`, `authenticated`, `can`, `decide`, `explain`, `preflight`, `requirePreflight`, `requireAll`, `filter`, `watch`, `plan`, `limit`) |
+| [`Authorizer`](#authorizer)                                         | The decision service, relation stores, tracing spans, and test/custom engine layers                                                                                                                                                                            |
+| [`PermissionError`](#permissionerror)                               | `Unauthenticated` (401), `PermissionDenied` (403), and `PermissionUnavailable` (503) schema errors                                                                                                                                                             |
+| [`PermissionMap`](#printing-an-apps-permission-map-permissionsjson) | `Schema`-validated permission map introspection (`describe`, `format`) as text, Markdown, or `permissions.json`                                                                                                                                                |
+| [`PermissionMiddleware`](#permissionmiddleware)                     | `HttpApi` and `Rpc` authorization middleware with startup coverage validation                                                                                                                                                                                  |
 
 ---
 
@@ -390,6 +390,8 @@ const documentEvents = (token: string, doc: Document) =>
 ```
 
 The first check runs immediately, and each wait is 80 to 100% of `interval`. `principal` must load the caller again rather than return one that is already built. A failure to load it also ends the stream, so retry inside it if short outages shouldn't.
+
+For a stream that covers many resources, watch `policy.requirePreflight("documents:read")`. It fails once the caller could no longer read any document, without needing one to check.
 
 When a stream filters each event with `policy.can`, refresh the principal those checks read as well:
 

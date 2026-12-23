@@ -17,6 +17,7 @@
  * - `preflight` returns whether the principal could perform the action at all
  *   without loading a resource (exact for capabilities; conservative preflight
  *   check for resource-bound actions).
+ * - `requirePreflight` is `preflight` that fails instead of returning `false`.
  * - `planDecision` returns the full `Authorizer.Decision` for planning an action
  *   (`Allow` with the residual condition, or `Deny` with its reason).
  * - `require` fails unless allowed (`Unauthenticated` for guests,
@@ -1958,6 +1959,19 @@ export interface Shape<I, A, Id extends string, U extends Any> {
     action: Ac
   ): Effect.Effect<boolean, PermissionError.PermissionUnavailable, I>
   /**
+   * Fails when `preflight` would return `false`: `Unauthenticated` for guests,
+   * `PermissionDenied` otherwise. Use it to gate work that covers many
+   * resources, such as opening a stream or watching one with `watch`.
+   *
+   * **Gotchas**
+   *
+   * Passing means the principal could perform the action on some resource, not
+   * on any particular one. Check each resource with `require` or `filter`.
+   */
+  requirePreflight<Ac extends ActionsOf<U>>(
+    action: Ac
+  ): Effect.Effect<void, PermissionError.PermissionError, I>
+  /**
    * Fails unless the principal may perform a capability action:
    * `Unauthenticated` for guests, `PermissionDenied` otherwise.
    */
@@ -2441,6 +2455,12 @@ export const Service =
         explain: makeResourceDual(explainImpl) as any,
         can: makeResourceDual(canImpl) as any,
         preflight: (action) => planDecisionImpl(action).pipe(Effect.map(Authorizer.isAllow)),
+        requirePreflight: (action) =>
+          planDecisionImpl(action).pipe(
+            Effect.flatMap((decision) =>
+              Authorizer.isDeny(decision) ? Effect.fail(Authorizer.toError(decision)) : Effect.void
+            )
+          ),
         require: makeResourceDual(requireImpl) as any,
         guard: ((action: string, resource?: unknown) => <X, E, R>(effect: Effect.Effect<X, E, R>) => {
           const entry = actionsMap.get(action)

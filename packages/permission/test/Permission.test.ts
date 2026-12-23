@@ -274,6 +274,16 @@ describe("Permission", () => {
         assert.isTrue(managerCanUpdate)
         assert.isFalse(guestCanRead)
       }).pipe(Effect.provide(TestLayer)))
+
+    it.effect("fails via requirePreflight when a principal could never perform an action", () =>
+      Effect.gen(function*() {
+        const policy = yield* Policy
+        yield* policy.requirePreflight("units:update").pipe(as(manager))
+        const nurseUpdate = yield* denial(policy.requirePreflight("units:update").pipe(as(nurse)))
+        const guestRead = yield* denial(policy.requirePreflight("units:read").pipe(as(Principal.guest)))
+        assert.strictEqual(nurseUpdate, "PermissionDenied:NoPermission")
+        assert.strictEqual(guestRead, "Unauthenticated")
+      }).pipe(Effect.provide(TestLayer)))
   })
 
   describe("guard", () => {
