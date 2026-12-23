@@ -458,10 +458,6 @@ type ValidResourceRule<S extends Schema.Top, R> = [HasOptionalForbid<R>] extends
     : { readonly "rule objects may only declare check, forbid, and views": true }
   : ResourceRule
 
-// Checked on the rules, because naming `Actions` in the options would fix it before `define` is inferred
-type DeclaresExempt<Actions, Exempt extends string> = [Exclude<Exempt, keyof Actions>] extends [never] ? unknown
-  : { readonly "exempt lists an action that is not declared": Exclude<Exempt, keyof Actions> }
-
 type RuleHasViews<Rule> = [Extract<Rule, { readonly views: ReadonlyArray<{ readonly schema: Schema.Top }> }>] extends
   [never] ? false : true
 
@@ -1607,48 +1603,23 @@ export interface Scoped<A, Id extends string, Base extends Schema.Top, BaseR = n
   /**
    * Declares namespaced permission rules for a resource schema that extends
    * the base scope schema, applying the base scope to every action.
-   *
-   * **Details**
-   *
-   * Actions listed in `exempt` skip the base scope's `forbid`. The base
-   * `check` and the action's own `forbid` still apply to them.
    */
-  readonly resource: {
-    <
-      const Name extends string,
-      S extends Schema.Top & { readonly Type: Base["Type"] },
-      const Actions extends { readonly [K in keyof Actions]: ValidResourceRule<S, Actions[K]> }
-    >(
-      name: Name,
-      schema: S,
-      define: (input: ResourceInput<A, Id, S["Type"]>) => Actions
-    ): ResourceRules<
-      A,
-      Id,
-      S,
-      `${Name}:${keyof Actions & string}`,
-      BaseR | RulesServices<Actions>,
-      ViewOutputs<Name, Actions, S["Type"]>
-    >
-    <
-      const Name extends string,
-      S extends Schema.Top & { readonly Type: Base["Type"] },
-      const Actions extends { readonly [K in keyof Actions]: ValidResourceRule<S, Actions[K]> },
-      const Exempt extends string
-    >(
-      name: Name,
-      schema: S,
-      options: { readonly exempt: ReadonlyArray<Exempt> },
-      define: (input: ResourceInput<A, Id, S["Type"]>) => Actions & DeclaresExempt<Actions, Exempt>
-    ): ResourceRules<
-      A,
-      Id,
-      S,
-      `${Name}:${keyof Actions & string}`,
-      BaseR | RulesServices<Actions>,
-      ViewOutputs<Name, Actions, S["Type"]>
-    >
-  }
+  readonly resource: <
+    const Name extends string,
+    S extends Schema.Top & { readonly Type: Base["Type"] },
+    const Actions extends { readonly [K in keyof Actions]: ValidResourceRule<S, Actions[K]> }
+  >(
+    name: Name,
+    schema: S,
+    define: (input: ResourceInput<A, Id, S["Type"]>) => Actions
+  ) => ResourceRules<
+    A,
+    Id,
+    S,
+    `${Name}:${keyof Actions & string}`,
+    BaseR | RulesServices<Actions>,
+    ViewOutputs<Name, Actions, S["Type"]>
+  >
 }
 
 /**
@@ -1665,8 +1636,7 @@ export interface Scoped<A, Id extends string, Base extends Schema.Top, BaseR = n
  *
  * Every action declared via `builder.resource(...)` gets its `check` combined
  * with the base scope via `Condition.and`. If the base scope also specifies a
- * `forbid`, it is combined with each action's `forbid` via `Condition.or`,
- * except for actions the resource lists in `{ exempt: [...] }`. Any
+ * `forbid`, it is combined with each action's `forbid` via `Condition.or`. Any
  * `views` declared on an action are preserved and evaluated only after the
  * combined `forbid` and `check` succeed. The base scope itself uses {@link Rule}
  * and cannot declare `views`.
@@ -1723,29 +1693,30 @@ export const scoped = <
 ): Scoped<A, Id, Base, RuleServices<Scope>> => {
   const baseRule = normalizeRule("scope", defineScope(makeResourceInput() as any), undefined, false)
   return {
-    resource: ((
-      name: string,
-      schema: Schema.Top,
-      ...args:
-        | readonly [define: (input: any) => any]
-        | readonly [options: { readonly exempt: ReadonlyArray<string> }, define: (input: any) => any]
-    ) => {
-      const [exempt, define] = args.length === 1 ? [[], args[0]] : [args[0].exempt, args[1]]
-      const raw = compileActions("resource", name, schema, define(makeResourceInput()), true)
-      const exemptNames = new Set(Arr.map(exempt, (key) => `${name}:${key}`))
-      for (const actionName of exemptNames) {
-        if (!raw.has(actionName)) {
-          throw new Error(`Permission.resource: cannot exempt "${actionName}", which is not a declared action`)
-        }
-      }
+    resource: <
+      const Name extends string,
+      S extends Schema.Top & { readonly Type: Base["Type"] },
+      const Actions extends { readonly [K in keyof Actions]: ValidResourceRule<S, Actions[K]> }
+    >(
+      name: Name,
+      schema: S,
+      define: (input: ResourceInput<A, Id, S["Type"]>) => Actions
+    ): ResourceRules<
+      A,
+      Id,
+      S,
+      `${Name}:${keyof Actions & string}`,
+      RuleServices<Scope> | RulesServices<Actions>,
+      ViewOutputs<Name, Actions, S["Type"]>
+    > => {
+      const raw = compileActions("resource", name, schema, define(makeResourceInput() as any), true)
       const merged = new Map<string, Action>()
       for (const [actionName, action] of raw) {
-        const baseForbid = exemptNames.has(actionName) ? undefined : baseRule.forbid
-        const forbid = baseForbid === undefined
+        const forbid = baseRule.forbid === undefined
           ? action.forbid
           : action.forbid === undefined
-          ? baseForbid
-          : Condition.or(baseForbid, action.forbid)
+          ? baseRule.forbid
+          : Condition.or(baseRule.forbid, action.forbid)
         merged.set(actionName, {
           ...action,
           check: Condition.and(baseRule.check, action.check),
@@ -1758,7 +1729,7 @@ export const scoped = <
         resource: schema,
         actions: merged
       }
-    }) as any
+    }
   }
 }
 

@@ -757,27 +757,6 @@ const ConnectionRules = TenantPermission.resource("connections", Connection, ({ 
 }))
 ```
 
-A `forbid` on the scope applies to every action too. List the actions that should skip it in `exempt`, so a new action is blocked until you exempt it:
-
-```ts
-const TenantPermission = Permission.scoped(
-  CurrentPrincipal,
-  TenantOwned,
-  ({ principal, resource }) => ({
-    check: Condition.eq(resource.tenantId, principal.attributes.tenantId),
-    forbid: principal.attributes.isImpersonating
-  })
-)
-
-// An impersonated caller can read connections but not update them
-const ConnectionRules = TenantPermission.resource("connections", Connection, { exempt: ["read"] }, ({ principal }) => ({
-  read: Condition.oneOf(principal.attributes.role, ["viewer", "operator", "tenant_admin"]),
-  update: Condition.eq(principal.attributes.role, "tenant_admin")
-}))
-```
-
-Exempt actions skip the scope's whole `forbid`. The scope's `check` and the action's own `forbid` still apply.
-
 ### 2. Different roles per tenant in one request (`Principal.lazy` + `Condition.contains`)
 
 When a single caller can hold different roles across multiple tenants or connections (for example, `admin` on connection A and `viewer` on connection B) and a request may touch records across them, bucket tenant IDs by role in a `Principal.lazy` attribute:

@@ -781,61 +781,6 @@ describe("Permission", () => {
         assert.strictEqual(forbidden, "PermissionDenied:Forbidden")
       }))
 
-    it.effect("exempt actions skip only the base scope's forbid", () =>
-      Effect.gen(function*() {
-        const HospitalPermission = Permission.scoped(
-          CurrentPrincipal,
-          Schema.Struct({ hospitalId: Schema.String }),
-          ({ principal, resource }) => ({
-            check: Condition.eq(resource.hospitalId, principal.attributes.homeHospitalId),
-            forbid: principal.attributes.isImpersonating
-          })
-        )
-        const ExemptUnitRules = HospitalPermission.resource(
-          "units",
-          Unit,
-          { exempt: ["read", "audit"] },
-          ({ principal }) => ({
-            read: Condition.always,
-            audit: { check: Condition.always, forbid: principal.attributes.managesUnits },
-            update: Condition.always
-          })
-        )
-        class ExemptPolicy extends Permission.Service<ExemptPolicy>()("test/ExemptPolicy", {
-          principal: CurrentPrincipal,
-          rules: [ExemptUnitRules]
-        }) {}
-        const policy = yield* ExemptPolicy.use((p) => Effect.succeed(p)).pipe(Effect.provide(ExemptPolicy.layer))
-        const impersonating = Principal.make({
-          subject: manager.subject,
-          attributes: { ...manager.attributes, isImpersonating: true }
-        })
-
-        yield* policy.require("units:read", units[0]).pipe(as(impersonating))
-        const update = yield* denial(policy.require("units:update", units[0]).pipe(as(impersonating)))
-        assert.strictEqual(update, "PermissionDenied:Forbidden")
-        // The base check and the action's own forbid still apply
-        const crossTenant = yield* denial(policy.require("units:read", units[1]).pipe(as(impersonating)))
-        assert.strictEqual(crossTenant, "PermissionDenied:NoPermission")
-        const ownForbid = yield* denial(policy.require("units:audit", units[0]).pipe(as(impersonating)))
-        assert.strictEqual(ownForbid, "PermissionDenied:Forbidden")
-      }))
-
-    it("rejects an exempt name that is not a declared action", () => {
-      const HospitalPermission = Permission.scoped(
-        CurrentPrincipal,
-        Schema.Struct({ hospitalId: Schema.String }),
-        () => Condition.always
-      )
-      assert.throws(
-        () =>
-          HospitalPermission.resource("units", Unit, { exempt: ["raed" as "read"] }, () => ({
-            read: Condition.always
-          })),
-        /cannot exempt "units:raed"/
-      )
-    })
-
     it.effect("supports per-tenant roles across multiple tenants with lazy role buckets", () =>
       Effect.gen(function*() {
         class Connection extends Schema.Class<Connection, { readonly brand: unique symbol }>("Connection")({

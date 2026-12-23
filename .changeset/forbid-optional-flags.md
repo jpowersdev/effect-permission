@@ -8,4 +8,3 @@ Reject optional flags in `forbid`, drop `Condition.Relations` and `Principal.wit
 - `Condition.Relations` and `Condition.RelationStore` are removed. Use `Authorizer.Relations` and `Authorizer.RelationStore`, which are the same service and type.
 - `Principal.withLimit` is removed. Use `Policy.limit`, which checks action and alias names. Decode scopes from a token or database with `Schema.Array(Policy.ActionName)` first.
 - `Policy.Action` is renamed to `Policy.ActionName`. It is the schema for action names, not for the actions in `Policy.actions`.
-- Resources declared through `Permission.scoped` can exempt actions from the scope's `forbid`: `Scoped.resource(name, schema, { exempt: ["read"] }, define)`. Put a shared `forbid` on the scope once, and new actions are blocked until exempted.

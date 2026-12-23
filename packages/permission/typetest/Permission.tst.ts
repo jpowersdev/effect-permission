@@ -309,16 +309,6 @@ describe("rules", () => {
     expect<Permission.ActionsOf<typeof ScopedPostRules>>().type.toBe<"posts:edit">()
     expect<Permission.ServicesOf<typeof ScopedPostRules>>().type.toBe<ScopedFeatureFlags>()
 
-    const ExemptPostRules = Scoped.resource("posts", Post, { exempt: ["read"] }, ({ resource }) => ({
-      read: Condition.eq(resource.authorId, resource.authorId),
-      edit: Condition.always
-    }))
-    expect<Permission.ActionsOf<typeof ExemptPostRules>>().type.toBe<"posts:read" | "posts:edit">()
-    expect<Permission.ServicesOf<typeof ExemptPostRules>>().type.toBe<ScopedFeatureFlags>()
-
-    // @ts-expect-error Property '"exempt lists an action that is not declared"' is missing
-    Scoped.resource("posts", Post, { exempt: ["raed"] }, () => ({ read: Condition.always }))
-
     // Note.authorId is plain `string`, not branded `ProfileId`
     Scoped.resource(
       "notes",
