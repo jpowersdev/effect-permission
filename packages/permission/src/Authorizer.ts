@@ -807,12 +807,12 @@ const attachCheckExplain = (
 }
 
 /**
- * Set while listing what a principal could do. A `Deny` is then an answer, not
- * a refused attempt, so `tap` and `logDenials` ignore it.
+ * Set while asking what a principal could do. A `Deny` is then an answer, not a
+ * refused attempt, so `tap` and `logDenials` ignore it.
  *
  * @internal
  */
-export const IsListing = Context.Reference<boolean>("@jpowersdev/effect-permission/Authorizer/IsListing", {
+export const IsPreflight = Context.Reference<boolean>("@jpowersdev/effect-permission/Authorizer/IsPreflight", {
   defaultValue: () => false
 })
 
@@ -831,8 +831,8 @@ const planExplanation = (decision: Decision): Explanation => {
 /**
  * Wraps an {@link Authorizer} layer so every `check` and `plan` decision
  * invokes `onExplanation` with a structured {@link Explanation}, without
- * changing the returned `Decision` or wire errors. Listing actions with
- * `policy.allowed` doesn't invoke it.
+ * changing the returned `Decision` or wire errors. `policy.preflight` and
+ * `policy.allowed` don't invoke it, since they only ask what is possible.
  *
  * **When to use**
  *
@@ -892,7 +892,7 @@ export const tap: {
             plan: (request) =>
               Effect.gen(function*() {
                 const decision = yield* base.plan(request)
-                if (yield* IsListing) return decision
+                if (yield* IsPreflight) return decision
                 yield* notify(planExplanation(decision), {
                   principal: request.principal,
                   action: request.action,
@@ -911,8 +911,8 @@ export const tap: {
 /**
  * Wraps an {@link Authorizer} layer so denied checks and plans are logged on
  * the server with their formatted {@link Explanation}, while wire errors
- * (`PermissionDenied`, `Unauthenticated`) remain unchanged. Listing actions
- * with `policy.allowed` logs nothing.
+ * (`PermissionDenied`, `Unauthenticated`) remain unchanged. `policy.preflight`
+ * and `policy.allowed` log nothing, since they only ask what is possible.
  *
  * **When to use**
  *
@@ -991,7 +991,7 @@ export const logDenials: {
             plan: (request) =>
               Effect.gen(function*() {
                 const decision = yield* base.plan(request)
-                if (decision._tag === "Deny" && !(yield* IsListing)) {
+                if (decision._tag === "Deny" && !(yield* IsPreflight)) {
                   const enabled = yield* LogLevel.isEnabled(level)
                   if (enabled) {
                     yield* log(planExplanation(decision))

@@ -527,6 +527,8 @@ const AuditedPolicyLive = Authorizer.layer(Policy).pipe(
 
 Both wrappers delegate `check` to `explain` once when active, so relations and custom conditions are never evaluated twice.
 
+`policy.preflight` and `policy.allowed` aren't reported to `logDenials` or `tap`: they only ask what is possible. `policy.requirePreflight` and the middleware are.
+
 ### Relation stores
 
 If your rules use `Condition.related`, provide an `Authorizer.Relations` store. Use `Authorizer.layerRelationsMemory` for tests and small apps, or provide a custom `RelationStore` layer backed by your database or cache:

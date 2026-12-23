@@ -2394,6 +2394,12 @@ export const Service =
         return yield* validatePlanDecision(action, decision)
       })
 
+      const preflightImpl = (action: string) =>
+        planDecisionImpl(action).pipe(
+          Effect.map(Authorizer.isAllow),
+          Effect.provideService(Authorizer.IsPreflight, true)
+        )
+
       const canImpl = (action: string, resource?: unknown) =>
         decideImpl(action, resource).pipe(Effect.map(Authorizer.isAllow))
 
@@ -2473,18 +2479,14 @@ export const Service =
         decide: makeResourceDual(decideImpl) as any,
         explain: makeResourceDual(explainImpl) as any,
         can: makeResourceDual(canImpl) as any,
-        preflight: (action) => planDecisionImpl(action).pipe(Effect.map(Authorizer.isAllow)),
+        preflight: preflightImpl,
         requirePreflight: (action) =>
           planDecisionImpl(action).pipe(
             Effect.flatMap((decision) =>
               Authorizer.isDeny(decision) ? Effect.fail(Authorizer.toError(decision)) : Effect.void
             )
           ),
-        allowed: Effect.filter(
-          Action.literals,
-          (action) => planDecisionImpl(action).pipe(Effect.map(Authorizer.isAllow)),
-          { concurrency: 1 }
-        ).pipe(Effect.provideService(Authorizer.IsListing, true)),
+        allowed: Effect.filter(Action.literals, preflightImpl, { concurrency: 1 }),
         require: makeResourceDual(requireImpl) as any,
         guard: ((action: string, resource?: unknown) => <X, E, R>(effect: Effect.Effect<X, E, R>) => {
           const entry = actionsMap.get(action)

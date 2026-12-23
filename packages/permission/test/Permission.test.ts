@@ -1125,17 +1125,18 @@ describe("Permission", () => {
         assert.strictEqual(customRuns, 2)
         assert.strictEqual(logs.length, 1)
 
-        // Custom level + plan denial (e.g. guest hitting preflight plan)
+        // Custom level + plan denial (e.g. guest failing requirePreflight)
         const WarnLayer = Layer.merge(
           Authorizer.layer(CustomPolicy).pipe(Authorizer.logDenials({ level: "Warn" }), CustomPolicy.fromAuthorizer),
           Logger.layer([captureLogger])
         )
-        const preflight = yield* CustomPolicy.use((p) => p.preflight("units:read")).pipe(
+        const refused = yield* CustomPolicy.use((p) => p.requirePreflight("units:read")).pipe(
           Effect.provideService(CurrentPrincipal, Principal.guest),
           Effect.provide(WarnLayer),
-          Effect.provideService(References.MinimumLogLevel, "Info")
+          Effect.provideService(References.MinimumLogLevel, "Info"),
+          denial
         )
-        assert.isFalse(preflight)
+        assert.strictEqual(refused, "Unauthenticated")
         assert.strictEqual(logs.length, 2)
         assert.strictEqual(logs[1].level, "Warn")
         assert.include(logs[1].text, "DENY units:read (Unauthenticated)")
@@ -1174,8 +1175,8 @@ describe("Permission", () => {
         assert.strictEqual(recorded[0].check?.outcome, "false")
 
         // Plan invokes tap once
-        const canUpdate = yield* policy.preflight("units:update").pipe(as(nurse))
-        assert.isFalse(canUpdate)
+        const plan = yield* policy.planDecision("units:update").pipe(as(nurse))
+        assert.strictEqual(plan._tag, "Deny")
         assert.strictEqual(recorded.length, 2)
         assert.strictEqual(recorded[1].source, "plan")
 
@@ -1294,7 +1295,7 @@ describe("Permission", () => {
         assert.strictEqual(logs.length, 0)
       }))
 
-    it.effect("does not report actions missing from policy.allowed as denials", () =>
+    it.effect("reports refused actions, but not preflight or policy.allowed answers", () =>
       Effect.gen(function*() {
         const tapped: Array<string> = []
         const logged: Array<unknown> = []
@@ -1309,9 +1310,11 @@ describe("Permission", () => {
           const policy = yield* Policy
           const allowed = yield* policy.allowed.pipe(as(nurse))
           assert.notInclude(allowed, "units:update")
+          const mayUpdate = yield* policy.preflight("units:update").pipe(as(nurse))
+          assert.isFalse(mayUpdate)
           assert.deepStrictEqual([tapped, logged], [[], []])
 
-          yield* policy.preflight("units:update").pipe(as(nurse))
+          yield* denial(policy.requirePreflight("units:update").pipe(as(nurse)))
           assert.strictEqual(tapped.length, 1)
           assert.strictEqual(logged.length, 1)
         }).pipe(Effect.provide(layer))
