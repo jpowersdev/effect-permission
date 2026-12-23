@@ -23,7 +23,6 @@ import * as LogLevel from "effect/LogLevel"
 import type * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import * as Condition from "./Condition.ts"
-import { RelationsKey } from "./internal/relations.ts"
 import type * as Permission from "./Permission.ts"
 import * as PermissionError from "./PermissionError.ts"
 import type * as Principal from "./Principal.ts"
@@ -350,71 +349,6 @@ export class Authorizer extends Context.Service<
       | undefined
   }
 >()("@jpowersdev/effect-permission/Authorizer") {}
-
-// -----------------------------------------------------------------------------
-// Relations
-// -----------------------------------------------------------------------------
-
-/**
- * Answers relation lookups for {@link layer}.
- *
- * @stability experimental
- * @category models
- * @since 0.1.0
- */
-export interface RelationStore {
-  readonly has: (
-    relation: Condition.Relation<any, any>,
-    subject: unknown,
-    object: unknown
-  ) => Effect.Effect<boolean, PermissionError.PermissionUnavailable>
-}
-
-/**
- * The relation store service required by {@link layer} whenever rules use
- * `Condition.related`.
- *
- * **Details**
- *
- * Provide one with {@link layerRelationsMemory} or your own database-backed
- * store. Rules that do not use `Condition.related` do not require this service.
- *
- * @stability experimental
- * @category services
- * @since 0.1.0
- */
-export class Relations extends Context.Service<Relations, RelationStore>()(
-  // @effect-diagnostics-next-line deterministicKeys:off
-  RelationsKey
-) {}
-
-/**
- * Provides a relation store that holds a fixed set of facts in memory, for
- * tests and small applications.
- *
- * @stability experimental
- * @category layers
- * @since 0.1.0
- */
-export const layerRelationsMemory = (tuples: Iterable<Condition.RelationTuple>): Layer.Layer<Relations> => {
-  const facts = new Map<Condition.Relation<any, any>, Map<unknown, Set<unknown>>>()
-  for (const tuple of tuples) {
-    let subjects = facts.get(tuple.relation)
-    if (subjects === undefined) {
-      subjects = new Map()
-      facts.set(tuple.relation, subjects)
-    }
-    let objects = subjects.get(tuple.subject)
-    if (objects === undefined) {
-      objects = new Set()
-      subjects.set(tuple.subject, objects)
-    }
-    objects.add(tuple.object)
-  }
-  return Layer.succeed(Relations, {
-    has: (relation, subject, object) => Effect.succeed(facts.get(relation)?.get(subject)?.has(object) ?? false)
-  })
-}
 
 // -----------------------------------------------------------------------------
 // In-process authorizer

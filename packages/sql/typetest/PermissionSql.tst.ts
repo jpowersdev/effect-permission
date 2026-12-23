@@ -1,10 +1,4 @@
-import {
-  type Authorizer,
-  Condition,
-  Permission,
-  type PermissionError,
-  type Principal
-} from "@jpowersdev/effect-permission"
+import { Condition, Permission, type PermissionError, type Principal, Relation } from "@jpowersdev/effect-permission"
 import { PermissionSql } from "@jpowersdev/effect-permission-sql"
 import { Context, type Effect, type Layer, Schema } from "effect"
 import type { SqlClient, Statement } from "effect/sql"
@@ -21,7 +15,7 @@ class CurrentPrincipal extends Context.Service<
   Principal.Principal<{ readonly hospitalId: string }>
 >()("@jpowersdev/effect-permission-sql/typetest/PermissionSql.tst/CurrentPrincipal") {}
 
-const UnitMembership = Condition.relation<string, string>("unit:member")
+class UnitMembership extends Relation.Service<UnitMembership, string, string>()("unit:member") {}
 
 const UnitRules = Permission.resource(CurrentPrincipal, "units", Unit, ({ principal, resource: unit }) => ({
   read: Condition.or(
@@ -61,9 +55,9 @@ declare const sqlPermissions: PermissionsSql["Service"]
 describe("PermissionSql", () => {
   it("types split layerRelations and layer requirements without a cycle", () => {
     expect(PermissionsSql.layerRelations).type.toBe<
-      Layer.Layer<Authorizer.Relations, never, SqlClient.SqlClient>
+      Layer.Layer<UnitMembership, never, SqlClient.SqlClient>
     >()
-    expect(Policy.layer).type.toBe<Layer.Layer<Policy, never, Authorizer.Relations>>()
+    expect(Policy.layer).type.toBe<Layer.Layer<Policy, never, UnitMembership>>()
     expect(PermissionsSql.layer).type.toBe<Layer.Layer<PermissionsSql, never, Policy>>()
 
     expect(

@@ -5,7 +5,8 @@ import {
   Permission,
   PermissionError,
   PermissionMap,
-  Principal
+  Principal,
+  Relation
 } from "@jpowersdev/effect-permission"
 import { Context, Effect, Fiber, Layer, Logger, pipe, Queue, References, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
@@ -19,10 +20,11 @@ import {
   Policy,
   swap,
   Unit,
+  UnitMembership,
   units
 } from "./utils.ts"
 
-const TestLayer = Policy.layer.pipe(Layer.provide(Authorizer.layerRelationsMemory(memberships)))
+const TestLayer = Policy.layer.pipe(Layer.provide(UnitMembership.layerMemory(memberships)))
 
 const as =
   (principal: Principal.Principal<Member>) =>
@@ -431,10 +433,8 @@ describe("Permission", () => {
         const visible = yield* Effect.filter(units, (unit) =>
           Condition.evaluate(condition, {
             principal: undefined,
-            resource: unit,
-            related: (_relation, subject, object) =>
-              Effect.succeed(memberships.some((m) => m.subject === subject && m.object === object))
-          }))
+            resource: unit
+          })).pipe(Effect.provide(UnitMembership.layerMemory(memberships)))
         assert.deepStrictEqual(visible.map((unit) => unit.id), ["u-1", "u-2"])
         const adminPlan = yield* policy.plan("units:read").pipe(as(admin))
         assert.isTrue(Condition.isAlways(adminPlan))
@@ -679,7 +679,7 @@ describe("Permission", () => {
   })
 
   describe("resource-less rules", () => {
-    const OpsGrant = Condition.relation<string, string>("ops:grant")
+    class OpsGrant extends Relation.Service<OpsGrant, string, string>()("ops:grant") {}
 
     const OpsRules = Permission.capabilities(CurrentPrincipal, "ops", ({ principal }) => {
       const diagnostics = principal.attributes.isSuperAdmin
@@ -702,7 +702,7 @@ describe("Permission", () => {
     }) {}
 
     const OpsLayer = OpsPolicy.layer.pipe(
-      Layer.provide(Authorizer.layerRelationsMemory([OpsGrant.of("p-manager", "prod")]))
+      Layer.provide(OpsGrant.layerMemory([["p-manager", "prod"]]))
     )
 
     it.effect("checks and guards capabilities with a single action argument", () =>
@@ -1262,7 +1262,7 @@ describe("Permission", () => {
           Authorizer.tap((explanation) => Effect.flatMap(AuditSink, (sink) => sink.record(explanation))),
           Policy.fromAuthorizer,
           Layer.provide(sinkLayer),
-          Layer.provide(Authorizer.layerRelationsMemory(memberships))
+          Layer.provide(UnitMembership.layerMemory(memberships))
         )
         const policy = yield* Policy.use((p) => Effect.succeed(p)).pipe(Effect.provide(TappedLayer))
 
@@ -1402,7 +1402,7 @@ describe("Permission", () => {
           Authorizer.tap((explanation) => Effect.sync(() => void tapped.push(explanation.decision.action))),
           Authorizer.logDenials({ level: "Info" }),
           Policy.fromAuthorizer,
-          Layer.provide(Authorizer.layerRelationsMemory(memberships)),
+          Layer.provide(UnitMembership.layerMemory(memberships)),
           Layer.provideMerge(Logger.layer([Logger.make(({ message }) => void logged.push(message))]))
         )
         yield* Effect.gen(function*() {
@@ -1442,7 +1442,7 @@ describe("Permission", () => {
             ),
             Authorizer.logDenials({ level: "Info" }),
             Policy.fromAuthorizer,
-            Layer.provide(Authorizer.layerRelationsMemory(memberships))
+            Layer.provide(UnitMembership.layerMemory(memberships))
           ),
           Logger.layer([captureLogger])
         )

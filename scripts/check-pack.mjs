@@ -64,7 +64,7 @@ try {
     Path.join(coreConsumerDir, "consumer.ts"),
     `import { Context, Effect, Schema } from "effect"
 import * as PermissionPkg from "${permissionPkg.name}"
-import { Authorizer, Condition, Permission, PermissionMap, PermissionMiddleware, Principal } from "${permissionPkg.name}"
+import { Authorizer, Condition, Permission, PermissionMap, PermissionMiddleware, Principal, Relation } from "${permissionPkg.name}"
 import * as PermissionError from "${permissionPkg.name}/PermissionError"
 import * as PermissionMapSubpath from "${permissionPkg.name}/PermissionMap"
 
@@ -101,7 +101,7 @@ export const DocumentRules = Permission.resource(CurrentPrincipal, "documents", 
   read: Condition.or(principal.attributes.isAdmin, Condition.eq(document.ownerId, principal.subject.id))
 }))
 
-export const Collaborator = Condition.relation<string, string>("document:collaborator")
+export class Collaborator extends Relation.Service<Collaborator, string, string>()("document:collaborator") {}
 
 export const SharedDocumentRules = Permission.resource(CurrentPrincipal, "shared-documents", Document, ({ principal, resource: document }) => ({
   read: Condition.related(Collaborator, principal.subject.id, document.id)

@@ -181,12 +181,14 @@ Comparing against `null` or `undefined` produces `unknown`, not `true` or `false
 - Use `Condition.isNull` / `Condition.isNotNull` when you explicitly want to test for missing fields.
 - `forbid` doesn't accept an optional flag directly: a missing flag is unknown, so it would deny everyone who doesn't have it set. Use `Condition.isTrue(principal.attributes.isReadOnly)` when missing means false. The compiler can't see inside `Condition.or` and other combinators, so wrap optional flags there too.
 
-## Graph memberships with `Condition.relation`
+## Memberships with `Relation.Service`
 
-When access depends on a many-to-many relationship too large to inline on `Principal`, declare a typed `Relation` and check it with `Condition.related`:
+When access depends on a many-to-many relationship too large to inline on `Principal`, declare a relation as its own service and check it with `Condition.related`:
 
 ```ts
-const WorkspaceMember = Condition.relation<string, string>("workspace:member")
+import { Relation } from "@jpowersdev/effect-permission"
+
+class WorkspaceMember extends Relation.Service<WorkspaceMember, string, string>()("workspace:member") {}
 
 const WorkspaceRules = Permission.resource(
   CurrentPrincipal,
@@ -198,23 +200,21 @@ const WorkspaceRules = Permission.resource(
 )
 ```
 
-Using `Condition.related` adds `Authorizer.Relations` to `Policy.layer`'s service requirements (`R`). Provide an in-memory store in tests or your own database-backed `RelationStore` in production:
+`Policy.layer` requires every relation its rules use, so forgetting one is a compile-time error. `layer` answers from your database or another service, and `layerMemory` answers from a fixed list for tests:
 
 ```ts
-import { Authorizer } from "@jpowersdev/effect-permission"
-import { Layer } from "effect"
+const WorkspaceMemberLive = WorkspaceMember.layer((userId, workspaceId) =>
+  WorkspacesRepo.use((workspaces) => workspaces.isMember(userId, workspaceId))
+)
 
-// In-memory store for tests
-const TestRelations = Authorizer.layerRelationsMemory([
-  WorkspaceMember.of("usr_1", "ws_1")
-])
+const WorkspaceMemberTest = WorkspaceMember.layerMemory([["usr_1", "ws_1"]])
 
-// Database-backed store in production
-const LiveRelations = Layer.succeed(Authorizer.Relations, {
-  has: (relation, subject, object) =>
-    membershipRepo.exists(relation.name, String(subject), String(object))
-})
+const PolicyLive = Policy.layer.pipe(Layer.provide(WorkspaceMemberLive))
 ```
+
+The lookup gets the subject and object types the relation declares, and services it needs become requirements of the layer. A failed lookup is logged and becomes `PermissionUnavailable`, never an allow or a deny.
+
+The name (`"workspace:member"`) identifies the relation, so give each one its own. `Permission.Service` throws when its rules use two relations with the same name.
 
 ## Escape hatch: effectful `custom` checks
 

@@ -6,7 +6,8 @@ import {
   PermissionError,
   PermissionMap,
   PermissionMiddleware,
-  Principal
+  Principal,
+  Relation
 } from "@jpowersdev/effect-permission"
 import { Context, Effect, Exit, FileSystem, Layer, Logger, Path, References, Schema, Struct } from "effect"
 import { Etag, HttpPlatform } from "effect/http"
@@ -65,7 +66,7 @@ class StaffPrincipal extends Context.Service<
   Principal.Principal<Staff>
 >()("@jpowersdev/effect-permission/test/Views.test/StaffPrincipal") {}
 
-const TreatingProvider = Condition.relation<string, string>("patient:treating")
+class TreatingProvider extends Relation.Service<TreatingProvider, string, string>()("patient:treating") {}
 
 const HospitalScope = Permission.scoped(
   StaffPrincipal,
@@ -157,7 +158,7 @@ const patientOtherHospital = Patient.make({
 })
 
 const TestLayer = PatientPolicy.layer.pipe(
-  Layer.provide(Authorizer.layerRelationsMemory([TreatingProvider.of("u-nurse", "pat-1")]))
+  Layer.provide(TreatingProvider.layerMemory([["u-nurse", "pat-1"]]))
 )
 
 const runAs =
@@ -186,7 +187,7 @@ describe("Resource views", () => {
       // Curried data-last require projects identically and preserves present optionalKey
       const nurseOnPat2 = makeStaff("u-nurse2", { roles: ["nurse"] })
       const withRel = PatientPolicy.layer.pipe(
-        Layer.provide(Authorizer.layerRelationsMemory([TreatingProvider.of("u-nurse2", "pat-2")]))
+        Layer.provide(TreatingProvider.layerMemory([["u-nurse2", "pat-2"]]))
       )
       const withOptional = yield* PatientPolicy.use((p) =>
         Effect.succeed(patient2).pipe(Effect.flatMap(p.require("patients:read")))
@@ -348,7 +349,7 @@ describe("Resource views", () => {
       const nurse = makeStaff("u-nurse", { roles: ["nurse"] })
       let checks = 0
       const BaseAuthorizerLayer = Authorizer.layer(PatientPolicy).pipe(
-        Layer.provide(Authorizer.layerRelationsMemory([TreatingProvider.of("u-nurse", "pat-1")]))
+        Layer.provide(TreatingProvider.layerMemory([["u-nurse", "pat-1"]]))
       )
       const CountingLayer = Authorizer.Authorizer.pipe(
         Effect.map((base) =>
@@ -531,7 +532,7 @@ describe("Resource views", () => {
         Authorizer.layer(PatientPolicy).pipe(
           Authorizer.logDenials({ level: "Warn" }),
           PatientPolicy.fromAuthorizer,
-          Layer.provide(Authorizer.layerRelationsMemory([TreatingProvider.of("u-nurse", "pat-1")]))
+          Layer.provide(TreatingProvider.layerMemory([["u-nurse", "pat-1"]]))
         ),
         Logger.layer([captureLogger])
       )

@@ -6,7 +6,8 @@ import {
   PermissionError,
   PermissionMap,
   PermissionMiddleware,
-  Principal
+  Principal,
+  Relation
 } from "@jpowersdev/effect-permission"
 import { Context, Effect, Exit, FileSystem, Layer, Path, Schema } from "effect"
 import { Etag, HttpPlatform, HttpRouter } from "effect/http"
@@ -30,6 +31,7 @@ import {
   swap,
   SwapRequest,
   Unit,
+  UnitMembership,
   units
 } from "./utils.ts"
 
@@ -80,7 +82,7 @@ const TestServices = Layer.mergeAll(Path.layer, Etag.layerWeak, HttpPlatform.lay
 )
 
 const PolicyLayer = Policy.layer.pipe(
-  Layer.provide(Authorizer.layerRelationsMemory(memberships))
+  Layer.provide(UnitMembership.layerMemory(memberships))
 )
 
 const HttpAuthLayer = PermissionMiddleware.layer(Authorize, Api)
@@ -206,7 +208,7 @@ describe("PermissionMiddleware", () => {
                 (httpEffect) => Effect.provideService(httpEffect, CurrentPrincipal, principal)
               )
             ),
-            Layer.provide(Policy.layer.pipe(Layer.provide(Authorizer.layerRelationsMemory(memberships)))),
+            Layer.provide(Policy.layer.pipe(Layer.provide(UnitMembership.layerMemory(memberships)))),
             Layer.provide(TestServices)
           ),
           { disableLogger: true }
@@ -256,7 +258,7 @@ describe("PermissionMiddleware", () => {
 
     it.effect("evaluates relations on resource-less actions at the middleware boundary", () =>
       Effect.gen(function*() {
-        const OpsGrant = Condition.relation<string, string>("ops:grant")
+        class OpsGrant extends Relation.Service<OpsGrant, string, string>()("ops:grant") {}
         class OpsPerms extends Permission.Service<OpsPerms>()("test/permission/OpsPerms", {
           principal: CurrentPrincipal,
           rules: [
@@ -284,7 +286,7 @@ describe("PermissionMiddleware", () => {
         )
         const OpsAuth = PermissionMiddleware.layer(OpsAuthorize, OpsApi).pipe(
           Layer.provide(OpsPerms.layer),
-          Layer.provide(Authorizer.layerRelationsMemory([OpsGrant.of("p-manager", "prod")]))
+          Layer.provide(OpsGrant.layerMemory([["p-manager", "prod"]]))
         )
         const runFor = (principal: Principal.Principal<Member>) =>
           HttpApiTest.groups(OpsApi, ["ops"]).pipe(

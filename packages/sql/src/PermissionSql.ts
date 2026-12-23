@@ -3,9 +3,9 @@
  * SQL tables.
  *
  * {@link table} maps a resource schema to its table and columns, and
- * {@link relation} maps a `Condition.Relation` to the table that stores its
+ * {@link relation} maps a relation to the table that stores its
  * facts. {@link Service} declares the application's service with two layers:
- * `layerRelations` provides `Authorizer.Relations` from `SqlClient`, and
+ * `layerRelations` provides the mapped relations from `SqlClient`, and
  * `layer` captures the bound `Policy` service so `filter` compiles an action's
  * plan into a `Statement.Fragment` requiring only the principal.
  *
@@ -45,10 +45,10 @@
  * @stability experimental
  * @since 0.1.0
  */
-import * as Authorizer from "@jpowersdev/effect-permission/Authorizer"
 import * as Condition from "@jpowersdev/effect-permission/Condition"
 import type * as Permission from "@jpowersdev/effect-permission/Permission"
 import * as PermissionError from "@jpowersdev/effect-permission/PermissionError"
+import type * as Relation from "@jpowersdev/effect-permission/Relation"
 import * as Arr from "effect/Array"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
@@ -98,8 +98,8 @@ export const table = <S extends Schema.Top>(
  * @category models
  * @since 0.1.0
  */
-export interface RelationTable {
-  readonly relation: Condition.Relation<any, any>
+export interface RelationTable<out Self = unknown> {
+  readonly relation: Relation.Relation<Self, any, any>
   readonly table: string
   readonly subject: string
   readonly object: string
@@ -112,14 +112,14 @@ export interface RelationTable {
  * @category constructors
  * @since 0.1.0
  */
-export const relation = (
-  relation: Condition.Relation<any, any>,
+export const relation = <Self>(
+  relation: Relation.Relation<Self, any, any>,
   options: {
     readonly table: string
     readonly subject: string
     readonly object: string
   }
-): RelationTable => ({ relation, ...options })
+): RelationTable<Self> => ({ relation, ...options })
 
 // -----------------------------------------------------------------------------
 // Compilation
@@ -148,7 +148,7 @@ const allOf = Statement.join(" AND ", true, "1=1")
 const compile = (
   condition: Condition.Condition<any>,
   table: Table,
-  relations: ReadonlyMap<Condition.Relation<any, any>, RelationTable>
+  relations: ReadonlyMap<Relation.Relation<any, any, any>, RelationTable>
 ): Statement.Fragment => {
   let aliases = 0
 
@@ -200,7 +200,7 @@ const compile = (
       case "Related": {
         const mapping = relations.get(node.relation)
         if (mapping === undefined) {
-          throw new Error(`PermissionSql.where: no table for relation "${node.relation.name}"`)
+          throw new Error(`PermissionSql.where: no table for relation "${node.relation.identifier}"`)
         }
         const alias = `permission_relation_${aliases++}`
         return sequence(
@@ -278,7 +278,7 @@ export const where: {
 // -----------------------------------------------------------------------------
 
 interface Related extends Request.Request<boolean, PermissionError.PermissionUnavailable> {
-  readonly mapping: RelationTable
+  readonly mapping: RelationTable<any>
   readonly subject: unknown
   readonly object: unknown
 }
@@ -306,15 +306,15 @@ export interface Shape<I, U extends Permission.Any> {
   readonly where: (condition: Condition.Condition<any>, resource: Schema.Top) => Effect.Effect<Statement.Fragment>
 }
 
-const makeRelationStore = (
-  relations: ReadonlyMap<Condition.Relation<any, any>, RelationTable>
-): Effect.Effect<Authorizer.RelationStore, never, SqlClient.SqlClient> =>
+const makeRelations = <Relations>(
+  relations: ReadonlyArray<RelationTable<Relations>>
+): Effect.Effect<Context.Context<Relations>, never, SqlClient.SqlClient> =>
   Effect.gen(function*() {
     const sql = yield* SqlClient.SqlClient
 
     // Lookups are batched by relation table and by transaction, so a lookup
     // inside a transaction still sees that transaction's writes
-    const tableIds = new Map(Array.from(relations.values(), (mapping, index) => [mapping, index] as const))
+    const tableIds = new Map(Arr.map(relations, (mapping, index) => [mapping, index] as const))
     const connectionIds = new WeakMap<object, number>()
     let connections = 0
     const batchKey = (entry: Request.Entry<Related>): string => {
@@ -357,15 +357,15 @@ const makeRelationStore = (
           }),
           Effect.catchTags({
             SqlError: (error) =>
-              Effect.logWarning(`Looking up relation "${mapping.relation.name}" failed`, error).pipe(
+              Effect.logWarning(`Looking up relation "${mapping.relation.identifier}" failed`, error).pipe(
                 Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make({})))
               ),
             SchemaError: (error) =>
-              Effect.logWarning(`Decoding relation "${mapping.relation.name}" failed`, error).pipe(
+              Effect.logWarning(`Decoding relation "${mapping.relation.identifier}" failed`, error).pipe(
                 Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make({})))
               ),
             NoSuchElementError: (error) =>
-              Effect.logWarning(`Looking up relation "${mapping.relation.name}" returned no rows`, error).pipe(
+              Effect.logWarning(`Looking up relation "${mapping.relation.identifier}" returned no rows`, error).pipe(
                 Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make({})))
               )
           })
@@ -373,17 +373,10 @@ const makeRelationStore = (
       }
     }).pipe(RequestResolver.batchN(100))
 
-    const has: Authorizer.RelationStore["has"] = (relation, subject, object) => {
-      const mapping = relations.get(relation)
-      if (mapping === undefined) {
-        return Effect.logWarning(`No table is mapped for relation "${relation.name}"`).pipe(
-          Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make({})))
-        )
-      }
-      return Effect.request(Related({ mapping, subject, object }), resolver)
-    }
-
-    return { has }
+    return Context.mergeAll(...Arr.map(relations, (mapping) =>
+      Context.make(mapping.relation, {
+        has: (subject, object) => Effect.request(Related({ mapping, subject, object }), resolver)
+      })))
   })
 
 /**
@@ -441,7 +434,7 @@ export const make = <P, I, A, Id extends string, U extends Permission.Any, Alias
  * @category models
  * @since 0.1.0
  */
-export type ServiceClass<Self, Id extends string, P, I, U extends Permission.Any> =
+export type ServiceClass<Self, Id extends string, P, I, U extends Permission.Any, Relations = never> =
   & Context.ServiceClass<Self, Id, Shape<I, U>>
   & {
     /**
@@ -449,10 +442,10 @@ export type ServiceClass<Self, Id extends string, P, I, U extends Permission.Any
      */
     readonly layer: Layer.Layer<Self, never, P>
     /**
-     * Provides the `Authorizer.Relations` store backed by the mapped SQL
-     * relation tables. Requires a `SqlClient`.
+     * Provides every mapped relation, answered from its SQL table. Requires a
+     * `SqlClient`.
      */
-    readonly layerRelations: Layer.Layer<Authorizer.Relations, never, SqlClient.SqlClient>
+    readonly layerRelations: Layer.Layer<Relations, never, SqlClient.SqlClient>
   }
 
 /**
@@ -461,7 +454,7 @@ export type ServiceClass<Self, Id extends string, P, I, U extends Permission.Any
  *
  * **Details**
  *
- * Exposes two layers so the relation store and query compiler compose without
+ * Exposes two layers so the relations and query compiler compose without
  * a cycle: provide `layerRelations` (which needs `SqlClient`) to `Policy.layer`,
  * and provide that `Policy` layer to `layer`.
  *
@@ -471,19 +464,27 @@ export type ServiceClass<Self, Id extends string, P, I, U extends Permission.Any
  */
 export const Service =
   <Self>() =>
-  <const Id extends string, P, I, A, PrincipalId extends string, U extends Permission.Any, Aliases extends string>(
+  <
+    const Id extends string,
+    P,
+    I,
+    A,
+    PrincipalId extends string,
+    U extends Permission.Any,
+    Aliases extends string,
+    Relations = never
+  >(
     id: Id,
     options: {
       readonly policy:
         & Context.Key<P, Permission.Shape<I, A, PrincipalId, U>>
         & Permission.Policy<I, A, PrincipalId, U, Aliases>
       readonly tables: Iterable<Table<any>>
-      readonly relations?: Iterable<RelationTable> | undefined
+      readonly relations?: Iterable<RelationTable<Relations>> | undefined
     }
-  ): ServiceClass<Self, Id, P, I, U> => {
+  ): ServiceClass<Self, Id, P, I, U, Relations> => {
     const tableList = Array.from(options.tables)
     const relationList = Array.from(options.relations ?? [])
-    const relationsMap = new Map(Arr.map(relationList, (mapping) => [mapping.relation, mapping] as const))
 
     /** @effect-diagnostics-next-line classSelfMismatch:off */
     class PermissionSqlService extends Context.Service<Self, Shape<I, U>>()(id) {}
@@ -492,7 +493,7 @@ export const Service =
       PermissionSqlService,
       make(options.policy, { tables: tableList, relations: relationList })
     )
-    const layerRelations = Layer.effect(Authorizer.Relations, makeRelationStore(relationsMap))
+    const layerRelations = Layer.effectContext(makeRelations(relationList))
 
     return Object.assign(PermissionSqlService, {
       layer,

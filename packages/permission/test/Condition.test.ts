@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
-import { Authorizer, Condition, Principal } from "@jpowersdev/effect-permission"
+import { Condition, Principal, Relation } from "@jpowersdev/effect-permission"
 import { Array as Arr, Deferred, Effect, Exit, Fiber, pipe } from "effect"
 
 interface Caller {
@@ -17,7 +17,7 @@ interface Doc {
 }
 
 const { principal, resource } = Condition.refs<Caller, Doc>()
-const Membership = Condition.relation<string, string>("member")
+class Membership extends Relation.Service<Membership, string, string>()("member") {}
 
 const caller: Caller = { id: "u1", admin: false, hospitalId: "h1", unitIds: ["d1", "d2"] }
 const doc: Doc = { id: "d1", ownerId: "u1", hospitalId: "h1", published: false }
@@ -28,9 +28,8 @@ const evaluate = <R>(
 ) =>
   Condition.evaluate(condition, {
     principal: { ...caller, ...overrides.caller },
-    resource: { ...doc, ...overrides.doc },
-    related: (_relation, subject, object) => Effect.succeed(subject === "u1" && object === "d1")
-  })
+    resource: { ...doc, ...overrides.doc }
+  }).pipe(Effect.provide(Membership.layerMemory([["u1", "d1"]])))
 
 describe("Condition", () => {
   describe("evaluate", () => {
@@ -130,26 +129,13 @@ describe("Condition", () => {
         assert.isFalse(inEmpty)
       }))
 
-    it.effect("looks up relations via explicit callback or Authorizer.Relations service", () =>
+    it.effect("looks up relations with their services", () =>
       Effect.gen(function*() {
         const isMember = Condition.related(Membership, principal.id, resource.id)
         const matching = yield* evaluate(isMember)
         const nonMatching = yield* evaluate(isMember, { doc: { id: "d2" } })
         assert.isTrue(matching)
         assert.isFalse(nonMatching)
-
-        // Omitting `related` reads `Authorizer.Relations` from Effect context
-        const fromService = yield* Condition.evaluate(isMember, { principal: caller, resource: doc }).pipe(
-          Effect.provide(Authorizer.layerRelationsMemory([Membership.of("u1", "d1")]))
-        )
-        const missFromService = yield* Condition.evaluate(isMember, {
-          principal: caller,
-          resource: { ...doc, id: "d2" }
-        }).pipe(
-          Effect.provide(Authorizer.layerRelationsMemory([Membership.of("u1", "d1")]))
-        )
-        assert.isTrue(fromService)
-        assert.isFalse(missFromService)
       }))
 
     it.effect("runs custom conditions last and stops early", () =>
@@ -557,7 +543,7 @@ describe("Condition", () => {
 
   describe("format", () => {
     it("formats conditions inline and as indented trees in natural language", () => {
-      const Member = Condition.relation<string, string>("org:member")
+      class Member extends Relation.Service<Member, string, string>()("org:member") {}
       assert.strictEqual(Condition.format(Condition.always), "always")
       assert.strictEqual(Condition.format(Condition.never), "never")
       assert.strictEqual(Condition.format(Condition.isNull(resource.hospitalId)), "resource.hospitalId is missing")
@@ -684,7 +670,7 @@ describe("Condition", () => {
 
     it.effect("explains not and nested compound conditions with related lookups", () =>
       Effect.gen(function*() {
-        const Member = Condition.relation<string, string>("org:member")
+        class Member extends Relation.Service<Member, string, string>()("org:member") {}
         const rule = Condition.not(
           Condition.or(
             principal.admin,
@@ -694,9 +680,8 @@ describe("Condition", () => {
         const explanation = yield* Condition.explain(rule, {
           principal: caller,
           resource: doc,
-          resourceLabel: "doc",
-          related: () => Effect.succeed(true)
-        })
+          resourceLabel: "doc"
+        }).pipe(Effect.provide(Member.layerMemory([["u1", "d1"]])))
         assert.strictEqual(explanation.outcome, "false")
         assert.strictEqual(
           Condition.formatExplanation(explanation),

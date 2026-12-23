@@ -5,7 +5,8 @@ import {
   type PermissionError,
   type PermissionMap,
   PermissionMiddleware,
-  Principal
+  Principal,
+  Relation
 } from "@jpowersdev/effect-permission"
 import { Context, Effect, type Layer, pipe, Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, type HttpApiMiddleware } from "effect/http-api"
@@ -194,17 +195,41 @@ describe("rules", () => {
     expect(FlaggedPolicy.layer).type.toBe<Layer.Layer<FlaggedPolicy, never, FeatureFlags>>()
   })
 
-  it("tracks Authorizer.Relations in R when rules use Condition.related", () => {
-    const PostEditor = Condition.relation<ProfileId, number>("post:editor")
+  it("requires each relation that rules use", () => {
+    class PostEditor extends Relation.Service<PostEditor, ProfileId, number>()("post:editor") {}
     const relRules = Permission.resource(CurrentPrincipal, "posts", Post, ({ principal, resource: post }) => ({
       edit: Condition.related(PostEditor, principal.subject.id, post.id)
     }))
-    expect<Permission.ServicesOf<typeof relRules>>().type.toBe<Authorizer.Relations>()
+    expect<Permission.ServicesOf<typeof relRules>>().type.toBe<PostEditor>()
     class RelPolicy extends Permission.Service<RelPolicy>()("typetest/RelPolicy", {
       principal: CurrentPrincipal,
       rules: [relRules]
     }) {}
-    expect(RelPolicy.layer).type.toBe<Layer.Layer<RelPolicy, never, Authorizer.Relations>>()
+    expect(RelPolicy.layer).type.toBe<Layer.Layer<RelPolicy, never, PostEditor>>()
+  })
+
+  it("types relation lookups and keeps relations with the same shape apart", () => {
+    class Admin extends Relation.Service<Admin, ProfileId, TenantId>()("tenant:admin") {}
+    class Viewer extends Relation.Service<Viewer, ProfileId, TenantId>()("tenant:viewer") {}
+    const refs = Condition.refs<{ readonly id: ProfileId }, { readonly tenantId: TenantId }>()
+
+    const either = Condition.or(
+      Condition.related(Admin, refs.principal.id, refs.resource.tenantId),
+      Condition.related(Viewer, refs.principal.id, refs.resource.tenantId)
+    )
+    expect<Condition.Services<typeof either>>().type.toBe<Admin | Viewer>()
+    expect<Viewer>().type.not.toBeAssignableTo<Admin>()
+
+    class Directory extends Context.Service<Directory, {
+      readonly isAdmin: (id: ProfileId) => Effect.Effect<boolean, "down">
+    }>()("@jpowersdev/effect-permission/typetest/Permission.tst/Directory") {}
+    const layer = Admin.layer((subject, object) => {
+      expect(subject).type.toBe<ProfileId>()
+      expect(object).type.toBe<TenantId>()
+      return Effect.flatMap(Directory, (directory) => directory.isAdmin(subject))
+    })
+    expect(layer).type.toBe<Layer.Layer<Admin, never, Directory>>()
+    expect(Condition.related).type.not.toBeCallableWith(Admin, refs.resource.tenantId, refs.resource.tenantId)
   })
 
   it("rejects an optional flag as a bare forbid rule", () => {
@@ -663,7 +688,7 @@ describe("Resource views", () => {
     })
     type PatientPublic = typeof PatientPublic.Type
 
-    const ViewRel = Condition.relation<ProfileId, ProfileId>("patient:view")
+    class ViewRel extends Relation.Service<ViewRel, ProfileId, ProfileId>()("patient:view") {}
     const condA = Condition.custom("a", () => Effect.flatMap(ViewSvcA, (s) => s.ok))
     const condB = Condition.custom("b", () => Effect.flatMap(ViewSvcB, (s) => s.ok))
 
@@ -683,7 +708,7 @@ describe("Resource views", () => {
       archive: principal.attributes.editor
     }))
 
-    expect<Permission.ServicesOf<typeof PatientRules>>().type.toBe<ViewSvcA | ViewSvcB | Authorizer.Relations>()
+    expect<Permission.ServicesOf<typeof PatientRules>>().type.toBe<ViewSvcA | ViewSvcB | ViewRel>()
     expect<Permission.ViewActionsOf<typeof PatientRules>>().type.toBe<"patients:read">()
     expect<Permission.PlainResourceActionsOf<typeof PatientRules>>().type.toBe<"patients:archive">()
 

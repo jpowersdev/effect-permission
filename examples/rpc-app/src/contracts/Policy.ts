@@ -1,4 +1,4 @@
-import { Condition, Permission, Principal } from "@jpowersdev/effect-permission"
+import { Condition, Permission, Principal, Relation } from "@jpowersdev/effect-permission"
 import { Context, Schema } from "effect"
 import { OrgId, Project, ReleaseRequest, type UserId, type WorkspaceId } from "./Domain.ts"
 
@@ -24,9 +24,11 @@ export class CurrentPrincipal extends Context.Service<
 >()("@examples/rpc-app/contracts/Policy/CurrentPrincipal") {}
 
 /**
- * Membership of a user in a workspace. Facts are answered by `Authorizer.Relations`.
+ * Membership of a user in a workspace.
  */
-export const WorkspaceMembership = Condition.relation<UserId, WorkspaceId>("workspace:member")
+export class WorkspaceMembership
+  extends Relation.Service<WorkspaceMembership, UserId, WorkspaceId>()("workspace:member")
+{}
 
 const { attributes: caller, subject } = Principal.refs(CurrentPrincipal)
 

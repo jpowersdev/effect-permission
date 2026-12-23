@@ -105,13 +105,13 @@ const WorkspaceRules = Permission.resource(
 - Super-admins short-circuit on `principal.attributes.isSuperAdmin` before `rolesByWorkspace` is ever loaded.
 - When `admin` is empty (`[]`), `Condition.simplify` folds `Condition.contains([], ws.id)` to `Condition.never`, so `PermissionMiddleware` rejects a viewer-only caller's `update` requests at the route boundary with 403 before the handler queries the database.
 
-## 4. Large or dynamic tenant memberships (`Condition.relation`)
+## 4. Large or dynamic tenant memberships (`Relation.Service`)
 
-If a user can belong to hundreds or thousands of tenants (too large to load into an array on `Principal`), model each role as a `Condition.relation` and answer lookups on demand through `Authorizer.Relations`:
+If a user can belong to hundreds or thousands of tenants (too large to load into an array on `Principal`), model each role as its own relation and look them up on demand:
 
 ```ts
-const WorkspaceAdmin = Condition.relation<UserId, WorkspaceId>("workspace:admin")
-const WorkspaceViewer = Condition.relation<UserId, WorkspaceId>("workspace:viewer")
+class WorkspaceAdmin extends Relation.Service<WorkspaceAdmin, UserId, WorkspaceId>()("workspace:admin") {}
+class WorkspaceViewer extends Relation.Service<WorkspaceViewer, UserId, WorkspaceId>()("workspace:viewer") {}
 
 const WorkspaceRules = Permission.resource(
   CurrentPrincipal,
@@ -132,4 +132,4 @@ const WorkspaceRules = Permission.resource(
 | Global roles | `Condition.eq(principal.attributes.role, ...)` or `Condition.contains(principal.attributes.roles, "admin")` |
 | One active tenant per request | `Permission.scoped` on a shared `{ tenantId }` schema |
 | Multiple tenants per request (small set) | `Principal.lazy` role buckets + `Condition.oneOf` |
-| Many or highly dynamic memberships | Per-role `Condition.relation` + `Authorizer.Relations` store |
+| Many or highly dynamic memberships | One `Relation.Service` per role |
