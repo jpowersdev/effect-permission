@@ -686,6 +686,39 @@ export const isNull = (value: Operand<unknown>): Condition => make<IsNull>({ _ta
  */
 export const isNotNull = (value: Operand<unknown>): Condition => not(isNull(value))
 
+/**
+ * Creates a condition that holds only when a boolean reference is `true`,
+ * counting a missing value as `false`.
+ *
+ * **When to use**
+ *
+ * Use when a `forbid` rule reads an optional flag, and a missing flag means the
+ * restriction doesn't apply.
+ *
+ * **Details**
+ *
+ * A bare optional reference is unknown when it is missing, and `forbid` treats
+ * unknown as forbidden, so an unset flag would deny everyone. This is SQL's
+ * `IS TRUE`, which is never unknown.
+ *
+ * **Example** (Forbidding on an optional flag)
+ *
+ * ```ts
+ * import { Condition } from "@jpowersdev/effect-permission"
+ *
+ * const { principal } = Condition.refs<{ readonly isReadOnly?: boolean }, unknown>()
+ *
+ * // Callers without the flag aren't forbidden
+ * const forbid = Condition.isTrue(principal.isReadOnly)
+ * ```
+ *
+ * @see {@link isNotNull} for testing only whether a value is present
+ * @stability experimental
+ * @category constructors
+ * @since 0.7.0
+ */
+export const isTrue = (value: Ref<boolean> | Ref<boolean | null | undefined>): Condition => and(isNotNull(value), value)
+
 const appendFlattened = (
   target: Array<Condition<any>>,
   tag: "And" | "Or",

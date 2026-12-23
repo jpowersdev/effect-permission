@@ -514,6 +514,8 @@ describe("PermissionMiddleware", () => {
             ((action: string) => () =>
               Effect.fail(PermissionError.PermissionDenied.make({ action, reason: "NoPermission" }))) as any,
           filter: (() => Effect.succeed([])) as any,
+          requireAll: (() => Effect.succeed([])) as any,
+          watch: (() => Effect.succeed([])) as any,
           plan: () => Effect.succeed(Condition.never),
           planDecision: (action) => Effect.succeed(Authorizer.deny(action, "Limit"))
         }

@@ -67,6 +67,27 @@ describe("Condition", () => {
         assert.isTrue(missing)
       }))
 
+    it.effect("counts a missing flag as false with isTrue", () =>
+      Effect.gen(function*() {
+        const { principal } = Condition.refs<{ readonly readOnly?: boolean | null }, unknown>()
+        const flagged = Condition.isTrue(principal.readOnly)
+        const evaluateFor = Effect.fnUntraced(function*(readOnly: boolean | null | undefined) {
+          const principal = { readOnly }
+          const holds = yield* flagged.pipe(Condition.evaluate({ principal, resource: undefined }))
+          // Unknown would stay unknown under `not`, and so not hold
+          const negated = yield* Condition.not(flagged).pipe(Condition.evaluate({ principal, resource: undefined }))
+          const plan = yield* flagged.pipe(Condition.simplify(principal))
+          return { flagged: holds, negated, planned: Condition.isAlways(plan) }
+        })
+        const results = yield* Effect.forEach([true, false, null, undefined], evaluateFor, { concurrency: 1 })
+        assert.deepStrictEqual(results, [
+          { flagged: true, negated: false, planned: true },
+          { flagged: false, negated: true, planned: false },
+          { flagged: false, negated: true, planned: false },
+          { flagged: false, negated: true, planned: false }
+        ])
+      }))
+
     it.effect("checks oneOf against literal lists and list fields with SQL three-valued logic", () =>
       Effect.gen(function*() {
         const inField = yield* evaluate(Condition.oneOf(resource.id, principal.unitIds))

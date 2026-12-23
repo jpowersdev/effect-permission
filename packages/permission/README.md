@@ -35,15 +35,15 @@ Each module can be imported from `@jpowersdev/effect-permission` or directly fro
 
 ## Modules at a glance
 
-| Module                                                              | Purpose                                                                                                                                                                                                             |
-| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`Principal`](#principal)                                           | The caller (authenticated user/service, guest, or system) with app-defined attributes, lazy lookups, and credential limits                                                                                          |
-| [`Condition`](#condition)                                           | Inspectable expressions rules are written in (comparisons, combinators, relations, and custom effectful checks)                                                                                                     |
-| [`Permission`](#permission)                                         | Resource (with optional tagged `views`), scoped, and capability rules plus the `Policy` `Context.Service` (`guard`, `require`, `authenticated`, `can`, `decide`, `explain`, `preflight`, `filter`, `plan`, `limit`) |
-| [`Authorizer`](#authorizer)                                         | The decision service, relation stores, tracing spans, and test/custom engine layers                                                                                                                                 |
-| [`PermissionError`](#permissionerror)                               | `Unauthenticated` (401), `PermissionDenied` (403), and `PermissionUnavailable` (503) schema errors                                                                                                                  |
-| [`PermissionMap`](#printing-an-apps-permission-map-permissionsjson) | `Schema`-validated permission map introspection (`describe`, `format`) as text, Markdown, or `permissions.json`                                                                                                     |
-| [`PermissionMiddleware`](#permissionmiddleware)                     | `HttpApi` and `Rpc` authorization middleware with startup coverage validation                                                                                                                                       |
+| Module                                                              | Purpose                                                                                                                                                                                                                                    |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [`Principal`](#principal)                                           | The caller (authenticated user/service, guest, or system) with app-defined attributes, lazy lookups, and credential limits                                                                                                                 |
+| [`Condition`](#condition)                                           | Inspectable expressions rules are written in (comparisons, combinators, relations, and custom effectful checks)                                                                                                                            |
+| [`Permission`](#permission)                                         | Resource (with optional tagged `views`), scoped, and capability rules plus the `Policy` `Context.Service` (`guard`, `require`, `authenticated`, `can`, `decide`, `explain`, `preflight`, `requireAll`, `filter`, `watch`, `plan`, `limit`) |
+| [`Authorizer`](#authorizer)                                         | The decision service, relation stores, tracing spans, and test/custom engine layers                                                                                                                                                        |
+| [`PermissionError`](#permissionerror)                               | `Unauthenticated` (401), `PermissionDenied` (403), and `PermissionUnavailable` (503) schema errors                                                                                                                                         |
+| [`PermissionMap`](#printing-an-apps-permission-map-permissionsjson) | `Schema`-validated permission map introspection (`describe`, `format`) as text, Markdown, or `permissions.json`                                                                                                                            |
+| [`PermissionMiddleware`](#permissionmiddleware)                     | `HttpApi` and `Rpc` authorization middleware with startup coverage validation                                                                                                                                                              |
 
 ---
 
@@ -154,13 +154,15 @@ Rules are written with inspectable `Condition` expressions rather than opaque pr
 
 Conditions follow SQL three-valued logic so in-memory checks and query compilers agree: comparing `null` or `undefined` produces unknown, `not(unknown)` is unknown, and unknown never passes (including `forbid` rules, which fail closed when unknown). Comparisons reject mismatched branded IDs at compile time while still accepting plain literals.
 
+A missing optional flag is unknown, so `forbid: principal.attributes.isReadOnly` denies everyone who doesn't have the flag set. Use `Condition.isTrue(principal.attributes.isReadOnly)` when missing means false.
+
 ### Comparisons and combinators
 
 ```ts
 import { Condition } from "@jpowersdev/effect-permission"
 
 // Built-in operators:
-//   eq, notEq, lt, lte, gt, gte, oneOf, isNull, isNotNull
+//   eq, notEq, lt, lte, gt, gte, oneOf, isNull, isNotNull, isTrue
 //   and, or (binary duals), all, any (iterables), not, always, never
 // Boolean Refs can be passed directly without wrapping in `eq(..., true)`.
 const canEdit = ({ principal, resource }: {
@@ -356,16 +358,49 @@ const makeDocumentService = Effect.gen(function*() {
 
     // 4. Filter an in-memory collection using the same rule (sequential by default; pass { concurrency } to fan out)
     const visibleDocs = yield* policy.filter("documents:read", allDocs)
+    // ...or fail unless every item is allowed
+    const editableDocs = yield* policy.requireAll("documents:edit", allDocs)
 
     // 5. Inspect the simplified Condition AST for custom query compilers
     const readFilter = yield* policy.plan("documents:read")
 
     // 6. Narrow a principal's credential with compile-time checked action/alias names (static helper)
     const scopedPrincipal = pipe(caller, Policy.limit(["documents:readonly"]))
-    return { mayEdit, decision, showAdminNav, visibleDocs, readFilter, scopedPrincipal }
+    return { mayEdit, decision, showAdminNav, visibleDocs, editableDocs, readFilter, scopedPrincipal }
   })
 
   return { renameDocument, runDiagnostics, deleteDocument, getAuthorizedDocument, listVisibleDocuments, handler }
+})
+```
+
+### Ending long-lived streams when access is revoked
+
+A stream checks permissions when it opens, and its principal keeps the lazy attributes it loaded, so a caller who loses access keeps receiving events. `policy.watch` repeats a check with a principal it builds again each time, and fails once the check does. Pass it to `Stream.interruptWhen` to end the stream with that error:
+
+```ts
+const documentEvents = (token: string, doc: Document) =>
+  changesFor(doc.id).pipe(
+    Stream.interruptWhen(
+      policy.watch(policy.require("documents:read", doc), {
+        principal: sessions.resolve(token),
+        interval: "5 minutes"
+      })
+    )
+  )
+```
+
+The first check runs immediately, and each wait is 80 to 100% of `interval`. `principal` must load the caller again rather than return one that is already built. A failure to load it also ends the stream, so retry inside it if short outages shouldn't.
+
+When a stream filters each event with `policy.can`, refresh the principal those checks read as well:
+
+```ts
+const visibleChanges = Effect.fnUntraced(function*(token: string) {
+  const currentPrincipal = yield* Effect.cachedWithTTL(sessions.resolve(token), "1 minute")
+  return changes.pipe(
+    Stream.filterEffect((doc) =>
+      policy.can("documents:read", doc).pipe(Effect.provideServiceEffect(CurrentPrincipal, currentPrincipal))
+    )
+  )
 })
 ```
 
