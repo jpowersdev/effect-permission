@@ -1863,11 +1863,10 @@ export interface Policy<I, A, Id extends string, U extends Any, Aliases extends 
 export interface Shape<I, A, Id extends string, U extends Any> {
   /**
    * Reads the current authenticated principal, failing with `Unauthenticated`
-   * for guests or system principals.
+   * for guests or system principals. It checks no permission; use `require` for
+   * that.
    */
-  authenticated(
-    action?: ActionsOf<U>
-  ): Effect.Effect<Principal.Authenticated<A, Id>, PermissionError.Unauthenticated, I>
+  readonly authenticated: Effect.Effect<Principal.Authenticated<A, Id>, PermissionError.Unauthenticated, I>
   /**
    * Returns the full `Authorizer.Decision` (`Allow` or `Deny` with reason) for
    * a capability action, without failing on a deny.
@@ -2242,10 +2241,10 @@ export const Service =
       return Effect.succeed(decision)
     }
 
-    const authenticatedImpl = Effect.fnUntraced(function*(action?: string) {
+    const authenticated = Effect.gen(function*() {
       const current = yield* principal
       if (!Principal.isAuthenticated(current)) {
-        return yield* PermissionError.Unauthenticated.make(action === undefined ? {} : { action })
+        return yield* PermissionError.Unauthenticated.make({})
       }
       return current
     })
@@ -2339,7 +2338,7 @@ export const Service =
       }
 
       const shape: Shape<I, A, Id, Rs[number]> = {
-        authenticated: authenticatedImpl as any,
+        authenticated: authenticated as any,
         decide: makeResourceDual(decideImpl) as any,
         explain: makeResourceDual(explainImpl) as any,
         can: makeResourceDual(canImpl) as any,

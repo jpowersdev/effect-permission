@@ -22,7 +22,7 @@ export const ConnectionsHandlersLive = HttpApiBuilder.group(
         )
         .handle("create", ({ payload }) =>
           Effect.gen(function*() {
-            const caller = yield* policy.authenticated("connections:create")
+            const caller = yield* policy.authenticated
             const id = yield* store.nextConnectionId
             const draft = Connection.make({
               id,

@@ -16,7 +16,7 @@ export const WebhooksHandlersLive = HttpApiBuilder.group(
       return handlers
         .handle("ingest", ({ params, payload }) =>
           Effect.gen(function*() {
-            const caller = yield* policy.authenticated("webhooks:ingest")
+            const caller = yield* policy.authenticated
             const id = yield* store.nextWebhookEventId
             const draft = WebhookEvent.make({
               id,

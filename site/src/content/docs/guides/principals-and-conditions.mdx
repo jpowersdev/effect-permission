@@ -46,7 +46,7 @@ const caller = Principal.make({
 })
 ```
 
-In handlers that need the signed-in caller directly, call `policy.authenticated()`. It returns the narrowed `Principal.Authenticated` or fails with `Unauthenticated` for guests and system principals.
+In handlers that need the signed-in caller directly, yield `policy.authenticated`. It returns the narrowed `Principal.Authenticated` or fails with `Unauthenticated` for guests and system principals.
 
 ## Avoiding over-fetching with `Principal.lazy`
 

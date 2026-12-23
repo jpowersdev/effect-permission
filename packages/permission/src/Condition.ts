@@ -32,6 +32,7 @@
  */
 import * as Arr from "effect/Array"
 import type * as Brand from "effect/Brand"
+import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import { dual, pipe } from "effect/Function"
 import * as Inspectable from "effect/Inspectable"
@@ -41,16 +42,13 @@ import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import type * as Types from "effect/Types"
 import * as InternalRef from "./internal/ref.ts"
-import * as InternalRelations from "./internal/relations.ts"
 import type * as PermissionError from "./PermissionError.ts"
 import * as Principal from "./Principal.ts"
 
 const TypeId = "~@jpowersdev/effect-permission/Condition" as const
 const RefTypeId = InternalRef.RefTypeId
-const RelationTypeId = InternalRelations.RelationTypeId
+const RelationTypeId = "~@jpowersdev/effect-permission/Condition/Relation" as const
 const makeRef = InternalRef.makeRef
-const Relations = InternalRelations.Relations
-type Relations = InternalRelations.Relations
 
 // -----------------------------------------------------------------------------
 // References
@@ -199,7 +197,18 @@ export const refs = <Principal, Resource>(): {
  * @category models
  * @since 0.1.0
  */
-export type Relation<Subject, Object> = InternalRelations.Relation<Subject, Object>
+export interface Relation<in out Subject, in out Object> {
+  readonly [RelationTypeId]: {
+    readonly _Subject: Types.Invariant<Subject>
+    readonly _Object: Types.Invariant<Object>
+  }
+  readonly name: string
+  /**
+   * Creates one fact of this relation, for in-memory relation stores and
+   * tests.
+   */
+  of(subject: Subject, object: Object): RelationTuple
+}
 
 /**
  * One fact of a {@link Relation}: this subject is related to this object.
@@ -208,7 +217,45 @@ export type Relation<Subject, Object> = InternalRelations.Relation<Subject, Obje
  * @category models
  * @since 0.1.0
  */
-export type RelationTuple = InternalRelations.RelationTuple
+export interface RelationTuple {
+  readonly relation: Relation<any, any>
+  readonly subject: unknown
+  readonly object: unknown
+}
+
+/**
+ * Answers relation lookups for `Authorizer.layer`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.6.0
+ */
+export interface RelationStore {
+  readonly has: (
+    relation: Relation<any, any>,
+    subject: unknown,
+    object: unknown
+  ) => Effect.Effect<boolean, PermissionError.PermissionUnavailable>
+}
+
+/**
+ * The relation store service required by `Authorizer.layer` whenever rules use
+ * `Condition.related`.
+ *
+ * **Details**
+ *
+ * Provide one with `Authorizer.layerRelationsMemory` or your own
+ * database-backed store. Rules that do not use `Condition.related` do not
+ * require this service.
+ *
+ * @stability experimental
+ * @category services
+ * @since 0.6.0
+ */
+export class Relations extends Context.Service<Relations, RelationStore>()(
+  // @effect-diagnostics-next-line deterministicKeys:off
+  "@jpowersdev/effect-permission/Authorizer/Relations"
+) {}
 
 /**
  * Declares a relation between subjects and objects.

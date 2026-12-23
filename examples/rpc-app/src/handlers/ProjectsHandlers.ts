@@ -18,7 +18,7 @@ export const ProjectsHandlersLive = ProjectsRpcs.toLayer(
 
       CreateProject: ({ name, workspaceId }) =>
         Effect.gen(function*() {
-          const caller = yield* policy.authenticated("projects:create")
+          const caller = yield* policy.authenticated
           const id = yield* store.nextProjectId
           const draft = Project.make({
             id,
