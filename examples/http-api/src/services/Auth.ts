@@ -11,7 +11,7 @@ interface Credential {
   readonly role: Caller["role"]
   readonly isSuperAdmin: boolean
   readonly allowedProviders: ReadonlyArray<Provider>
-  readonly limit?: ReadonlyArray<"api:readonly" | "webhooks:sender"> | undefined
+  readonly limit?: ReadonlyArray<typeof Policy.LimitName.Type> | undefined
 }
 
 const DemoCredentials: Readonly<Record<string, Credential>> = {

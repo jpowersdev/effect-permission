@@ -102,6 +102,10 @@ type Leaf =
  * sets, maps, dates, and functions are leaves. A `Principal.Lazy` field is
  * referenced as the value it loads.
  *
+ * A union exposes the fields of every member. A field that only some members
+ * have may be missing, like an optional one, so check the member's tag before
+ * comparing it.
+ *
  * @stability experimental
  * @category models
  * @since 0.1.0
@@ -121,10 +125,15 @@ export type Refs<A> = [NonNullable<A>] extends [Leaf] ? Ref<A>
 // One mapped type rather than an intersection, so errors show the object's
 // fields instead of expanding every nested reference
 export type ObjectRefs<A> = {
-  readonly [K in (keyof NonNullable<A> & string) | typeof RefTypeId]: K extends typeof RefTypeId ?
+  readonly [K in (FieldNames<NonNullable<A>> & string) | typeof RefTypeId]: K extends typeof RefTypeId ?
     Ref<A>[typeof RefTypeId]
-    : Refs<Principal.Loaded<NonNullable<A>[K & keyof NonNullable<A>]> | Extract<A, null | undefined>>
+    : Refs<Principal.Loaded<FieldOf<NonNullable<A>, K>> | Extract<A, null | undefined>>
 }
+
+// The fields of every member of a union, where `keyof` has only the shared ones
+type FieldNames<A> = A extends Leaf ? never : keyof A
+
+type FieldOf<A, K extends PropertyKey> = A extends unknown ? K extends keyof A ? A[K] : undefined : never
 
 /**
  * A condition operand: either a literal value or a {@link Ref} to a field.

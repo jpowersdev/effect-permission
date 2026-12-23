@@ -129,6 +129,21 @@ describe("Condition", () => {
         assert.isFalse(inEmpty)
       }))
 
+    it.effect("compares a field that only one member of a union has", () =>
+      Effect.gen(function*() {
+        type Slot = { readonly _tag: "Open" } | { readonly _tag: "Taken"; readonly by: { readonly id: string } }
+        const { principal, resource } = Condition.refs<Caller, Slot>()
+        const isMine = Condition.and(Condition.eq(resource._tag, "Taken"), Condition.eq(resource.by.id, principal.id))
+        const holds = (condition: Condition.Condition, slot: Slot) =>
+          Condition.evaluate(condition, { principal: caller, resource: slot })
+        const mine = yield* holds(isMine, { _tag: "Taken", by: { id: "u1" } })
+        const open = yield* holds(isMine, { _tag: "Open" })
+        const openIsNotMine = yield* holds(Condition.not(isMine), { _tag: "Open" })
+        assert.isTrue(mine)
+        assert.isFalse(open)
+        assert.isTrue(openIsNotMine)
+      }))
+
     it.effect("looks up relations with their services", () =>
       Effect.gen(function*() {
         const isMember = Condition.related(Membership, principal.id, resource.id)

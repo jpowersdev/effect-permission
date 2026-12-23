@@ -11,7 +11,7 @@ export interface TokenRecord {
   readonly isOrgAdmin: boolean
   readonly canApproveReleases: boolean
   readonly managedWorkspaces: ReadonlyArray<WorkspaceId>
-  readonly limit?: ReadonlyArray<"releases:readonly" | "releases:ci"> | undefined
+  readonly limit?: ReadonlyArray<typeof Policy.LimitName.Type> | undefined
   readonly impersonatedBy?: UserId | undefined
 }
 

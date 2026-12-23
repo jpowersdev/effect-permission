@@ -315,6 +315,10 @@ describe("Permission", () => {
       assert.isFalse(Schema.is(Policy.ActionName)("swaps:respond"))
     })
 
+    it("exposes the names a limit accepts as a schema, with aliases", () => {
+      assert.deepStrictEqual(Policy.LimitName.literals, [...Policy.ActionName.literals, "swaps:respond"])
+    })
+
     it.effect("fails via requirePreflight when a principal could never perform an action", () =>
       Effect.gen(function*() {
         const policy = yield* Policy

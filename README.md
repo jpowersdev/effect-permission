@@ -132,6 +132,8 @@ import { pipe } from "effect"
 const readOnly = pipe(alice, Policy.limit(["documents:readonly"]))
 ```
 
+When the limits are stored with a token, decode them with `Schema.Array(Policy.LimitName)`, which accepts every action and alias name.
+
 ### Shared principal predicates
 
 Use `Principal.refs(CurrentPrincipal)` to define reusable principal predicates once at module level instead of rebuilding them inside every resource callback:
@@ -152,6 +154,17 @@ Type guards `Principal.isAuthenticated`, `Principal.isGuest`, and `Principal.isS
 ## `Condition`
 
 Rules are written with inspectable `Condition` expressions rather than opaque predicates. Inside `Permission.resource` and `Permission.capabilities`, `principal` and `resource` are typed `Refs` whose properties record field paths instead of reading values immediately.
+
+When a resource is a union, `resource` has the fields of every member. Check the tag along with a field that only some members have:
+
+```ts
+Condition.and(
+  Condition.eq(openShift._tag, "Requested"),
+  Condition.eq(openShift.requestedBy.id, principal.subject.id)
+)
+```
+
+Without the tag check, the comparison is unknown for the other members, so `Condition.not` of it denies them too.
 
 Conditions follow SQL three-valued logic so in-memory checks and query compilers agree: comparing `null` or `undefined` produces unknown, `not(unknown)` is unknown, and unknown never passes (including `forbid` rules, which fail closed when unknown). Comparisons reject mismatched branded IDs at compile time while still accepting plain literals.
 
