@@ -22,6 +22,7 @@
  *   to show.
  * - `planDecision` returns the full `Authorizer.Decision` for planning an action
  *   (`Allow` with the residual condition, or `Deny` with its reason).
+ * - `allowedOn` lists the actions the principal may perform on one resource.
  * - `require` fails unless allowed (`Unauthenticated` for guests,
  *   `PermissionDenied` otherwise) and brands resources as {@link Authorized}
  *   (supports data-first and data-last for resource actions). Actions that
@@ -489,7 +490,8 @@ export interface ResourceRules<
   S extends Schema.Top,
   Actions extends string,
   R,
-  Views extends Partial<Record<string, unknown>> = {}
+  Views extends Partial<Record<string, unknown>> = {},
+  Name extends string = string
 > extends Pipeable {
   readonly [RulesTypeId]: {
     readonly _A: Types.Invariant<A>
@@ -500,7 +502,7 @@ export interface ResourceRules<
     readonly _R: Types.Covariant<R>
     readonly _Views: Types.Invariant<Views>
   }
-  readonly name: string
+  readonly name: Name
   readonly resource: S
   readonly actions: ReadonlyMap<string, Action>
 }
@@ -517,7 +519,8 @@ export interface CapabilityRules<
   A,
   Id extends string,
   Actions extends string,
-  R
+  R,
+  Name extends string = string
 > extends Pipeable {
   readonly [RulesTypeId]: {
     readonly _A: Types.Invariant<A>
@@ -527,7 +530,7 @@ export interface CapabilityRules<
     readonly _Capabilities: Types.Covariant<Actions>
     readonly _R: Types.Covariant<R>
   }
-  readonly name: string
+  readonly name: Name
   readonly resource: undefined
   readonly actions: ReadonlyMap<string, Action>
 }
@@ -592,6 +595,17 @@ export type ResourceOf<U, Action extends string> = U extends
   ResourceRules<any, any, infer S extends Schema.Top, infer Actions, any, any> ? [Action] extends [Actions] ? S["Type"]
   : never
   : never
+
+/**
+ * The names of the resource rule sets in a union, such as `"documents"`.
+ *
+ * @stability experimental
+ * @category utility types
+ * @since 0.11.0
+ */
+export type ResourceNamesOf<U> = U extends ResourceRules<any, any, any, any, any, any, infer Name> ? Name : never
+
+type RulesNamed<U, Name extends string> = U extends { readonly name: infer N } ? [N] extends [Name] ? U : never : never
 
 /**
  * The names of the resource actions that declare projected `views`.
@@ -1600,7 +1614,8 @@ export const resource = <
   S,
   `${Name}:${keyof Actions & string}`,
   RulesServices<Actions>,
-  ViewOutputs<Name, Actions, S["Type"]>
+  ViewOutputs<Name, Actions, S["Type"]>,
+  Name
 > => {
   const compiled = compileActions("resource", name, schema, define(makeResourceInput() as any), true)
   return makeRules(name, schema, compiled)
@@ -1634,7 +1649,8 @@ export interface Scoped<A, Id extends string, Base extends Schema.Top, BaseR = n
     S,
     `${Name}:${keyof Actions & string}`,
     BaseR | RulesServices<Actions>,
-    ViewOutputs<Name, Actions, S["Type"]>
+    ViewOutputs<Name, Actions, S["Type"]>,
+    Name
   >
 }
 
@@ -1723,7 +1739,8 @@ export const scoped = <
       S,
       `${Name}:${keyof Actions & string}`,
       RuleServices<Scope> | RulesServices<Actions>,
-      ViewOutputs<Name, Actions, S["Type"]>
+      ViewOutputs<Name, Actions, S["Type"]>,
+      Name
     > => {
       const raw = compileActions("resource", name, schema, define(makeResourceInput() as any), true)
       const merged = new Map<string, Action>()
@@ -1783,20 +1800,23 @@ export const capabilities = <
   _principal: Context.Key<I, Principal.Principal<A, Id>>,
   name: Name,
   define: (input: CapabilitiesInput<A, Id>) => Actions
-): CapabilityRules<A, Id, `${Name}:${keyof Actions & string}`, RulesServices<Actions>> => {
+): CapabilityRules<A, Id, `${Name}:${keyof Actions & string}`, RulesServices<Actions>, Name> => {
   const compiled = compileActions("capabilities", name, undefined, define(makeCapabilitiesInput() as any), false)
   return makeRules(name, undefined, compiled)
 }
 
-type KeysOf<U> = ActionsOf<U> extends infer Name ? Name extends `${string}:${infer Key}` ? Key : never : never
+type KeysOf<U> = U extends { readonly name: infer Name extends string }
+  ? ActionsOf<U> extends infer Action ? Action extends `${Name}:${infer Key}` ? Key : never : never
+  : never
 
 type DeclaresExcept<U, Except extends string> = [Exclude<Except, KeysOf<U>>] extends [never] ? unknown
   : { readonly "except lists an action that is not declared": Exclude<Except, KeysOf<U>> }
 
 type WithServices<U, R> = U extends
-  ResourceRules<infer A, infer Id, infer S extends Schema.Top, infer Actions, infer R0, infer Views>
-  ? ResourceRules<A, Id, S, Actions, R0 | R, Views>
-  : U extends CapabilityRules<infer A, infer Id, infer Actions, infer R0> ? CapabilityRules<A, Id, Actions, R0 | R>
+  ResourceRules<infer A, infer Id, infer S extends Schema.Top, infer Actions, infer R0, infer Views, infer Name>
+  ? ResourceRules<A, Id, S, Actions, R0 | R, Views, Name>
+  : U extends CapabilityRules<infer A, infer Id, infer Actions, infer R0, infer Name>
+    ? CapabilityRules<A, Id, Actions, R0 | R, Name>
   : never
 
 /**
@@ -2107,6 +2127,27 @@ export interface Shape<I, A, Id extends string, U extends Any> {
    */
   readonly allowed: Effect.Effect<ReadonlyArray<ActionsOf<U>>, PermissionError.PermissionUnavailable, I>
   /**
+   * Lists the actions the principal may perform on one resource, in the order
+   * the rules declare them. Send it along with a record so a client can show
+   * only the buttons that would work.
+   *
+   * **Details**
+   *
+   * `name` is the one the rules were declared with, such as `"documents"`.
+   */
+  allowedOn<Name extends ResourceNamesOf<U>>(
+    name: Name,
+    resource: ResourceOf<RulesNamed<U, Name>, ActionsOf<RulesNamed<U, Name>>>
+  ): Effect.Effect<ReadonlyArray<ActionsOf<RulesNamed<U, Name>>>, PermissionError.PermissionUnavailable, I>
+  /**
+   * Data-last form of `allowedOn`, for piping after loading a record.
+   */
+  allowedOn<Name extends ResourceNamesOf<U>>(
+    name: Name
+  ): (
+    resource: ResourceOf<RulesNamed<U, Name>, ActionsOf<RulesNamed<U, Name>>>
+  ) => Effect.Effect<ReadonlyArray<ActionsOf<RulesNamed<U, Name>>>, PermissionError.PermissionUnavailable, I>
+  /**
    * Fails unless the principal may perform a capability action:
    * `Unauthenticated` for guests, `PermissionDenied` otherwise.
    */
@@ -2392,7 +2433,11 @@ export const Service =
   ): ServiceClass<Self, Key, I, A, Id, Rs[number], keyof Aliases & string> => {
     const principal = options.principal
     const actionsMap = new Map<string, Action>()
+    const resourceActions = new Map<string, ReadonlyArray<string>>()
     for (const ruleSet of options.rules) {
+      if (ruleSet.resource !== undefined) {
+        resourceActions.set(ruleSet.name, [...(resourceActions.get(ruleSet.name) ?? []), ...ruleSet.actions.keys()])
+      }
       for (const [name, action] of ruleSet.actions) {
         if (actionsMap.has(name)) throw new Error(`Permission.Service: "${name}" is declared twice`)
         actionsMap.set(name, action)
@@ -2529,6 +2574,9 @@ export const Service =
       const canImpl = (action: string, resource?: unknown) =>
         checkWithView(action, resource, false).pipe(Effect.map(({ decision }) => Authorizer.isAllow(decision)))
 
+      const allowedOnImpl = (name: string, resource: unknown) =>
+        Effect.filter(resourceActions.get(name) ?? [], (action) => canImpl(action, resource), { concurrency: 1 })
+
       const requireImpl = (action: string, resource?: unknown) =>
         checkWithView(action, resource, true).pipe(
           Effect.flatMap(({ decision, view }) => {
@@ -2613,6 +2661,10 @@ export const Service =
             )
           ),
         allowed: Effect.filter(ActionName.literals, preflightImpl, { concurrency: 1 }),
+        allowedOn: ((name: string, ...args: Array<unknown>) =>
+          args.length === 0
+            ? (resource: unknown) => allowedOnImpl(name, resource)
+            : allowedOnImpl(name, args[0])) as any,
         require: makeResourceDual(requireImpl) as any,
         guard: ((action: string, resource?: unknown) => <X, E, R>(effect: Effect.Effect<X, E, R>) => {
           const entry = actionsMap.get(action)

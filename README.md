@@ -405,6 +405,12 @@ const getPermissions = policy.allowed.pipe(
 
 Each action passes the same check as `policy.preflight`, so a listed action may still be denied on a particular record. Keep checking each request on the server.
 
+To show which buttons work on one record, send `policy.allowedOn` along with it. It lists only the actions the caller may perform on that record:
+
+```ts
+const allowed = yield * policy.allowedOn("documents", doc) // ["documents:read", "documents:edit"]
+```
+
 ### Ending long-lived streams when access is revoked
 
 A stream checks permissions when it opens, and its principal keeps the lazy attributes it loaded, so a caller who loses access keeps receiving events. `policy.watch` repeats a check with a principal it builds again each time, and fails once the check does. Pass it to `Stream.interruptWhen` to end the stream with that error:

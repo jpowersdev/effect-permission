@@ -287,7 +287,7 @@ describe("rules", () => {
     }))
     Permission.Service<any>()("typetest/WrongPrincipal", {
       principal: CurrentPrincipal,
-      // @ts-expect-error Type 'ResourceRules<Member, string, typeof Note, "other:read", never, {}>' is not assignable to type 'RulesFor<Member, string & Brand<"ProfileId">>'
+      // @ts-expect-error Type 'ResourceRules<Member, string, typeof Note, "other:read", never, {}, "other">' is not assignable to type 'RulesFor<Member, string & Brand<"ProfileId">>'
       rules: [OtherRules]
     })
   })
@@ -352,6 +352,15 @@ describe("Policy", () => {
     expect(policy.preflight("posts:read")).type.toBe<
       Effect.Effect<boolean, PermissionError.PermissionUnavailable, CurrentPrincipal>
     >()
+    expect(policy.allowedOn("posts", post)).type.toBe<
+      Effect.Effect<
+        ReadonlyArray<Permission.ActionsOf<typeof PostRules>>,
+        PermissionError.PermissionUnavailable,
+        CurrentPrincipal
+      >
+    >()
+    // @ts-expect-error Argument of type '"ops"' is not assignable to parameter of type '"posts" | "notes"'
+    policy.allowedOn("ops", post)
     expect(policy.allowed).type.toBe<
       Effect.Effect<
         ReadonlyArray<Permission.ActionsOf<typeof PostRules | typeof NoteRules | typeof OpsRules>>,
