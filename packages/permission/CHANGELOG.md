@@ -1,5 +1,16 @@
 # @jpowersdev/effect-permission
 
+## 0.12.0
+
+### Minor Changes
+
+- [#30](https://github.com/jpowersdev/effect-permission/pull/30) [`413efb1`](https://github.com/jpowersdev/effect-permission/commit/413efb1513059f27ba294a58470dd84df102ba27) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Declare each relation as its own service with the new `Relation` module
+  
+  - `Relation.Service` replaces `Condition.relation`: `class UnitMembership extends Relation.Service<UnitMembership, StaffId, UnitId>()("unit:member") {}`. `Policy.layer` now requires each relation its rules use, so forgetting one is a compile-time error.
+  - `UnitMembership.layer(lookup)` answers from your own services and `UnitMembership.layerMemory(pairs)` from a fixed list. They replace `Authorizer.Relations`, `Authorizer.RelationStore`, `Authorizer.layerRelationsMemory` and `Condition.RelationTuple`.
+  - `Permission.Service` throws when its rules use two different relations with the same name.
+  - `Condition.evaluate` and `Condition.explain` no longer take a `related` option. Provide the relation's layer instead.
+
 ## 0.11.0
 
 ### Minor Changes
