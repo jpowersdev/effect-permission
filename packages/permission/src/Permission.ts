@@ -2484,7 +2484,7 @@ export const Service =
           Action.literals,
           (action) => planDecisionImpl(action).pipe(Effect.map(Authorizer.isAllow)),
           { concurrency: 1 }
-        ),
+        ).pipe(Effect.provideService(Authorizer.IsListing, true)),
         require: makeResourceDual(requireImpl) as any,
         guard: ((action: string, resource?: unknown) => <X, E, R>(effect: Effect.Effect<X, E, R>) => {
           const entry = actionsMap.get(action)

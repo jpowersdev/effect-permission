@@ -806,6 +806,16 @@ const attachCheckExplain = (
   return service
 }
 
+/**
+ * Set while listing what a principal could do. A `Deny` is then an answer, not
+ * a refused attempt, so `tap` and `logDenials` ignore it.
+ *
+ * @internal
+ */
+export const IsListing = Context.Reference<boolean>("@jpowersdev/effect-permission/Authorizer/IsListing", {
+  defaultValue: () => false
+})
+
 const planExplanation = (decision: Decision): Explanation => {
   if (decision._tag === "Allow") {
     return { decision, source: "plan" }
@@ -821,7 +831,8 @@ const planExplanation = (decision: Decision): Explanation => {
 /**
  * Wraps an {@link Authorizer} layer so every `check` and `plan` decision
  * invokes `onExplanation` with a structured {@link Explanation}, without
- * changing the returned `Decision` or wire errors.
+ * changing the returned `Decision` or wire errors. Listing actions with
+ * `policy.allowed` doesn't invoke it.
  *
  * **When to use**
  *
@@ -881,6 +892,7 @@ export const tap: {
             plan: (request) =>
               Effect.gen(function*() {
                 const decision = yield* base.plan(request)
+                if (yield* IsListing) return decision
                 yield* notify(planExplanation(decision), {
                   principal: request.principal,
                   action: request.action,
@@ -899,7 +911,8 @@ export const tap: {
 /**
  * Wraps an {@link Authorizer} layer so denied checks and plans are logged on
  * the server with their formatted {@link Explanation}, while wire errors
- * (`PermissionDenied`, `Unauthenticated`) remain unchanged.
+ * (`PermissionDenied`, `Unauthenticated`) remain unchanged. Listing actions
+ * with `policy.allowed` logs nothing.
  *
  * **When to use**
  *
@@ -978,7 +991,7 @@ export const logDenials: {
             plan: (request) =>
               Effect.gen(function*() {
                 const decision = yield* base.plan(request)
-                if (decision._tag === "Deny") {
+                if (decision._tag === "Deny" && !(yield* IsListing)) {
                   const enabled = yield* LogLevel.isEnabled(level)
                   if (enabled) {
                     yield* log(planExplanation(decision))

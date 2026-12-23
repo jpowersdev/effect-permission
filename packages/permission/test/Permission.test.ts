@@ -1294,6 +1294,29 @@ describe("Permission", () => {
         assert.strictEqual(logs.length, 0)
       }))
 
+    it.effect("does not report actions missing from policy.allowed as denials", () =>
+      Effect.gen(function*() {
+        const tapped: Array<string> = []
+        const logged: Array<unknown> = []
+        const layer = Authorizer.layer(Policy).pipe(
+          Authorizer.tap((explanation) => Effect.sync(() => void tapped.push(explanation.decision.action))),
+          Authorizer.logDenials({ level: "Info" }),
+          Policy.fromAuthorizer,
+          Layer.provide(Authorizer.layerRelationsMemory(memberships)),
+          Layer.provideMerge(Logger.layer([Logger.make(({ message }) => void logged.push(message))]))
+        )
+        yield* Effect.gen(function*() {
+          const policy = yield* Policy
+          const allowed = yield* policy.allowed.pipe(as(nurse))
+          assert.notInclude(allowed, "units:update")
+          assert.deepStrictEqual([tapped, logged], [[], []])
+
+          yield* policy.preflight("units:update").pipe(as(nurse))
+          assert.strictEqual(tapped.length, 1)
+          assert.strictEqual(logged.length, 1)
+        }).pipe(Effect.provide(layer))
+      }))
+
     it.effect("notifies both tap and logDenials on stacked plan denials", () =>
       Effect.gen(function*() {
         const logs: Array<string> = []
