@@ -1295,7 +1295,7 @@ describe("Permission", () => {
         assert.strictEqual(logs.length, 0)
       }))
 
-    it.effect("reports refused actions, but not preflight or policy.allowed answers", () =>
+    it.effect("reports refusals, but not answers to questions", () =>
       Effect.gen(function*() {
         const tapped: Array<string> = []
         const logged: Array<unknown> = []
@@ -1312,11 +1312,17 @@ describe("Permission", () => {
           assert.notInclude(allowed, "units:update")
           const mayUpdate = yield* policy.preflight("units:update").pipe(as(nurse))
           assert.isFalse(mayUpdate)
+          const canRead = yield* policy.can("units:read", units[2]).pipe(as(nurse))
+          assert.isFalse(canRead)
+          const readable = yield* policy.filter("units:read", units).pipe(as(nurse))
+          assert.strictEqual(readable.length, 2)
+          yield* policy.plan("units:update").pipe(as(nurse))
           assert.deepStrictEqual([tapped, logged], [[], []])
 
           yield* denial(policy.requirePreflight("units:update").pipe(as(nurse)))
-          assert.strictEqual(tapped.length, 1)
-          assert.strictEqual(logged.length, 1)
+          yield* denial(policy.require("units:read", units[2]).pipe(as(nurse)))
+          assert.deepStrictEqual(tapped, ["units:update", "units:read"])
+          assert.strictEqual(logged.length, 2)
         }).pipe(Effect.provide(layer))
       }))
 

@@ -127,8 +127,6 @@ const WarnPolicyLive = Authorizer.layer(Policy).pipe(
 - When disabled on the current fiber (for example, `MinimumLogLevel` is `"Info"` in production), `check` runs the normal fast path with zero explanation allocation.
 - When enabled, `check` delegates to `explain` **once** (never double-evaluating relations or custom checks), logs the formatted tree with `permission.action`, `permission.reason`, and `permission.source` annotations, and returns the plain `Decision`.
 
-`policy.preflight` and `policy.allowed` aren't reported to `logDenials` or `tap`: they only ask what is possible. `policy.requirePreflight` and the middleware are.
-
 ## Forwarding explanations to an audit sink (`Authorizer.tap`)
 
 To route structured `Authorizer.Explanation` values to an audit log, queue, or metrics service instead of Effect's logger, use `Authorizer.tap` before `Policy.fromAuthorizer`:
@@ -144,4 +142,17 @@ const AuditedPolicyLive = Authorizer.layer(Policy).pipe(
 )
 ```
 
-Services required inside the callback (`AuditLog` above) propagate into the wrapped layer's requirements, and direct `policy.explain` calls do not re-trigger `tap`. `tap` receives both `check` and `plan` calls along with the raw request; allowed plans can contain resolved principal values in their residual condition, and plan denials have no clause tree, so redact request data and residual conditions before forwarding audit events.
+Services required inside the callback (`AuditLog` above) propagate into the wrapped layer's requirements, and direct `policy.explain` calls do not re-trigger `tap`. `tap` receives reported `check` and `plan` calls along with the raw request; allowed plans can contain resolved principal values in their residual condition, and plan denials have no clause tree, so redact request data and residual conditions before forwarding audit events.
+
+## What gets reported
+
+Enforcing a permission is reported to `logDenials` and `tap`. Asking about one isn't, because "no" is a normal answer: filtering 200 rows down to 10 would otherwise log 190 denials.
+
+| Reported                                               | Not reported                                     |
+| ------------------------------------------------------ | ------------------------------------------------ |
+| `require`, `requireAll`, `requirePreflight`, `guard`   | `can`, `filter`, `plan`, `preflight`, `allowed`  |
+| `PermissionMiddleware`                                 | `explain`                                        |
+| `decide`, `planDecision`                               |                                                  |
+
+- To refuse a request, use `require`. If you fail by hand after `can` returns `false`, nothing is logged.
+- To find out why `filter` dropped a row, call `policy.explain` on it.

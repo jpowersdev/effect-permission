@@ -527,7 +527,7 @@ const AuditedPolicyLive = Authorizer.layer(Policy).pipe(
 
 Both wrappers delegate `check` to `explain` once when active, so relations and custom conditions are never evaluated twice.
 
-`policy.preflight` and `policy.allowed` aren't reported to `logDenials` or `tap`: they only ask what is possible. `policy.requirePreflight` and the middleware are.
+Methods that only ask a question (`can`, `filter`, `plan`, `preflight`, and `allowed`) aren't reported to `logDenials` or `tap`. See [What gets reported](https://jpowersdev.github.io/effect-permission/guides/maps-and-debugging/#what-gets-reported).
 
 ### Relation stores
 
