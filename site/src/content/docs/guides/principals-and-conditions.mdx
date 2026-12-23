@@ -105,7 +105,7 @@ class Policy extends Permission.Service<Policy>()("app/Policy", {
 const apiKeyCaller = Policy.limit(caller, ["documents:readonly"])
 ```
 
-A caller blocked by a limit fails with `PermissionDenied` (`reason: "Limit"`), even if the underlying rule would allow the action. Alias names are checked at compile time and validated against cycles and collisions with action names at startup. For dynamic scopes decoded from a JWT or database at runtime, use `Principal.withLimit`.
+A caller blocked by a limit fails with `PermissionDenied` (`reason: "Limit"`), even if the underlying rule would allow the action. Alias names are checked at compile time and validated against cycles and collisions with action names at startup. When the scopes come from a JWT or database, decode them with `Schema.Array(Policy.ActionName)` first, so an unknown action fails there. `Policy.ActionName` covers action names, not aliases.
 
 ## Sharing principal predicates with `Principal.refs`
 
@@ -163,7 +163,7 @@ Comparing against `null` or `undefined` produces `unknown`, not `true` or `false
 - `check` requires `true`, so `unknown` denies (`NoPermission`).
 - `forbid` fails closed: both `true` and `unknown` deny (`Forbidden`).
 - Use `Condition.isNull` / `Condition.isNotNull` when you explicitly want to test for missing fields.
-- A missing optional flag is unknown, so `forbid: principal.attributes.isReadOnly` denies everyone who doesn't have the flag set. Use `Condition.isTrue(principal.attributes.isReadOnly)` when missing means false.
+- `forbid` doesn't accept an optional flag directly: a missing flag is unknown, so it would deny everyone who doesn't have it set. Use `Condition.isTrue(principal.attributes.isReadOnly)` when missing means false. The compiler can't see inside `Condition.or` and other combinators, so wrap optional flags there too.
 
 ## Graph memberships with `Condition.relation`
 

@@ -121,7 +121,7 @@ In a rule like `Condition.or(principal.attributes.isAdmin, Condition.contains(pr
 
 ### Credential limits
 
-Use compile-time checked `Policy.limit` (or `Principal.withLimit` for dynamic scopes decoded from a JWT or database at runtime) to narrow a credential like a read-only API key or single-purpose token:
+Use `Policy.limit` to narrow a credential like a read-only API key or single-purpose token:
 
 ```ts
 import { pipe } from "effect"
@@ -154,7 +154,7 @@ Rules are written with inspectable `Condition` expressions rather than opaque pr
 
 Conditions follow SQL three-valued logic so in-memory checks and query compilers agree: comparing `null` or `undefined` produces unknown, `not(unknown)` is unknown, and unknown never passes (including `forbid` rules, which fail closed when unknown). Comparisons reject mismatched branded IDs at compile time while still accepting plain literals.
 
-A missing optional flag is unknown, so `forbid: principal.attributes.isReadOnly` denies everyone who doesn't have the flag set. Use `Condition.isTrue(principal.attributes.isReadOnly)` when missing means false.
+`forbid` doesn't accept an optional flag directly: a missing flag is unknown, so it would deny everyone who doesn't have it set. Use `Condition.isTrue(principal.attributes.isReadOnly)` when missing means false. The compiler can't see inside `Condition.or` and other combinators, so wrap optional flags there too.
 
 ### Comparisons and combinators
 
@@ -375,11 +375,11 @@ const makeDocumentService = Effect.gen(function*() {
 
 ### Telling a client what to show
 
-`policy.allowed` lists every action the caller could perform, and `Policy.Action` is the schema for their names. Together they make an endpoint a UI can use to decide which screens and buttons to offer:
+`policy.allowed` lists every action the caller could perform, and `Policy.ActionName` is the schema for their names. Together they make an endpoint a UI can use to decide which screens and buttons to offer:
 
 ```ts
 class Permissions extends Schema.Class<Permissions>("Permissions")({
-  allowed: Schema.Array(Policy.Action)
+  allowed: Schema.Array(Policy.ActionName)
 }) {}
 
 const getPermissions = policy.allowed.pipe(
@@ -756,6 +756,27 @@ const ConnectionRules = TenantPermission.resource("connections", Connection, ({ 
   update: Condition.eq(principal.attributes.role, "tenant_admin")
 }))
 ```
+
+A `forbid` on the scope applies to every action too. List the actions that should skip it in `exempt`, so a new action is blocked until you exempt it:
+
+```ts
+const TenantPermission = Permission.scoped(
+  CurrentPrincipal,
+  TenantOwned,
+  ({ principal, resource }) => ({
+    check: Condition.eq(resource.tenantId, principal.attributes.tenantId),
+    forbid: principal.attributes.isImpersonating
+  })
+)
+
+// An impersonated caller can read connections but not update them
+const ConnectionRules = TenantPermission.resource("connections", Connection, { exempt: ["read"] }, ({ principal }) => ({
+  read: Condition.oneOf(principal.attributes.role, ["viewer", "operator", "tenant_admin"]),
+  update: Condition.eq(principal.attributes.role, "tenant_admin")
+}))
+```
+
+Exempt actions skip the scope's whole `forbid`. The scope's `check` and the action's own `forbid` still apply.
 
 ### 2. Different roles per tenant in one request (`Principal.lazy` + `Condition.contains`)
 

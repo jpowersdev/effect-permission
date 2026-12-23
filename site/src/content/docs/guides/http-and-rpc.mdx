@@ -109,11 +109,11 @@ const makeDocumentHandlers = Effect.gen(function*() {
 
 ## Telling a client what to show
 
-`policy.allowed` lists every action the caller could perform, and `Policy.Action` is the schema for their names. Together they make an endpoint a UI can use to decide which screens and buttons to offer:
+`policy.allowed` lists every action the caller could perform, and `Policy.ActionName` is the schema for their names. Together they make an endpoint a UI can use to decide which screens and buttons to offer:
 
 ```ts
 class Permissions extends Schema.Class<Permissions>("Permissions")({
-  allowed: Schema.Array(Policy.Action)
+  allowed: Schema.Array(Policy.ActionName)
 }) {}
 
 const getPermissions = policy.allowed.pipe(

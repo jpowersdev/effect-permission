@@ -69,6 +69,27 @@ const ConnectionRules = TenantPermission.resource(
 
 No action declared through the scoped builder can omit the `tenantId` predicate, and every allowed `policy.plan` carries the tenant filter (`Principal.system` bypasses scoped rules, and denied plans return `Condition.never`).
 
+A `forbid` on the scope applies to every action too. List the actions that should skip it in `exempt`, so a new action is blocked until you exempt it:
+
+```ts
+const TenantPermission = Permission.scoped(
+  CurrentPrincipal,
+  TenantOwned,
+  ({ principal, resource }) => ({
+    check: Condition.eq(resource.tenantId, principal.attributes.tenantId),
+    forbid: principal.attributes.isImpersonating
+  })
+)
+
+// An impersonated caller can read connections but not update them
+const ConnectionRules = TenantPermission.resource("connections", Connection, { exempt: ["read"] }, ({ principal }) => ({
+  read: Condition.oneOf(principal.attributes.role, ["viewer", "operator", "tenant_admin"]),
+  update: Condition.eq(principal.attributes.role, "tenant_admin")
+}))
+```
+
+Exempt actions skip the scope's whole `forbid`. The scope's `check` and the action's own `forbid` still apply.
+
 ## 3. Different roles per tenant in one request (`Principal.lazy` + `Condition.contains`)
 
 Sometimes a single caller holds different roles across multiple tenants (for example, `admin` on workspace A and `viewer` on workspace B) and a single request lists or mutates records across them.

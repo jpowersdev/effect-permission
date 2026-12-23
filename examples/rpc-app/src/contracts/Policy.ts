@@ -36,12 +36,16 @@ const isImpersonating = Condition.isNotNull(caller.impersonation)
 const OrgOwned = Schema.Struct({ orgId: OrgId })
 
 /**
- * Enforces organization isolation on every action declared through `OrgPermission.resource`.
+ * Enforces organization isolation on every action declared through `OrgPermission.resource`,
+ * and blocks impersonated callers from every action a resource doesn't exempt.
  */
 const OrgPermission = Permission.scoped(
   CurrentPrincipal,
   OrgOwned,
-  ({ resource }) => Condition.eq(resource.orgId, caller.activeOrgId)
+  ({ resource }) => ({
+    check: Condition.eq(resource.orgId, caller.activeOrgId),
+    forbid: isImpersonating
+  })
 )
 
 const isWorkspaceManager = (workspaceId: Condition.Ref<WorkspaceId>) =>
@@ -59,21 +63,16 @@ const inWorkspace = (workspaceId: Condition.Ref<WorkspaceId>) =>
 export const ProjectRules = OrgPermission.resource(
   "projects",
   Project,
+  { exempt: ["read"] },
   ({ resource: project }) => {
     const read = inWorkspace(project.workspaceId)
     return {
       read,
-      create: {
-        check: isWorkspaceManager(project.workspaceId),
-        forbid: isImpersonating
-      },
-      update: {
-        check: read.pipe(
-          Condition.and(Condition.eq(project.archived, false)),
-          Condition.and(isWorkspaceManager(project.workspaceId))
-        ),
-        forbid: isImpersonating
-      }
+      create: isWorkspaceManager(project.workspaceId),
+      update: read.pipe(
+        Condition.and(Condition.eq(project.archived, false)),
+        Condition.and(isWorkspaceManager(project.workspaceId))
+      )
     }
   }
 )
@@ -81,6 +80,7 @@ export const ProjectRules = OrgPermission.resource(
 export const ReleaseRules = OrgPermission.resource(
   "releases",
   ReleaseRequest,
+  { exempt: ["read"] },
   ({ resource: release }) => {
     const memberOfWorkspace = inWorkspace(release.workspaceId)
     const read = Condition.or(
@@ -89,20 +89,14 @@ export const ReleaseRules = OrgPermission.resource(
     )
     return {
       read,
-      create: {
-        check: memberOfWorkspace,
-        forbid: isImpersonating
-      },
-      approve: {
-        check: Condition.all([
-          read,
-          Condition.eq(release.status, "pending_review"),
-          Condition.notEq(release.authorId, subject.id),
-          caller.canApproveReleases,
-          isWorkspaceManager(release.workspaceId)
-        ]),
-        forbid: isImpersonating
-      }
+      create: memberOfWorkspace,
+      approve: Condition.all([
+        read,
+        Condition.eq(release.status, "pending_review"),
+        Condition.notEq(release.authorId, subject.id),
+        caller.canApproveReleases,
+        isWorkspaceManager(release.workspaceId)
+      ])
     }
   }
 )

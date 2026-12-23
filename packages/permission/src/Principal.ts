@@ -37,7 +37,7 @@ import type * as Brand from "effect/Brand"
 import type * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Effectable from "effect/Effectable"
-import { dual, identity } from "effect/Function"
+import { identity } from "effect/Function"
 import * as Predicate from "effect/Predicate"
 import type * as Types from "effect/Types"
 import type * as Condition from "./Condition.ts"
@@ -351,7 +351,7 @@ export const make = <A, Id extends string = string>(options: {
 }): Authenticated<A, IdOf<Id>> => {
   if ("limit" in options && (options as { readonly limit?: unknown }).limit !== undefined) {
     throw new Error(
-      "Principal.make: the untyped `limit` option was removed; pipe the principal into `Policy.limit(...)` (or `Principal.withLimit(...)` for dynamic scopes) instead."
+      "Principal.make: the untyped `limit` option was removed; pipe the principal into `Policy.limit(...)` instead."
     )
   }
   return {
@@ -408,25 +408,3 @@ export const isGuest = <A, Id extends string>(self: Principal<A, Id>): self is G
  * @since 0.1.0
  */
 export const isSystem = <A, Id extends string>(self: Principal<A, Id>): self is System => self._tag === "System"
-
-/**
- * Adds a limit to an authenticated principal. Limits only narrow: the request
- * may use an action only if every limit includes it.
- *
- * **When to use**
- *
- * Use when narrowing a principal with dynamic action or alias names decoded at
- * runtime (such as scopes from a JWT or database). Prefer `Policy.limit` when
- * action names are known at compile time so typos are caught by TypeScript.
- *
- * @stability experimental
- * @category combinators
- * @since 0.1.0
- */
-export const withLimit: {
-  (limit: Iterable<string>): <A, Id extends string>(self: Authenticated<A, Id>) => Authenticated<A, Id>
-  <A, Id extends string>(self: Authenticated<A, Id>, limit: Iterable<string>): Authenticated<A, Id>
-} = dual(2, <A, Id extends string>(self: Authenticated<A, Id>, limit: Iterable<string>): Authenticated<A, Id> => ({
-  ...self,
-  limits: [...self.limits, Array.from(limit)]
-}))

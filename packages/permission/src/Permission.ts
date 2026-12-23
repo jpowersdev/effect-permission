@@ -157,6 +157,18 @@ export interface AliasCollidesWithAction<Name extends string> {
   readonly "alias name collides with action": Name
 }
 
+/**
+ * The parameter type of a rule's `forbid` when it is given an optional flag
+ * directly, so the error names the fix.
+ *
+ * @stability experimental
+ * @category type-level errors
+ * @since 0.10.0
+ */
+export interface OptionalFlagInForbid {
+  readonly "a missing flag would forbid everyone, use Condition.isTrue(flag)": true
+}
+
 // -----------------------------------------------------------------------------
 // Rules
 // -----------------------------------------------------------------------------
@@ -229,7 +241,7 @@ export type Rule<R = any> =
   | Condition.Input<R>
   | {
     readonly check: Condition.Input<R>
-    readonly forbid?: Condition.Input<R> | undefined
+    readonly forbid?: Condition.Condition<R> | Condition.Ref<boolean> | undefined
     readonly views?: never
   }
 
@@ -310,12 +322,12 @@ export type ResourceRule<R = any> =
   | Condition.Input<R>
   | {
     readonly check: Condition.Input<R>
-    readonly forbid?: Condition.Input<R> | undefined
+    readonly forbid?: Condition.Condition<R> | Condition.Ref<boolean> | undefined
     readonly views?: undefined
   }
   | {
     readonly check?: Condition.Input<R> | undefined
-    readonly forbid?: Condition.Input<R> | undefined
+    readonly forbid?: Condition.Condition<R> | Condition.Ref<boolean> | undefined
     readonly views: readonly [View<Schema.Top, R>, ...ReadonlyArray<View<Schema.Top, R>>]
   }
 
@@ -409,21 +421,46 @@ type ValidViewTuple<S extends Schema.Top, Vs extends ReadonlyArray<unknown>, See
     ]
     : readonly []
 
-type ValidResourceRule<S extends Schema.Top, R> = R extends Condition.Input<any>
-  ? [Extract<keyof R, "check" | "forbid" | "views">] extends [never] ? Condition.Input<any>
-  : { readonly "cannot combine a Condition or Ref directly with check, forbid, or views": true }
+type HasOptionalForbid<R> = R extends { readonly forbid: infer F } ? F extends Condition.Ref<boolean> ? false
+  : F extends Condition.Ref<boolean | null | undefined> ? true
+  : false
+  : false
+
+// Lets `scoped` infer the rule, so `ValidRule` can reject it by name
+type WithOptionalForbid = {
+  readonly check: Condition.Input<any>
+  readonly forbid?: Condition.Ref<boolean | null | undefined> | undefined
+  readonly views?: never
+}
+
+type OptionalForbidError = {
+  readonly check?: Condition.Input<any> | undefined
+  readonly forbid: OptionalFlagInForbid
+  readonly views?: unknown
+}
+
+type ValidRule<R> = [HasOptionalForbid<R>] extends [true] ? OptionalForbidError : Rule
+
+type ValidResourceRule<S extends Schema.Top, R> = [HasOptionalForbid<R>] extends [true] ? OptionalForbidError
+  : R extends Condition.Input<any>
+    ? [Extract<keyof R, "check" | "forbid" | "views">] extends [never] ? Condition.Input<any>
+    : { readonly "cannot combine a Condition or Ref directly with check, forbid, or views": true }
   : R extends object
     ? [Exclude<keyof R, "check" | "forbid" | "views">] extends [never]
       ? R extends { readonly views: infer Vs extends ReadonlyArray<unknown> }
         ? Vs extends readonly [unknown, ...ReadonlyArray<unknown>] ? {
             readonly check?: Condition.Input<any> | undefined
-            readonly forbid?: Condition.Input<any> | undefined
+            readonly forbid?: Condition.Condition<any> | Condition.Ref<boolean> | undefined
             readonly views: ValidViewTuple<S, Vs>
           }
         : ResourceRule
       : ResourceRule
     : { readonly "rule objects may only declare check, forbid, and views": true }
   : ResourceRule
+
+// Checked on the rules, because naming `Actions` in the options would fix it before `define` is inferred
+type DeclaresExempt<Actions, Exempt extends string> = [Exclude<Exempt, keyof Actions>] extends [never] ? unknown
+  : { readonly "exempt lists an action that is not declared": Exclude<Exempt, keyof Actions> }
 
 type RuleHasViews<Rule> = [Extract<Rule, { readonly views: ReadonlyArray<{ readonly schema: Schema.Top }> }>] extends
   [never] ? false : true
@@ -1570,23 +1607,48 @@ export interface Scoped<A, Id extends string, Base extends Schema.Top, BaseR = n
   /**
    * Declares namespaced permission rules for a resource schema that extends
    * the base scope schema, applying the base scope to every action.
+   *
+   * **Details**
+   *
+   * Actions listed in `exempt` skip the base scope's `forbid`. The base
+   * `check` and the action's own `forbid` still apply to them.
    */
-  readonly resource: <
-    const Name extends string,
-    S extends Schema.Top & { readonly Type: Base["Type"] },
-    const Actions extends { readonly [K in keyof Actions]: ValidResourceRule<S, Actions[K]> }
-  >(
-    name: Name,
-    schema: S,
-    define: (input: ResourceInput<A, Id, S["Type"]>) => Actions
-  ) => ResourceRules<
-    A,
-    Id,
-    S,
-    `${Name}:${keyof Actions & string}`,
-    BaseR | RulesServices<Actions>,
-    ViewOutputs<Name, Actions, S["Type"]>
-  >
+  readonly resource: {
+    <
+      const Name extends string,
+      S extends Schema.Top & { readonly Type: Base["Type"] },
+      const Actions extends { readonly [K in keyof Actions]: ValidResourceRule<S, Actions[K]> }
+    >(
+      name: Name,
+      schema: S,
+      define: (input: ResourceInput<A, Id, S["Type"]>) => Actions
+    ): ResourceRules<
+      A,
+      Id,
+      S,
+      `${Name}:${keyof Actions & string}`,
+      BaseR | RulesServices<Actions>,
+      ViewOutputs<Name, Actions, S["Type"]>
+    >
+    <
+      const Name extends string,
+      S extends Schema.Top & { readonly Type: Base["Type"] },
+      const Actions extends { readonly [K in keyof Actions]: ValidResourceRule<S, Actions[K]> },
+      const Exempt extends string
+    >(
+      name: Name,
+      schema: S,
+      options: { readonly exempt: ReadonlyArray<Exempt> },
+      define: (input: ResourceInput<A, Id, S["Type"]>) => Actions & DeclaresExempt<Actions, Exempt>
+    ): ResourceRules<
+      A,
+      Id,
+      S,
+      `${Name}:${keyof Actions & string}`,
+      BaseR | RulesServices<Actions>,
+      ViewOutputs<Name, Actions, S["Type"]>
+    >
+  }
 }
 
 /**
@@ -1603,7 +1665,8 @@ export interface Scoped<A, Id extends string, Base extends Schema.Top, BaseR = n
  *
  * Every action declared via `builder.resource(...)` gets its `check` combined
  * with the base scope via `Condition.and`. If the base scope also specifies a
- * `forbid`, it is combined with each action's `forbid` via `Condition.or`. Any
+ * `forbid`, it is combined with each action's `forbid` via `Condition.or`,
+ * except for actions the resource lists in `{ exempt: [...] }`. Any
  * `views` declared on an action are preserved and evaluated only after the
  * combined `forbid` and `check` succeed. The base scope itself uses {@link Rule}
  * and cannot declare `views`.
@@ -1652,38 +1715,37 @@ export const scoped = <
   A,
   Id extends string,
   Base extends Schema.Top,
-  const Scope extends Rule
+  const Scope extends Rule | WithOptionalForbid
 >(
   _principal: Context.Key<I, Principal.Principal<A, Id>>,
   _base: Base,
-  defineScope: (input: ResourceInput<A, Id, Base["Type"]>) => Scope
+  defineScope: (input: ResourceInput<A, Id, Base["Type"]>) => Scope & ValidRule<Scope>
 ): Scoped<A, Id, Base, RuleServices<Scope>> => {
   const baseRule = normalizeRule("scope", defineScope(makeResourceInput() as any), undefined, false)
   return {
-    resource: <
-      const Name extends string,
-      S extends Schema.Top & { readonly Type: Base["Type"] },
-      const Actions extends { readonly [K in keyof Actions]: ValidResourceRule<S, Actions[K]> }
-    >(
-      name: Name,
-      schema: S,
-      define: (input: ResourceInput<A, Id, S["Type"]>) => Actions
-    ): ResourceRules<
-      A,
-      Id,
-      S,
-      `${Name}:${keyof Actions & string}`,
-      RuleServices<Scope> | RulesServices<Actions>,
-      ViewOutputs<Name, Actions, S["Type"]>
-    > => {
-      const raw = compileActions("resource", name, schema, define(makeResourceInput() as any), true)
+    resource: ((
+      name: string,
+      schema: Schema.Top,
+      ...args:
+        | readonly [define: (input: any) => any]
+        | readonly [options: { readonly exempt: ReadonlyArray<string> }, define: (input: any) => any]
+    ) => {
+      const [exempt, define] = args.length === 1 ? [[], args[0]] : [args[0].exempt, args[1]]
+      const raw = compileActions("resource", name, schema, define(makeResourceInput()), true)
+      const exemptNames = new Set(Arr.map(exempt, (key) => `${name}:${key}`))
+      for (const actionName of exemptNames) {
+        if (!raw.has(actionName)) {
+          throw new Error(`Permission.resource: cannot exempt "${actionName}", which is not a declared action`)
+        }
+      }
       const merged = new Map<string, Action>()
       for (const [actionName, action] of raw) {
-        const forbid = baseRule.forbid === undefined
+        const baseForbid = exemptNames.has(actionName) ? undefined : baseRule.forbid
+        const forbid = baseForbid === undefined
           ? action.forbid
           : action.forbid === undefined
-          ? baseRule.forbid
-          : Condition.or(baseRule.forbid, action.forbid)
+          ? baseForbid
+          : Condition.or(baseForbid, action.forbid)
         merged.set(actionName, {
           ...action,
           check: Condition.and(baseRule.check, action.check),
@@ -1696,7 +1758,7 @@ export const scoped = <
         resource: schema,
         actions: merged
       }
-    }
+    }) as any
   }
 }
 
@@ -1739,7 +1801,7 @@ export const capabilities = <
   A,
   Id extends string,
   const Name extends string,
-  const Actions extends { readonly [K in keyof Actions]: Rule }
+  const Actions extends { readonly [K in keyof Actions]: ValidRule<Actions[K]> }
 >(
   _principal: Context.Key<I, Principal.Principal<A, Id>>,
   name: Name,
@@ -1976,7 +2038,7 @@ export interface Shape<I, A, Id extends string, U extends Any> {
   /**
    * Lists the actions whose `preflight` passes for the principal, in the order
    * the rules declare them. Send it to a client so it can show only what the
-   * principal could use; `ServiceClass.Action` is the matching schema.
+   * principal could use; `ServiceClass.ActionName` is the matching schema.
    *
    * **Gotchas**
    *
@@ -2177,7 +2239,7 @@ export type ServiceClass<
      * Schema for the names of the declared actions, for sending them over the
      * wire. Aliases are not included.
      */
-    readonly Action: Schema.Literals<ReadonlyArray<ActionsOf<U>>>
+    readonly ActionName: Schema.Literals<ReadonlyArray<ActionsOf<U>>>
     /**
      * A memoized in-process policy layer for these rules.
      */
@@ -2278,7 +2340,7 @@ export const Service =
     }
     const aliases = new Map(Record.toEntries(options.aliases ?? {}))
     validateAliases(actionsMap, aliases)
-    const Action = Schema.Literals(Arr.fromIterable(actionsMap.keys()) as ReadonlyArray<any>)
+    const ActionName = Schema.Literals(Arr.fromIterable(actionsMap.keys()) as ReadonlyArray<any>)
 
     const validateDecision = (
       action: string,
@@ -2490,7 +2552,7 @@ export const Service =
               Authorizer.isDeny(decision) ? Effect.fail(Authorizer.toError(decision)) : Effect.void
             )
           ),
-        allowed: Effect.filter(Action.literals, preflightImpl, { concurrency: 1 }),
+        allowed: Effect.filter(ActionName.literals, preflightImpl, { concurrency: 1 }),
         require: makeResourceDual(requireImpl) as any,
         guard: ((action: string, resource?: unknown) => <X, E, R>(effect: Effect.Effect<X, E, R>) => {
           const entry = actionsMap.get(action)
@@ -2531,7 +2593,10 @@ export const Service =
     const Required = Context.Reference<any>(`${id}/Required`, { defaultValue: () => undefined })
     const limit = dual(
       2,
-      (target: Principal.Authenticated<A, Id>, allowed: Iterable<string>) => Principal.withLimit(target, allowed)
+      (target: Principal.Authenticated<A, Id>, allowed: Iterable<string>): Principal.Authenticated<A, Id> => ({
+        ...target,
+        limits: [...target.limits, Array.from(allowed)]
+      })
     )
 
     let cachedLayer: Layer.Layer<Self, never, ServicesOf<Rs[number]>> | undefined
@@ -2541,7 +2606,7 @@ export const Service =
       Required,
       Public: PublicSymbol,
       actions: actionsMap,
-      Action,
+      ActionName,
       aliases,
       limit,
       fromAuthorizer

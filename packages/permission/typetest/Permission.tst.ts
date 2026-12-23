@@ -207,6 +207,32 @@ describe("rules", () => {
     expect(RelPolicy.layer).type.toBe<Layer.Layer<RelPolicy, never, Authorizer.Relations>>()
   })
 
+  it("rejects an optional flag as a bare forbid rule", () => {
+    class FlagPrincipal extends Context.Service<
+      FlagPrincipal,
+      Principal.Principal<{ readonly isReadOnly?: boolean; readonly isImpersonating: boolean }>
+    >()("@jpowersdev/effect-permission/typetest/Permission.tst/FlagPrincipal") {}
+    const Doc = Schema.Struct({ locked: Schema.NullOr(Schema.Boolean) })
+
+    Permission.resource(FlagPrincipal, "docs", Doc, ({ principal, resource: doc }) => ({
+      // @ts-expect-error Property '"a missing flag would forbid everyone, use Condition.isTrue(flag)"' is missing
+      optional: { check: Condition.always, forbid: principal.attributes.isReadOnly },
+      // @ts-expect-error Property '"a missing flag would forbid everyone, use Condition.isTrue(flag)"' is missing
+      nullable: { check: Condition.always, forbid: doc.locked },
+      wrapped: { check: Condition.always, forbid: Condition.isTrue(doc.locked) },
+      required: { check: Condition.always, forbid: principal.attributes.isImpersonating }
+    }))
+    Permission.capabilities(FlagPrincipal, "ops", ({ principal }) => ({
+      // @ts-expect-error Property '"a missing flag would forbid everyone, use Condition.isTrue(flag)"' is missing
+      run: { check: Condition.always, forbid: principal.attributes.isReadOnly }
+    }))
+    Permission.scoped(FlagPrincipal, Doc, ({ principal }) => ({
+      check: Condition.always,
+      // @ts-expect-error Property '"a missing flag would forbid everyone, use Condition.isTrue(flag)"' is missing
+      forbid: principal.attributes.isReadOnly
+    }))
+  })
+
   it("rejects mismatched branded IDs in comparisons while allowing plain literals", () => {
     class TenantPost extends Schema.Class<TenantPost, { readonly brand: unique symbol }>("TenantPost")({
       id: Schema.String,
@@ -283,6 +309,16 @@ describe("rules", () => {
     expect<Permission.ActionsOf<typeof ScopedPostRules>>().type.toBe<"posts:edit">()
     expect<Permission.ServicesOf<typeof ScopedPostRules>>().type.toBe<ScopedFeatureFlags>()
 
+    const ExemptPostRules = Scoped.resource("posts", Post, { exempt: ["read"] }, ({ resource }) => ({
+      read: Condition.eq(resource.authorId, resource.authorId),
+      edit: Condition.always
+    }))
+    expect<Permission.ActionsOf<typeof ExemptPostRules>>().type.toBe<"posts:read" | "posts:edit">()
+    expect<Permission.ServicesOf<typeof ExemptPostRules>>().type.toBe<ScopedFeatureFlags>()
+
+    // @ts-expect-error Property '"exempt lists an action that is not declared"' is missing
+    Scoped.resource("posts", Post, { exempt: ["raed"] }, () => ({ read: Condition.always }))
+
     // Note.authorId is plain `string`, not branded `ProfileId`
     Scoped.resource(
       "notes",
@@ -315,7 +351,7 @@ describe("Policy", () => {
         CurrentPrincipal
       >
     >()
-    expect<typeof Policy.Action.Type>().type.toBe<
+    expect<typeof Policy.ActionName.Type>().type.toBe<
       Permission.ActionsOf<typeof PostRules | typeof NoteRules | typeof OpsRules>
     >()
     expect(policy.requirePreflight("posts:read")).type.toBe<
