@@ -1,5 +1,14 @@
 # @jpowersdev/effect-permission
 
+## 0.11.0
+
+### Minor Changes
+
+- [#28](https://github.com/jpowersdev/effect-permission/pull/28) [`6f9215e`](https://github.com/jpowersdev/effect-permission/commit/6f9215eaa9f4f29ef6897174269f9aa2d02d23a7) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Add `policy.allowedOn`
+  
+  - `policy.allowedOn("documents", doc)` lists the actions the caller may perform on one resource, for telling a client which buttons to show.
+  - `Permission.forbid` accepts `except` keys when the resource name contains a colon, such as `"org:documents"`.
+
 ## 0.10.0
 
 ### Minor Changes
