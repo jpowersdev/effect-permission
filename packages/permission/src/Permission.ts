@@ -23,8 +23,11 @@
  *   `PermissionDenied` otherwise) and brands resources as {@link Authorized}
  *   (supports data-first and data-last for resource actions). Actions that
  *   declare `views` return the projected view rather than the raw resource.
+ * - `requireAll` is `require` for a list: it fails unless every item is allowed.
  * - `authenticated` reads the current `Principal.Authenticated` or fails with
  *   `Unauthenticated`.
+ * - `watch` repeats a check with a fresh principal and fails once access is
+ *   gone, for ending long-lived streams.
  * - `guard` wraps any `Effect` with a `require` check in a pipeline (disabled
  *   for view-bearing actions so handlers must consume the projection via
  *   `require`).
@@ -83,11 +86,13 @@
  */
 import * as Arr from "effect/Array"
 import * as Context from "effect/Context"
+import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import { dual } from "effect/Function"
 import * as Layer from "effect/Layer"
 import * as Num from "effect/Number"
 import * as Predicate from "effect/Predicate"
+import * as Random from "effect/Random"
 import * as Record from "effect/Record"
 import * as Schema from "effect/Schema"
 import * as SchemaAST from "effect/SchemaAST"
@@ -1777,6 +1782,10 @@ type HasResource<U, Ac extends string> = Ac extends CapabilityActionsOf<U> ? Has
 type AuthorizedOutput<U, Ac extends string, Resource> = Ac extends string ? Authorized<Ac, OutputOf<U, Ac, Resource>>
   : never
 
+type RequireAllOutput<U, Ac extends string, Resource> = Ac extends string
+  ? Array<Authorized<Ac, OutputOf<U, Ac, Resource>>>
+  : never
+
 type FilterOutput<U, Ac extends string, Resource> = Ac extends string ? Array<OutputOf<U, Ac, Resource>> : never
 
 type ValidAliases<Actions extends string, Aliases extends Readonly<Record<string, ReadonlyArray<string>>>> = {
@@ -1981,6 +1990,66 @@ export interface Shape<I, A, Id extends string, U extends Any> {
     PermissionError.PermissionError,
     I
   >
+  /**
+   * Fails unless the principal may perform the action on every item, with the
+   * error of the first denied item. Returns the items as `require` would,
+   * projected for actions that declare `views`. Checks run one at a time;
+   * pass `{ concurrency }` to run them concurrently.
+   *
+   * **Gotchas**
+   *
+   * An empty list has nothing to deny, so it succeeds for anyone, guests
+   * included.
+   */
+  requireAll<Ac extends ResourceActionsOf<U>, Resource extends ResourceOf<U, Ac>>(
+    action: Ac,
+    items: Iterable<Resource>,
+    options?: { readonly concurrency?: Types.Concurrency | undefined }
+  ): Effect.Effect<
+    RequireAllOutput<U, Ac, Resource>,
+    PermissionError.PermissionError,
+    I
+  >
+  /**
+   * Data-last form of `requireAll`, for piping after loading a list (e.g.
+   * `store.list().pipe(Effect.flatMap(policy.requireAll("docs:read")))`).
+   */
+  requireAll<Ac extends ResourceActionsOf<U>>(
+    action: Ac,
+    options?: { readonly concurrency?: Types.Concurrency | undefined }
+  ): <Resource extends ResourceOf<U, Ac>>(
+    items: Iterable<Resource>
+  ) => Effect.Effect<
+    RequireAllOutput<U, Ac, Resource>,
+    PermissionError.PermissionError,
+    I
+  >
+  /**
+   * Repeats a check for as long as it passes, building a new principal each
+   * time, and fails with the first error. It never succeeds, so
+   * `Stream.interruptWhen(policy.watch(...))` ends a stream once access is
+   * revoked.
+   *
+   * **Details**
+   *
+   * The first check runs immediately. Each wait is 80 to 100% of `interval`,
+   * so sessions opened together don't all check together.
+   *
+   * **Gotchas**
+   *
+   * - `principal` must load the caller again. A principal that is already built
+   *   keeps the lazy attributes it loaded, so it never sees a revoked
+   *   permission. Apply any `Policy.limit` inside it too.
+   * - A failure to load the principal also ends the watch. Retry inside
+   *   `principal` to ride out short outages.
+   */
+  watch<X, E, R, E2, R2>(
+    check: Effect.Effect<X, E, R>,
+    options: {
+      readonly principal: Effect.Effect<Principal.Principal<A, Id>, E2, R2>
+      readonly interval: Duration.Input
+    }
+  ): Effect.Effect<never, E | E2, Exclude<R, I> | R2>
   /**
    * Guards an `Effect` with a capability permission check, running the effect
    * only when allowed.
@@ -2305,10 +2374,12 @@ export const Service =
           })
         )
 
+      type ListOptions = { readonly concurrency?: Types.Concurrency | undefined }
+
       const filterImpl = (
         action: string,
         items: Iterable<unknown>,
-        filterOptions?: { readonly concurrency?: Types.Concurrency | undefined }
+        filterOptions?: ListOptions
       ) => {
         const entry = actionsMap.get(action)
         const concurrency = filterOptions?.concurrency ?? 1
@@ -2337,6 +2408,33 @@ export const Service =
         ) as any
       }
 
+      const requireAllImpl = (action: string, items: Iterable<unknown>, options?: ListOptions) =>
+        Effect.forEach(items, (item) => requireImpl(action, item), { concurrency: options?.concurrency ?? 1 })
+
+      // Accepts `(action, items, options?)` and `(action, options?) => (items)`
+      const makeListDual =
+        <R>(fn: (action: string, items: Iterable<unknown>, options?: ListOptions) => R) =>
+        (action: string, ...args: Array<unknown>): any =>
+          isIterable(args[0])
+            ? fn(action, args[0], args[1] as ListOptions | undefined)
+            : (items: Iterable<unknown>) => fn(action, items, args[0] as ListOptions | undefined)
+
+      const watch = <X, E, R, E2, R2>(
+        check: Effect.Effect<X, E, R>,
+        options: {
+          readonly principal: Effect.Effect<Principal.Principal<A, Id>, E2, R2>
+          readonly interval: Duration.Input
+        }
+      ): Effect.Effect<never, E | E2, Exclude<R, I> | R2> => {
+        const interval = Duration.toMillis(options.interval)
+        const wait = Random.nextBetween(0.8, 1).pipe(Effect.flatMap((jitter) => Effect.sleep(interval * jitter)))
+        return check.pipe(
+          Effect.provideServiceEffect(principal, options.principal),
+          Effect.andThen(wait),
+          Effect.forever
+        )
+      }
+
       const shape: Shape<I, A, Id, Rs[number]> = {
         authenticated: authenticated as any,
         decide: makeResourceDual(decideImpl) as any,
@@ -2355,23 +2453,9 @@ export const Service =
           }
           return requireImpl(action, resource).pipe(Effect.andThen(effect))
         }) as any,
-        filter: ((action: string, ...args: Array<unknown>) => {
-          if (args.length === 0) {
-            return (items: Iterable<unknown>) => filterImpl(action, items)
-          }
-          if (
-            args.length === 1 &&
-            (args[0] === undefined || (typeof args[0] === "object" && args[0] !== null && !isIterable(args[0])))
-          ) {
-            const filterOptions = args[0] as { readonly concurrency?: Types.Concurrency | undefined } | undefined
-            return (items: Iterable<unknown>) => filterImpl(action, items, filterOptions)
-          }
-          return filterImpl(
-            action,
-            args[0] as Iterable<unknown>,
-            args[1] as { readonly concurrency?: Types.Concurrency | undefined } | undefined
-          )
-        }) as any,
+        filter: makeListDual(filterImpl) as any,
+        requireAll: makeListDual(requireAllImpl) as any,
+        watch,
         plan: Effect.fnUntraced(function*(action: string) {
           const decision = yield* planDecisionImpl(action)
           return decision._tag === "Allow" ? decision.condition : Condition.never

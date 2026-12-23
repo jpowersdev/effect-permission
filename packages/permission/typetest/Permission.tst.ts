@@ -332,6 +332,24 @@ describe("Policy", () => {
     expect(Effect.succeed(42).pipe(policy.guard("posts:read", post))).type.toBe<
       Effect.Effect<number, PermissionError.PermissionError, CurrentPrincipal>
     >()
+    expect(policy.requireAll("posts:read", [post])).type.toBe<
+      Effect.Effect<
+        Array<Permission.Authorized<"posts:read", Post>>,
+        PermissionError.PermissionError,
+        CurrentPrincipal
+      >
+    >()
+    expect(Effect.succeed([post]).pipe(Effect.flatMap(policy.requireAll("posts:read", { concurrency: 2 })))).type.toBe<
+      Effect.Effect<
+        Array<Permission.Authorized<"posts:read", Post>>,
+        PermissionError.PermissionError,
+        CurrentPrincipal
+      >
+    >()
+    expect(policy.watch(policy.require("posts:read", post), {
+      principal: Effect.fail("expired" as const),
+      interval: "5 minutes"
+    })).type.toBe<Effect.Effect<never, PermissionError.PermissionError | "expired">>()
     expect(policy.filter("posts:read", [post])).type.toBe<
       Effect.Effect<Array<Post>, PermissionError.PermissionUnavailable, CurrentPrincipal>
     >()
@@ -626,6 +644,13 @@ describe("Resource views", () => {
     expect(Effect.succeed(patient).pipe(Effect.flatMap(viewPolicy.require("patients:read")))).type.toBe<
       Effect.Effect<
         Permission.Authorized<"patients:read", PatientFull | PatientPublic>,
+        PermissionError.PermissionError,
+        CurrentPrincipal
+      >
+    >()
+    expect(viewPolicy.requireAll("patients:read", [patient])).type.toBe<
+      Effect.Effect<
+        Array<Permission.Authorized<"patients:read", PatientFull | PatientPublic>>,
         PermissionError.PermissionError,
         CurrentPrincipal
       >

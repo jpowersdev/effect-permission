@@ -7,7 +7,8 @@ import {
   PermissionMap,
   Principal
 } from "@jpowersdev/effect-permission"
-import { Context, Effect, Layer, Logger, pipe, References, Schema } from "effect"
+import { Context, Effect, Fiber, Layer, Logger, pipe, Queue, References, Schema, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import {
   admin,
   CurrentPrincipal,
@@ -292,6 +293,78 @@ describe("Permission", () => {
         const denied = yield* denial(effect.pipe(policy.guard("units:read", units[2]), as(nurse)))
         assert.strictEqual(denied, "PermissionDenied:NoPermission")
         assert.strictEqual(calls, 1)
+      }).pipe(Effect.provide(TestLayer)))
+  })
+
+  describe("requireAll", () => {
+    it.effect("returns every item, or fails when one is denied", () =>
+      Effect.gen(function*() {
+        const policy = yield* Policy
+        const [u1, u2] = units
+        const allowed = yield* policy.requireAll("units:read", [u1, u2]).pipe(as(nurse))
+        const denied = yield* denial(policy.requireAll("units:read", units).pipe(as(nurse)))
+        const guest = yield* denial(policy.requireAll("units:read", units).pipe(as(Principal.guest)))
+        assert.deepStrictEqual(allowed.map((unit) => unit.id), ["u-1", "u-2"])
+        assert.strictEqual(denied, "PermissionDenied:NoPermission")
+        assert.strictEqual(guest, "Unauthenticated")
+      }).pipe(Effect.provide(TestLayer)))
+
+    it.effect("pipes data-last with and without options", () =>
+      Effect.gen(function*() {
+        const policy = yield* Policy
+        const load = Effect.succeed(units)
+        const plain = yield* load.pipe(Effect.flatMap(policy.requireAll("units:read")), as(admin))
+        const concurrent = yield* load.pipe(
+          Effect.flatMap(policy.requireAll("units:read", { concurrency: 2 })),
+          as(admin)
+        )
+        assert.strictEqual(plain.length, units.length)
+        assert.strictEqual(concurrent.length, units.length)
+      }).pipe(Effect.provide(TestLayer)))
+
+    it.effect("allows an empty list", () =>
+      Effect.gen(function*() {
+        const policy = yield* Policy
+        const none = yield* policy.requireAll("units:read", []).pipe(as(Principal.guest))
+        assert.deepStrictEqual(none, [])
+      }).pipe(Effect.provide(TestLayer)))
+  })
+
+  describe("watch", () => {
+    it.effect("ends a stream with the denial once a fresh principal loses access", () =>
+      Effect.gen(function*() {
+        const policy = yield* Policy
+        let current: Principal.Principal<Member> = nurse
+        const events = yield* Queue.unbounded<string>()
+        const received: Array<string> = []
+        const session = yield* Stream.fromQueue(events).pipe(
+          Stream.interruptWhen(policy.watch(policy.require("units:read", units[0]), {
+            principal: Effect.sync(() => current),
+            interval: "5 minutes"
+          })),
+          Stream.runForEach((event) => Effect.sync(() => received.push(event))),
+          Effect.forkChild({ startImmediately: true })
+        )
+
+        yield* TestClock.adjust("5 minutes")
+        yield* Queue.offer(events, "after a passing check")
+        yield* TestClock.adjust(0)
+        assert.deepStrictEqual(received, ["after a passing check"])
+
+        current = Principal.guest
+        yield* TestClock.adjust("5 minutes")
+        const result = yield* session.pipe(Fiber.join, denial)
+        assert.strictEqual(result, "Unauthenticated")
+      }).pipe(Effect.provide(TestLayer)))
+
+    it.effect("fails when the principal can't be loaded", () =>
+      Effect.gen(function*() {
+        const policy = yield* Policy
+        const error = yield* policy.watch(policy.require("units:read", units[0]), {
+          principal: Effect.fail("session expired" as const),
+          interval: "5 minutes"
+        }).pipe(Effect.flip)
+        assert.strictEqual(error, "session expired")
       }).pipe(Effect.provide(TestLayer)))
   })
 

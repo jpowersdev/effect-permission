@@ -105,6 +105,39 @@ const makeDocumentHandlers = Effect.gen(function*() {
 })
 ```
 
+`policy.filter` drops what the caller can't access. When a request names specific records and should fail unless all of them are allowed, use `policy.requireAll("documents:edit", docs)`. An empty list passes for anyone, so check a capability or `policy.authenticated` too if that matters.
+
+## Ending long-lived streams when access is revoked
+
+A stream checks permissions when it opens, and its principal keeps the lazy attributes it loaded, so a caller who loses access keeps receiving events. `policy.watch` repeats a check with a principal it builds again each time, and fails once the check does. Pass it to `Stream.interruptWhen` to end the stream with that error:
+
+```ts
+const documentEvents = (token: string, doc: Document) =>
+  changesFor(doc.id).pipe(
+    Stream.interruptWhen(
+      policy.watch(policy.require("documents:read", doc), {
+        principal: sessions.resolve(token),
+        interval: "5 minutes"
+      })
+    )
+  )
+```
+
+The first check runs immediately, and each wait is 80 to 100% of `interval`. `principal` must load the caller again rather than return one that is already built. A failure to load it also ends the stream, so retry inside it if short outages shouldn't.
+
+When a stream filters each event with `policy.can`, refresh the principal those checks read as well:
+
+```ts
+const visibleChanges = Effect.fnUntraced(function*(token: string) {
+  const currentPrincipal = yield* Effect.cachedWithTTL(sessions.resolve(token), "1 minute")
+  return changes.pipe(
+    Stream.filterEffect((doc) =>
+      policy.can("documents:read", doc).pipe(Effect.provideServiceEffect(CurrentPrincipal, currentPrincipal))
+    )
+  )
+})
+```
+
 ## Guarding an `RpcGroup`
 
 Declare the RPC authorization middleware with `PermissionMiddleware.Rpc`:
