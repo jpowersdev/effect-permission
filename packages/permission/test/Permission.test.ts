@@ -781,6 +781,72 @@ describe("Permission", () => {
         assert.strictEqual(forbidden, "PermissionDenied:Forbidden")
       }))
 
+    it.effect("Permission.forbid covers every action except the listed ones", () =>
+      Effect.gen(function*() {
+        const { attributes: caller } = Principal.refs(CurrentPrincipal)
+        const ForbidUnitRules = Permission.resource(CurrentPrincipal, "units", Unit, ({ resource }) => ({
+          read: Condition.always,
+          audit: { check: Condition.always, forbid: caller.managesUnits },
+          update: { check: Condition.always, forbid: Condition.eq(resource.id, units[1].id) }
+        })).pipe(
+          Permission.forbid(caller.isImpersonating, { except: ["read", "audit"] })
+        )
+        class ForbidPolicy extends Permission.Service<ForbidPolicy>()("test/ForbidPolicy", {
+          principal: CurrentPrincipal,
+          rules: [ForbidUnitRules]
+        }) {}
+        const policy = yield* ForbidPolicy.use((p) => Effect.succeed(p)).pipe(Effect.provide(ForbidPolicy.layer))
+        const impersonating = Principal.make({
+          subject: manager.subject,
+          attributes: { ...manager.attributes, isImpersonating: true }
+        })
+
+        yield* policy.require("units:read", units[0]).pipe(as(impersonating))
+        yield* policy.require("units:update", units[0]).pipe(as(manager))
+        const added = yield* denial(policy.require("units:update", units[0]).pipe(as(impersonating)))
+        assert.strictEqual(added, "PermissionDenied:Forbidden")
+
+        // An action's own forbid still applies, listed in `except` or not
+        const own = yield* denial(policy.require("units:update", units[1]).pipe(as(manager)))
+        assert.strictEqual(own, "PermissionDenied:Forbidden")
+        const ownExcepted = yield* denial(policy.require("units:audit", units[0]).pipe(as(manager)))
+        assert.strictEqual(ownExcepted, "PermissionDenied:Forbidden")
+      }))
+
+    it.effect("Permission.forbid's except does not loosen the scope's forbid", () =>
+      Effect.gen(function*() {
+        const { attributes: caller } = Principal.refs(CurrentPrincipal)
+        const ScopedRules = Permission.scoped(
+          CurrentPrincipal,
+          Schema.Struct({ hospitalId: Schema.String }),
+          () => ({ check: Condition.always, forbid: caller.isImpersonating })
+        ).resource("units", Unit, () => ({ read: Condition.always })).pipe(
+          Permission.forbid(caller.managesUnits, { except: ["read"] })
+        )
+        class ScopedForbidPolicy extends Permission.Service<ScopedForbidPolicy>()("test/ScopedForbidPolicy", {
+          principal: CurrentPrincipal,
+          rules: [ScopedRules]
+        }) {}
+        const policy = yield* ScopedForbidPolicy.use((p) => Effect.succeed(p)).pipe(
+          Effect.provide(ScopedForbidPolicy.layer)
+        )
+        const impersonating = Principal.make({
+          subject: manager.subject,
+          attributes: { ...manager.attributes, isImpersonating: true }
+        })
+        yield* policy.require("units:read", units[0]).pipe(as(manager))
+        const scoped = yield* denial(policy.require("units:read", units[0]).pipe(as(impersonating)))
+        assert.strictEqual(scoped, "PermissionDenied:Forbidden")
+      }))
+
+    it("Permission.forbid rejects an except name that is not a declared action", () => {
+      const rules = Permission.resource(CurrentPrincipal, "units", Unit, () => ({ read: Condition.always }))
+      assert.throws(
+        () => rules.pipe(Permission.forbid(Condition.always, { except: ["raed" as "read"] })),
+        /except lists "units:raed"/
+      )
+    })
+
     it.effect("supports per-tenant roles across multiple tenants with lazy role buckets", () =>
       Effect.gen(function*() {
         class Connection extends Schema.Class<Connection, { readonly brand: unique symbol }>("Connection")({

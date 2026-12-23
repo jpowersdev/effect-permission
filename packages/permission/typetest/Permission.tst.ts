@@ -231,6 +231,8 @@ describe("rules", () => {
       // @ts-expect-error Property '"a missing flag would forbid everyone, use Condition.isTrue(flag)"' is missing
       forbid: principal.attributes.isReadOnly
     }))
+    // @ts-expect-error Property '"a missing flag would forbid everyone, use Condition.isTrue(flag)"' is missing
+    Permission.forbid(Principal.refs(FlagPrincipal).attributes.isReadOnly)
   })
 
   it("rejects mismatched branded IDs in comparisons while allowing plain literals", () => {
@@ -296,6 +298,11 @@ describe("rules", () => {
       { readonly isEnabled: (flag: string) => Effect.Effect<boolean> }
     >()("@jpowersdev/effect-permission/typetest/Permission.tst/ScopedFeatureFlags") {}
 
+    class ForbidFlags extends Context.Service<
+      ForbidFlags,
+      { readonly isFrozen: Effect.Effect<boolean> }
+    >()("@jpowersdev/effect-permission/typetest/Permission.tst/ForbidFlags") {}
+
     const Authored = Schema.Struct({ authorId: ProfileId })
     const Scoped = Permission.scoped(CurrentPrincipal, Authored, ({ principal, resource }) =>
       Condition.and(
@@ -308,6 +315,17 @@ describe("rules", () => {
     }))
     expect<Permission.ActionsOf<typeof ScopedPostRules>>().type.toBe<"posts:edit">()
     expect<Permission.ServicesOf<typeof ScopedPostRules>>().type.toBe<ScopedFeatureFlags>()
+
+    const Forbidding = Condition.custom("frozen", () => Effect.flatMap(ForbidFlags, (flags) => flags.isFrozen))
+    const ForbidPostRules = Scoped.resource("posts", Post, () => ({
+      read: Condition.always,
+      edit: Condition.always
+    }))
+    const Forbidden = ForbidPostRules.pipe(Permission.forbid(Forbidding, { except: ["read"] }))
+    expect<Permission.ActionsOf<typeof Forbidden>>().type.toBe<"posts:read" | "posts:edit">()
+    expect<Permission.ServicesOf<typeof Forbidden>>().type.toBe<ScopedFeatureFlags | ForbidFlags>()
+    // @ts-expect-error Property '"except lists an action that is not declared"' is missing
+    ForbidPostRules.pipe(Permission.forbid(Condition.always, { except: ["raed"] }))
 
     // Note.authorId is plain `string`, not branded `ProfileId`
     Scoped.resource(

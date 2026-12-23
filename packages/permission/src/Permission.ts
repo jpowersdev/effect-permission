@@ -94,6 +94,7 @@ import * as Effect from "effect/Effect"
 import { dual } from "effect/Function"
 import * as Layer from "effect/Layer"
 import * as Num from "effect/Number"
+import { type Pipeable, pipeArguments } from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
 import * as Random from "effect/Random"
 import * as Record from "effect/Record"
@@ -489,7 +490,7 @@ export interface ResourceRules<
   Actions extends string,
   R,
   Views extends Partial<Record<string, unknown>> = {}
-> {
+> extends Pipeable {
   readonly [RulesTypeId]: {
     readonly _A: Types.Invariant<A>
     readonly _Id: Types.Invariant<Id>
@@ -517,7 +518,7 @@ export interface CapabilityRules<
   Id extends string,
   Actions extends string,
   R
-> {
+> extends Pipeable {
   readonly [RulesTypeId]: {
     readonly _A: Types.Invariant<A>
     readonly _Id: Types.Invariant<Id>
@@ -1471,6 +1472,26 @@ const RulesVariance = {
   _Views: (_: never) => _
 }
 
+const makeRules = (
+  name: string,
+  resource: Schema.Top | undefined,
+  actions: ReadonlyMap<string, Action>
+): any => ({
+  [RulesTypeId]: RulesVariance,
+  name,
+  resource,
+  actions,
+  pipe() {
+    return pipeArguments(this, arguments)
+  }
+})
+
+const mergeForbid = (
+  added: Condition.Condition<any> | undefined,
+  own: Condition.Condition<any> | undefined
+): Condition.Condition<any> | undefined =>
+  added === undefined ? own : own === undefined ? added : Condition.or(added, own)
+
 const compileActions = (
   caller: string,
   name: string,
@@ -1582,12 +1603,7 @@ export const resource = <
   ViewOutputs<Name, Actions, S["Type"]>
 > => {
   const compiled = compileActions("resource", name, schema, define(makeResourceInput() as any), true)
-  return {
-    [RulesTypeId]: RulesVariance as any,
-    name,
-    resource: schema,
-    actions: compiled
-  }
+  return makeRules(name, schema, compiled)
 }
 
 /**
@@ -1712,23 +1728,13 @@ export const scoped = <
       const raw = compileActions("resource", name, schema, define(makeResourceInput() as any), true)
       const merged = new Map<string, Action>()
       for (const [actionName, action] of raw) {
-        const forbid = baseRule.forbid === undefined
-          ? action.forbid
-          : action.forbid === undefined
-          ? baseRule.forbid
-          : Condition.or(baseRule.forbid, action.forbid)
         merged.set(actionName, {
           ...action,
           check: Condition.and(baseRule.check, action.check),
-          forbid
+          forbid: mergeForbid(baseRule.forbid, action.forbid)
         })
       }
-      return {
-        [RulesTypeId]: RulesVariance as any,
-        name,
-        resource: schema,
-        actions: merged
-      }
+      return makeRules(name, schema, merged)
     }
   }
 }
@@ -1779,13 +1785,96 @@ export const capabilities = <
   define: (input: CapabilitiesInput<A, Id>) => Actions
 ): CapabilityRules<A, Id, `${Name}:${keyof Actions & string}`, RulesServices<Actions>> => {
   const compiled = compileActions("capabilities", name, undefined, define(makeCapabilitiesInput() as any), false)
-  return {
-    [RulesTypeId]: RulesVariance as any,
-    name,
-    resource: undefined,
-    actions: compiled
-  }
+  return makeRules(name, undefined, compiled)
 }
+
+type KeysOf<U> = ActionsOf<U> extends infer Name ? Name extends `${string}:${infer Key}` ? Key : never : never
+
+type DeclaresExcept<U, Except extends string> = [Exclude<Except, KeysOf<U>>] extends [never] ? unknown
+  : { readonly "except lists an action that is not declared": Exclude<Except, KeysOf<U>> }
+
+type WithServices<U, R> = U extends
+  ResourceRules<infer A, infer Id, infer S extends Schema.Top, infer Actions, infer R0, infer Views>
+  ? ResourceRules<A, Id, S, Actions, R0 | R, Views>
+  : U extends CapabilityRules<infer A, infer Id, infer Actions, infer R0> ? CapabilityRules<A, Id, Actions, R0 | R>
+  : never
+
+/**
+ * Adds a `forbid` to every action in a rule set, apart from the ones listed in
+ * `except`.
+ *
+ * **When to use**
+ *
+ * Use when most actions on a resource share the same denial, such as blocking
+ * writes while support staff impersonates a user. An action added later is
+ * covered too, unless it is listed in `except`.
+ *
+ * **Details**
+ *
+ * The condition is combined with an action's own `forbid`, and any `forbid`
+ * from {@link scoped}, via `Condition.or`. `except` only skips the condition
+ * added here. Like any `forbid`, it fails closed on unknown (`null`).
+ *
+ * The condition can read the principal through `Principal.refs`. A denial that
+ * depends on the resource belongs in the action's own rule.
+ *
+ * **Example** (Blocking writes while impersonating)
+ *
+ * ```ts
+ * import { Context, Schema } from "effect"
+ * import { Condition, Permission, Principal } from "@jpowersdev/effect-permission"
+ *
+ * class Project extends Schema.Class<Project, { readonly brand: unique symbol }>("Project")({
+ *   id: Schema.String,
+ *   orgId: Schema.String
+ * }) {}
+ *
+ * class CurrentPrincipal extends Context.Service<
+ *   CurrentPrincipal,
+ *   Principal.Principal<{ readonly orgId: string; readonly isImpersonating: boolean }>
+ * >()("app/CurrentPrincipal") {}
+ *
+ * const { attributes: caller } = Principal.refs(CurrentPrincipal)
+ *
+ * const ProjectRules = Permission.resource(CurrentPrincipal, "projects", Project, ({ resource: project }) => ({
+ *   read: Condition.eq(project.orgId, caller.orgId),
+ *   update: Condition.eq(project.orgId, caller.orgId),
+ *   delete: Condition.eq(project.orgId, caller.orgId)
+ * })).pipe(
+ *   Permission.forbid(caller.isImpersonating, { except: ["read"] })
+ * )
+ * ```
+ *
+ * @see {@link scoped} for a `forbid` with no exceptions, shared by every resource in the scope
+ * @stability experimental
+ * @category combinators
+ * @since 0.10.0
+ */
+export const forbid =
+  <
+    C extends Condition.Condition<any> | Condition.Ref<boolean | null | undefined>,
+    const Except extends string = never
+  >(
+    condition: C & ([HasOptionalForbid<{ readonly forbid: C }>] extends [true] ? OptionalFlagInForbid : unknown),
+    options?: { readonly except: ReadonlyArray<Except> }
+  ) =>
+  <U extends Any>(self: U & DeclaresExcept<U, Except>): WithServices<U, IgnoreAny<Condition.Services<C>>> => {
+    const added = toCondition(condition)
+    const except = new Set(Arr.map(options?.except ?? [], (key) => `${self.name}:${key}`))
+    for (const actionName of except) {
+      if (!self.actions.has(actionName)) {
+        throw new Error(`Permission.forbid: except lists "${actionName}", which is not a declared action`)
+      }
+    }
+    const actions = new Map<string, Action>()
+    for (const [actionName, action] of self.actions) {
+      actions.set(
+        actionName,
+        except.has(actionName) ? action : { ...action, forbid: mergeForbid(added, action.forbid) }
+      )
+    }
+    return makeRules(self.name, self.resource, actions)
+  }
 
 // -----------------------------------------------------------------------------
 // Permissions

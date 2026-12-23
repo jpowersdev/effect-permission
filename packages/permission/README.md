@@ -313,6 +313,22 @@ class Policy extends Permission.Service<Policy>()("app/Policy", {
 }) {}
 ```
 
+Pipe a rule set into `Permission.forbid` when most of its actions share the same `forbid`. Actions added later are covered too, unless they're listed in `except`:
+
+```ts
+const { attributes: caller } = Principal.refs(CurrentPrincipal)
+
+const ProjectRules = Permission.resource(CurrentPrincipal, "projects", Project, ({ resource: project }) => ({
+  read: Condition.eq(project.orgId, caller.orgId),
+  update: Condition.eq(project.orgId, caller.orgId),
+  delete: Condition.and(Condition.eq(project.orgId, caller.orgId), caller.isAdmin)
+})).pipe(
+  Permission.forbid(caller.isImpersonating, { except: ["read"] })
+)
+```
+
+If a `forbid` has no exceptions, such as a suspended account, put it on `Permission.scoped` so it covers every action on every resource in the scope. An action's own `forbid` and the scope's still apply to actions listed in `except`.
+
 ### Enforcing rules in services and handlers
 
 Yield `Policy` once when constructing a domain service or handler group (`const policy = yield* Policy`). The underlying `Authorizer` is captured during layer construction, so every check method requires only `CurrentPrincipal` in `R`:
