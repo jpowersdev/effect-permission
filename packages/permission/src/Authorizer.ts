@@ -23,7 +23,6 @@ import * as LogLevel from "effect/LogLevel"
 import type * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import * as Condition from "./Condition.ts"
-import * as InternalRelations from "./internal/relations.ts"
 import type * as Permission from "./Permission.ts"
 import * as PermissionError from "./PermissionError.ts"
 import type * as Principal from "./Principal.ts"
@@ -362,7 +361,7 @@ export class Authorizer extends Context.Service<
  * @category models
  * @since 0.1.0
  */
-export type RelationStore = InternalRelations.RelationStore
+export type RelationStore = Condition.RelationStore
 
 /**
  * The relation store service required by {@link layer} whenever rules use
@@ -377,7 +376,7 @@ export type RelationStore = InternalRelations.RelationStore
  * @category services
  * @since 0.1.0
  */
-export type Relations = InternalRelations.Relations
+export type Relations = Condition.Relations
 
 /**
  * The relation store service required by {@link layer} whenever rules use
@@ -392,7 +391,7 @@ export type Relations = InternalRelations.Relations
  * @category services
  * @since 0.1.0
  */
-export const Relations: typeof InternalRelations.Relations = InternalRelations.Relations
+export const Relations: typeof Condition.Relations = Condition.Relations
 
 /**
  * Provides a relation store that holds a fixed set of facts in memory, for

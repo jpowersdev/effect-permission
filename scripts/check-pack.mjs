@@ -101,6 +101,12 @@ export const DocumentRules = Permission.resource(CurrentPrincipal, "documents", 
   read: Condition.or(principal.attributes.isAdmin, Condition.eq(document.ownerId, principal.subject.id))
 }))
 
+export const Collaborator = Condition.relation<string, string>("document:collaborator")
+
+export const SharedDocumentRules = Permission.resource(CurrentPrincipal, "shared-documents", Document, ({ principal, resource: document }) => ({
+  read: Condition.related(Collaborator, principal.subject.id, document.id)
+}))
+
 export const OpsRules = Permission.capabilities(CurrentPrincipal, "ops", ({ principal }) => ({
   diagnostics: principal.attributes.isAdmin
 }))
@@ -143,6 +149,10 @@ console.log(result)
   )
   run("npm", ["install", "--silent", "--no-audit", "--no-fund"], coreConsumerDir)
   run(Path.join(root, "node_modules/.bin/tsc"), ["-p", "tsconfig.json"], coreConsumerDir)
+  // A consumer's own declarations can only name exported paths; an internal one silently becomes `any` downstream
+  const coreDeclarations = Fs.readFileSync(Path.join(coreConsumerDir, "consumer.d.ts"), "utf8")
+  const internalImport = coreDeclarations.match(/import\("[^"]*\/internal\/[^"]*"\)\.\w+/)
+  if (internalImport) throw new Error(`consumer declarations name an unexported path: ${internalImport[0]}`)
   const coreOutput = run("node", ["consumer.ts"], coreConsumerDir).trim()
   console.log(
     `dist OK: ${permissionTarball} (${permissionPacked.files.length} files), core consumer printed "${coreOutput}"`
