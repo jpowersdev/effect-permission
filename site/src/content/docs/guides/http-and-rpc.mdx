@@ -107,6 +107,22 @@ const makeDocumentHandlers = Effect.gen(function*() {
 
 `policy.filter` drops what the caller can't access. When a request names specific records and should fail unless all of them are allowed, use `policy.requireAll("documents:edit", docs)`. An empty list passes for anyone, so check a capability or `policy.authenticated` too if that matters.
 
+## Telling a client what to show
+
+`policy.allowed` lists every action the caller could perform, and `Policy.Action` is the schema for their names. Together they make an endpoint a UI can use to decide which screens and buttons to offer:
+
+```ts
+class Permissions extends Schema.Class<Permissions>("Permissions")({
+  allowed: Schema.Array(Policy.Action)
+}) {}
+
+const getPermissions = policy.allowed.pipe(
+  Effect.map((allowed) => Permissions.make({ allowed }))
+)
+```
+
+Each action passes the same check as `policy.preflight`, so a listed action may still be denied on a particular record. Keep checking each request on the server.
+
 ## Ending long-lived streams when access is revoked
 
 A stream checks permissions when it opens, and its principal keeps the lazy attributes it loaded, so a caller who loses access keeps receiving events. `policy.watch` repeats a check with a principal it builds again each time, and fails once the check does. Pass it to `Stream.interruptWhen` to end the stream with that error:

@@ -275,6 +275,28 @@ describe("Permission", () => {
         assert.isFalse(guestCanRead)
       }).pipe(Effect.provide(TestLayer)))
 
+    it.effect("lists the actions a principal could perform", () =>
+      Effect.gen(function*() {
+        const policy = yield* Policy
+        const forNurse = yield* policy.allowed.pipe(as(nurse))
+        const forLimited = yield* policy.allowed.pipe(as(Policy.limit(nurse, ["units:read"])))
+        const forGuest = yield* policy.allowed.pipe(as(Principal.guest))
+        assert.deepStrictEqual(forNurse, ["units:read", "swaps:read", "swaps:accept"])
+        assert.deepStrictEqual(forLimited, ["units:read"])
+        assert.deepStrictEqual(forGuest, [])
+      }).pipe(Effect.provide(TestLayer)))
+
+    it("exposes the declared action names as a schema, without aliases", () => {
+      assert.deepStrictEqual(Policy.Action.literals, [
+        "units:read",
+        "units:update",
+        "swaps:read",
+        "swaps:accept",
+        "swaps:approve"
+      ])
+      assert.isFalse(Schema.is(Policy.Action)("swaps:respond"))
+    })
+
     it.effect("fails via requirePreflight when a principal could never perform an action", () =>
       Effect.gen(function*() {
         const policy = yield* Policy

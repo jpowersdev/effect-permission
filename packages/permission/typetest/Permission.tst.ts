@@ -308,6 +308,16 @@ describe("Policy", () => {
     expect(policy.preflight("posts:read")).type.toBe<
       Effect.Effect<boolean, PermissionError.PermissionUnavailable, CurrentPrincipal>
     >()
+    expect(policy.allowed).type.toBe<
+      Effect.Effect<
+        ReadonlyArray<Permission.ActionsOf<typeof PostRules | typeof NoteRules | typeof OpsRules>>,
+        PermissionError.PermissionUnavailable,
+        CurrentPrincipal
+      >
+    >()
+    expect<typeof Policy.Action.Type>().type.toBe<
+      Permission.ActionsOf<typeof PostRules | typeof NoteRules | typeof OpsRules>
+    >()
     expect(policy.requirePreflight("posts:read")).type.toBe<
       Effect.Effect<void, PermissionError.PermissionError, CurrentPrincipal>
     >()

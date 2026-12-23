@@ -18,6 +18,8 @@
  *   without loading a resource (exact for capabilities; conservative preflight
  *   check for resource-bound actions).
  * - `requirePreflight` is `preflight` that fails instead of returning `false`.
+ * - `allowed` lists every action whose `preflight` passes, for telling a UI what
+ *   to show.
  * - `planDecision` returns the full `Authorizer.Decision` for planning an action
  *   (`Allow` with the residual condition, or `Deny` with its reason).
  * - `require` fails unless allowed (`Unauthenticated` for guests,
@@ -1972,6 +1974,17 @@ export interface Shape<I, A, Id extends string, U extends Any> {
     action: Ac
   ): Effect.Effect<void, PermissionError.PermissionError, I>
   /**
+   * Lists the actions whose `preflight` passes for the principal, in the order
+   * the rules declare them. Send it to a client so it can show only what the
+   * principal could use; `ServiceClass.Action` is the matching schema.
+   *
+   * **Gotchas**
+   *
+   * A listed action may still be denied on a particular resource, so the server
+   * must check each one.
+   */
+  readonly allowed: Effect.Effect<ReadonlyArray<ActionsOf<U>>, PermissionError.PermissionUnavailable, I>
+  /**
    * Fails unless the principal may perform a capability action:
    * `Unauthenticated` for guests, `PermissionDenied` otherwise.
    */
@@ -2161,6 +2174,11 @@ export type ServiceClass<
   & Policy<I, A, Id, U, Aliases>
   & {
     /**
+     * Schema for the names of the declared actions, for sending them over the
+     * wire. Aliases are not included.
+     */
+    readonly Action: Schema.Literals<ReadonlyArray<ActionsOf<U>>>
+    /**
      * A memoized in-process policy layer for these rules.
      */
     readonly layer: Layer.Layer<Self, never, ServicesOf<U>>
@@ -2260,6 +2278,7 @@ export const Service =
     }
     const aliases = new Map(Record.toEntries(options.aliases ?? {}))
     validateAliases(actionsMap, aliases)
+    const Action = Schema.Literals(Arr.fromIterable(actionsMap.keys()) as ReadonlyArray<any>)
 
     const validateDecision = (
       action: string,
@@ -2461,6 +2480,11 @@ export const Service =
               Authorizer.isDeny(decision) ? Effect.fail(Authorizer.toError(decision)) : Effect.void
             )
           ),
+        allowed: Effect.filter(
+          Action.literals,
+          (action) => planDecisionImpl(action).pipe(Effect.map(Authorizer.isAllow)),
+          { concurrency: 1 }
+        ),
         require: makeResourceDual(requireImpl) as any,
         guard: ((action: string, resource?: unknown) => <X, E, R>(effect: Effect.Effect<X, E, R>) => {
           const entry = actionsMap.get(action)
@@ -2511,6 +2535,7 @@ export const Service =
       Required,
       Public: PublicSymbol,
       actions: actionsMap,
+      Action,
       aliases,
       limit,
       fromAuthorizer

@@ -507,6 +507,7 @@ describe("PermissionMiddleware", () => {
               source: "authorizer" as const
             })) as any,
           preflight: () => Effect.succeed(false),
+          allowed: Effect.succeed([]),
           requirePreflight: (action) =>
             Effect.fail(PermissionError.PermissionDenied.make({ action, reason: "NoPermission" })),
           require:
