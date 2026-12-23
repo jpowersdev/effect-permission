@@ -1,5 +1,25 @@
 # @jpowersdev/effect-permission
 
+## 0.6.0
+
+### Minor Changes
+
+- [#18](https://github.com/jpowersdev/effect-permission/pull/18) [`6d2b650`](https://github.com/jpowersdev/effect-permission/commit/6d2b6509d723966ad24b4406f155c1598bc1fc38) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Make `policy.authenticated` an effect instead of a function, and remove its action argument.
+  
+  The argument only labelled the `Unauthenticated` error, but it read like a permission check. Replace
+  `yield* policy.authenticated("documents:read")` with `yield* policy.authenticated`, and check permissions with
+  `policy.require`. Its `Unauthenticated` error no longer carries an `action`.
+
+- [#18](https://github.com/jpowersdev/effect-permission/pull/18) [`6d2b650`](https://github.com/jpowersdev/effect-permission/commit/6d2b6509d723966ad24b4406f155c1598bc1fc38) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Fix relation requirements becoming `any` across packages.
+  
+  Rules using `Condition.related` need the `Authorizer.Relations` service. When they were exported from one package, the
+  emitted declarations named that service through an unexported internal path, so importing packages saw `any` and a
+  missing relation store was not a compile error. The relation types and service are now declared in `Condition`
+  (`Condition.Relations`, `Condition.RelationStore`), and `Authorizer.Relations` and `Authorizer.RelationStore` still work.
+  
+  Code that forgot to provide a relation store, and compiled only because of the `any`, now reports the missing
+  requirement.
+
 ## 0.5.0
 
 ### Minor Changes
