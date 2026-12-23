@@ -1,5 +1,17 @@
 # @jpowersdev/effect-permission
 
+## 0.9.0
+
+### Minor Changes
+
+- [#24](https://github.com/jpowersdev/effect-permission/pull/24) [`c85807c`](https://github.com/jpowersdev/effect-permission/commit/c85807cfa64ce56b244eae15aee23de7af1ce922) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Add `Policy.Action` and `policy.allowed`
+  
+  - `Policy.Action` is a schema for the names of the actions a policy declares, so apps no longer list them by hand to send them over the wire.
+  - `policy.allowed` lists every action the principal could perform, for telling a client what to show.
+  - `Authorizer.tap` and `Authorizer.logDenials` no longer report `policy.can`, `filter`, `plan`, or `preflight`, and don't report `allowed`. These only answer a question. To record a refusal, use `require`, `requirePreflight`, `guard`, or the middleware.
+  
+  `Permission.Shape` has a new member, so hand-written implementations of it need it too.
+
 ## 0.8.0
 
 ### Minor Changes
