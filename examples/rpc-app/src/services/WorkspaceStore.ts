@@ -1,4 +1,4 @@
-import { type Condition, type Permission } from "@jpowersdev/effect-permission"
+import type { Permission } from "@jpowersdev/effect-permission"
 import { Array as Arr, Context, Effect, Layer } from "effect"
 import {
   OrgId,
@@ -11,12 +11,11 @@ import {
   UserId,
   WorkspaceId
 } from "../contracts/Domain.ts"
-import { WorkspaceMembership } from "../contracts/Policy.ts"
 
-export const initialMemberships: ReadonlyArray<Condition.RelationTuple> = [
-  WorkspaceMembership.of(UserId.make("user-dev"), WorkspaceId.make("ws-core")),
-  WorkspaceMembership.of(UserId.make("user-lead"), WorkspaceId.make("ws-core")),
-  WorkspaceMembership.of(UserId.make("user-lead"), WorkspaceId.make("ws-payments"))
+export const initialMemberships: ReadonlyArray<readonly [UserId, WorkspaceId]> = [
+  [UserId.make("user-dev"), WorkspaceId.make("ws-core")],
+  [UserId.make("user-lead"), WorkspaceId.make("ws-core")],
+  [UserId.make("user-lead"), WorkspaceId.make("ws-payments")]
 ]
 
 const seedProjects = (): ReadonlyArray<Project> => [

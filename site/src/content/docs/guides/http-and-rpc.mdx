@@ -225,7 +225,7 @@ expect(rpcProblems).toEqual([])
 | --- | --- | --- | --- |
 | `PermissionError.Unauthenticated` | `401` | `{ action? }` | Caller is `Principal.guest` (or `Principal.system` in `policy.authenticated`) |
 | `PermissionError.PermissionDenied` | `403` | `{ action, reason }` | Signed-in caller denied by `"NoPermission"`, `"Forbidden"`, or `"Limit"` |
-| `PermissionError.PermissionUnavailable` | `503` | `{}` | Lazy attribute, relation store, or custom condition failed |
+| `PermissionError.PermissionUnavailable` | `503` | `{}` | Lazy attribute, relation lookup, or custom condition failed |
 
 Handle denials with `Effect.catchTags`:
 

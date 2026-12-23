@@ -1,4 +1,4 @@
-import { Condition, Permission, Principal } from "@jpowersdev/effect-permission"
+import { Condition, Permission, Principal, Relation } from "@jpowersdev/effect-permission"
 import { Context, Schema } from "effect"
 
 export class Unit extends Schema.Class<Unit, { readonly brand: unique symbol }>("Unit")({
@@ -29,7 +29,7 @@ export class CurrentPrincipal extends Context.Service<
   Principal.Principal<Member>
 >()("@jpowersdev/effect-permission/test/utils/CurrentPrincipal") {}
 
-export const UnitMembership = Condition.relation<string, string>("unit:member")
+export class UnitMembership extends Relation.Service<UnitMembership, string, string>()("unit:member") {}
 
 export const UnitRules = Permission.resource(CurrentPrincipal, "units", Unit, ({ principal, resource: unit }) => {
   const read = Condition.any([
@@ -107,10 +107,10 @@ export const units = [
   Unit.make({ id: "u-3", hospitalId: "h-3", name: "Oncology" })
 ]
 
-export const memberships = [
-  UnitMembership.of("p-nurse", "u-2"),
-  UnitMembership.of("p-manager", "u-1"),
-  UnitMembership.of("p-other", "u-1")
+export const memberships: ReadonlyArray<readonly [string, string]> = [
+  ["p-nurse", "u-2"],
+  ["p-manager", "u-1"],
+  ["p-other", "u-1"]
 ]
 
 export const swap = (overrides: Partial<SwapRequest>): SwapRequest =>

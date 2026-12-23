@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
-import { Authorizer, Condition, Permission, Principal } from "@jpowersdev/effect-permission"
+import { Condition, Permission, Principal, Relation } from "@jpowersdev/effect-permission"
 import { PermissionSql } from "@jpowersdev/effect-permission-sql"
 import { Context, Effect, Exit, Layer, Schema } from "effect"
 import * as Statement from "effect/sql/Statement"
@@ -21,7 +21,7 @@ class CurrentPrincipal extends Context.Service<
   Principal.Principal<Member>
 >()("@jpowersdev/effect-permission-sql/test/PermissionSql.test/CurrentPrincipal") {}
 
-const UnitMembership = Condition.relation<string, string>("unit:member")
+class UnitMembership extends Relation.Service<UnitMembership, string, string>()("unit:member") {}
 
 const UnitRules = Permission.resource(CurrentPrincipal, "units", Unit, ({ principal, resource: unit }) => ({
   read: Condition.any([
@@ -53,7 +53,7 @@ const Memberships = PermissionSql.relation(UnitMembership, {
 })
 
 const TestLayer = Policy.layer.pipe(
-  Layer.provide(Authorizer.layerRelationsMemory([UnitMembership.of("p-nurse", "u-1")]))
+  Layer.provide(UnitMembership.layerMemory([["p-nurse", "u-1"]]))
 )
 
 const compile = (fragment: Statement.Fragment) => Statement.makeCompilerSqlite().compile(fragment, false)

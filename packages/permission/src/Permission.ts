@@ -106,6 +106,7 @@ import * as Authorizer from "./Authorizer.ts"
 import * as Condition from "./Condition.ts"
 import * as PermissionError from "./PermissionError.ts"
 import * as Principal from "./Principal.ts"
+import type * as Relation from "./Relation.ts"
 
 const RulesTypeId = "~@jpowersdev/effect-permission/Permission/Rules" as const
 const PolicyTypeId = "~@jpowersdev/effect-permission/Permission/Policy" as const
@@ -2385,6 +2386,35 @@ const validateAliases = (
   for (const alias of aliases.keys()) checkCycle(alias)
 }
 
+// Relations with the same name share a service key, so one's facts would
+// answer for the other
+const validateRelations = (actionsMap: ReadonlyMap<string, Action>): void => {
+  const relations = new Map<string, Relation.Relation<any, any, any>>()
+  const visit = (condition: Condition.Condition<any>): void => {
+    switch (condition._tag) {
+      case "Related": {
+        const { relation } = condition
+        const existing = relations.get(relation.identifier)
+        if (existing !== undefined && existing !== relation) {
+          throw new Error(`Permission.Service: two relations are named "${relation.identifier}"`)
+        }
+        relations.set(relation.identifier, relation)
+        return
+      }
+      case "And":
+      case "Or":
+        return Arr.forEach(condition.conditions, visit)
+      case "Not":
+        return visit(condition.condition)
+    }
+  }
+  for (const action of actionsMap.values()) {
+    visit(action.check)
+    if (action.forbid !== undefined) visit(action.forbid)
+    for (const view of action.views ?? []) visit(view.when)
+  }
+}
+
 /**
  * Declares the application's typed policy as a `Context.Service` class.
  *
@@ -2405,8 +2435,8 @@ const validateAliases = (
  * other aliases, may not collide with declared action names, and may not form
  * cycles.
  *
- * Declaring the same action in two rule sets or passing invalid aliases is a
- * defect.
+ * Declaring the same action in two rule sets, using two relations with the same
+ * name, or passing invalid aliases is a defect.
  *
  * @see {@link Shape}
  * @see {@link ServiceClass}
@@ -2445,6 +2475,7 @@ export const Service =
     }
     const aliases = new Map(Record.toEntries(options.aliases ?? {}))
     validateAliases(actionsMap, aliases)
+    validateRelations(actionsMap)
     const ActionName = Schema.Literals(Arr.fromIterable(actionsMap.keys()) as ReadonlyArray<any>)
 
     const validateDecision = (

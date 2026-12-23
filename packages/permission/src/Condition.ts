@@ -32,7 +32,6 @@
  */
 import * as Arr from "effect/Array"
 import type * as Brand from "effect/Brand"
-import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import { dual, pipe } from "effect/Function"
 import * as Inspectable from "effect/Inspectable"
@@ -41,15 +40,13 @@ import * as Predicate from "effect/Predicate"
 import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import type * as Types from "effect/Types"
-import type * as Authorizer from "./Authorizer.ts"
 import * as InternalRef from "./internal/ref.ts"
-import { RelationsKey } from "./internal/relations.ts"
 import type * as PermissionError from "./PermissionError.ts"
 import * as Principal from "./Principal.ts"
+import type * as Relation from "./Relation.ts"
 
 const TypeId = "~@jpowersdev/effect-permission/Condition" as const
 const RefTypeId = InternalRef.RefTypeId
-const RelationTypeId = "~@jpowersdev/effect-permission/Condition/Relation" as const
 const makeRef = InternalRef.makeRef
 
 // -----------------------------------------------------------------------------
@@ -183,78 +180,6 @@ export const refs = <Principal, Resource>(): {
 } => ({ principal: makeRef("principal", []), resource: makeRef("resource", []) })
 
 // -----------------------------------------------------------------------------
-// Relations
-// -----------------------------------------------------------------------------
-
-/**
- * A named relationship between a subject and an object, such as "profile is a
- * member of unit".
- *
- * **Details**
- *
- * A relation says nothing about where its facts are stored. The relation store
- * provided to the authorizer answers lookups, for example from a SQL table.
- *
- * @stability experimental
- * @category models
- * @since 0.1.0
- */
-export interface Relation<in out Subject, in out Object> {
-  readonly [RelationTypeId]: {
-    readonly _Subject: Types.Invariant<Subject>
-    readonly _Object: Types.Invariant<Object>
-  }
-  readonly name: string
-  /**
-   * Creates one fact of this relation, for in-memory relation stores and
-   * tests.
-   */
-  of(subject: Subject, object: Object): RelationTuple
-}
-
-/**
- * One fact of a {@link Relation}: this subject is related to this object.
- *
- * @stability experimental
- * @category models
- * @since 0.1.0
- */
-export interface RelationTuple {
-  readonly relation: Relation<any, any>
-  readonly subject: unknown
-  readonly object: unknown
-}
-
-// `Authorizer.Relations`, looked up by key: importing the class would be a
-// runtime import cycle.
-// @effect-diagnostics-next-line serviceNotAsClass:off
-const Relations = Context.Service<Authorizer.Relations, Authorizer.RelationStore>(RelationsKey)
-
-/**
- * Declares a relation between subjects and objects.
- *
- * **Example** (Declaring a membership relation)
- *
- * ```ts
- * import { Condition } from "@jpowersdev/effect-permission"
- *
- * const UnitMembership = Condition.relation<string, string>("unit:member")
- * ```
- *
- * @stability experimental
- * @category constructors
- * @since 0.1.0
- */
-export const relation = <Subject, Object>(name: string): Relation<Subject, Object> => {
-  const self: Relation<Subject, Object> = {
-    [RelationTypeId]: { _Subject: (_) => _, _Object: (_) => _ },
-    name,
-    of: (subject, object) => ({ relation: self, subject, object })
-  }
-  return self
-}
-
-// -----------------------------------------------------------------------------
 // Models
 // -----------------------------------------------------------------------------
 
@@ -373,16 +298,15 @@ export interface Not<R> extends Proto<R> {
 }
 
 /**
- * A condition that holds when a {@link Relation} fact exists between a subject
- * and an object.
+ * A condition that holds when a relation holds between a subject and an object.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export interface Related extends Proto<never> {
+export interface Related<R> extends Proto<R> {
   readonly _tag: "Related"
-  readonly relation: Relation<any, any>
+  readonly relation: Relation.Relation<R, any, any>
   readonly subject: Operand<unknown>
   readonly object: Operand<unknown>
 }
@@ -421,7 +345,7 @@ export type Condition<R = never> =
   | And<R>
   | Or<R>
   | Not<R>
-  | Related
+  | Related<R>
   | Custom<R>
 
 /**
@@ -945,15 +869,15 @@ export const not = <I extends Input<any>>(input: I): Condition<Services<I>> =>
   make<Not<any>>({ _tag: "Not", condition: normalize(input) })
 
 /**
- * Creates a condition that holds when a relation fact exists between a subject
- * and an object.
+ * Creates a condition that holds when a relation holds between a subject and an
+ * object. The relation becomes a requirement of the condition.
  *
  * **Example** (Checking unit membership)
  *
  * ```ts
- * import { Condition } from "@jpowersdev/effect-permission"
+ * import { Condition, Relation } from "@jpowersdev/effect-permission"
  *
- * const UnitMembership = Condition.relation<string, string>("unit:member")
+ * class UnitMembership extends Relation.Service<UnitMembership, string, string>()("unit:member") {}
  * const { principal, resource } = Condition.refs<{ readonly id: string }, { readonly unitId: string }>()
  *
  * const isMember = Condition.related(UnitMembership, principal.id, resource.unitId)
@@ -963,11 +887,11 @@ export const not = <I extends Input<any>>(input: I): Condition<Services<I>> =>
  * @category constructors
  * @since 0.1.0
  */
-export const related = <Subject, Object, S = NoInfer<Subject>, O = NoInfer<Object>>(
-  relation: Relation<Subject, Object>,
+export const related = <Self, Subject, Object, S = NoInfer<Subject>, O = NoInfer<Object>>(
+  relation: Relation.Relation<Self, Subject, Object>,
   subject: Operand<S> & Operand<NoInfer<ComparableType<Subject, S>>>,
   object: Operand<O> & Operand<NoInfer<ComparableType<Object, O>>>
-): Condition<Authorizer.Relations> => make<Related>({ _tag: "Related", relation, subject, object })
+): Condition<Self> => make<Related<Self>>({ _tag: "Related", relation, subject, object })
 
 /**
  * Creates a condition from an effect that receives the real principal and
@@ -1164,7 +1088,7 @@ const formatInline = (self: Condition<any>, ctx: FormatContext): string => {
       return Arr.join(rendered, " or ")
     }
     case "Related":
-      return `${formatOperand(self.subject, ctx)} has ${quoteString(self.relation.name)} on ${
+      return `${formatOperand(self.subject, ctx)} has ${quoteString(self.relation.identifier)} on ${
         formatOperand(self.object, ctx)
       }`
     case "Custom":
@@ -1352,21 +1276,14 @@ export class CustomConditionError extends Schema.TaggedError<CustomConditionErro
 }) {}
 
 /** @internal */
-export const evaluateTruth = <R, E = never, R2 = never>(
+export const evaluateTruth = <R>(
   self: Condition<R>,
   options: {
     readonly principal: unknown
     readonly resource: unknown
-    readonly related?:
-      | ((relation: Relation<any, any>, subject: unknown, object: unknown) => Effect.Effect<boolean, E, R2>)
-      | undefined
   }
-): Effect.Effect<
-  boolean | null,
-  NoInfer<E> | CustomConditionError | PermissionError.PermissionUnavailable,
-  R | NoInfer<R2>
-> => {
-  type Failure = E | CustomConditionError | PermissionError.PermissionUnavailable
+): Effect.Effect<boolean | null, CustomConditionError | PermissionError.PermissionUnavailable, R> => {
+  type Failure = CustomConditionError | PermissionError.PermissionUnavailable
   const resolve = (operand: Operand<unknown>): Effect.Effect<unknown, PermissionError.PermissionUnavailable> => {
     if (!isRef(operand)) return Effect.succeed(operand)
     const { path, source } = refPath(operand)
@@ -1376,13 +1293,13 @@ export const evaluateTruth = <R, E = never, R2 = never>(
   const both = (
     first: Operand<unknown>,
     second: Operand<unknown>,
-    f: (first: unknown, second: unknown) => Effect.Effect<Truth, Failure, R | R2>
-  ): Effect.Effect<Truth, Failure, R | R2> =>
+    f: (first: unknown, second: unknown) => Effect.Effect<Truth, Failure, R>
+  ): Effect.Effect<Truth, Failure, R> =>
     Effect.flatMap(
       resolve(first),
       (a) => isMissing(a) ? Effect.succeed(null) : Effect.flatMap(resolve(second), (b) => f(a, b))
     )
-  const go = (condition: Condition<any>): Effect.Effect<Truth, Failure, R | R2> => {
+  const go = (condition: Condition<any>): Effect.Effect<Truth, Failure, R> => {
     switch (condition._tag) {
       case "Literal":
         return Effect.succeed(condition.value)
@@ -1414,7 +1331,7 @@ export const evaluateTruth = <R, E = never, R2 = never>(
         return Effect.suspend(() => {
           const results: Array<Truth> = []
           const conditions = byCost(condition.conditions)
-          const loop = (index: number): Effect.Effect<Truth, Failure, R | R2> =>
+          const loop = (index: number): Effect.Effect<Truth, Failure, R> =>
             index === conditions.length ?
               Effect.succeed(combine(results)) :
               go(conditions[index]).pipe(
@@ -1428,13 +1345,10 @@ export const evaluateTruth = <R, E = never, R2 = never>(
         })
       }
       case "Related": {
-        const { relation } = condition
+        const relation: Relation.Relation<R, any, any> = condition.relation
         return both(condition.subject, condition.object, (subject, object) => {
           if (isMissing(object)) return Effect.succeed(null)
-          if (options.related !== undefined) {
-            return options.related(relation, subject, object)
-          }
-          return Effect.flatMap(Relations, (store) => store.has(relation, subject, object)) as any
+          return Effect.flatMap(relation, (service) => service.has(subject, object))
         })
       }
       case "Custom":
@@ -1453,9 +1367,7 @@ export const evaluateTruth = <R, E = never, R2 = never>(
  * **Details**
  *
  * Inexpensive comparisons run first, then relation lookups, then custom
- * conditions, stopping as soon as the result is known. Relation lookups use
- * `options.related` when provided, or the `Authorizer.Relations` service from
- * the Effect context otherwise.
+ * conditions, stopping as soon as the result is known.
  *
  * A `Principal.Lazy` attribute is loaded when evaluation reaches it, so one
  * that comes after the result is known is never loaded. A failed load is a
@@ -1466,72 +1378,21 @@ export const evaluateTruth = <R, E = never, R2 = never>(
  * @since 0.1.0
  */
 export const evaluate: {
-  <E = never, R2 = never>(options: {
-    readonly principal: unknown
-    readonly resource: unknown
-    readonly related: (relation: Relation<any, any>, subject: unknown, object: unknown) => Effect.Effect<boolean, E, R2>
-  }): <R>(
-    self: Condition<R>
-  ) => Effect.Effect<
-    boolean,
-    NoInfer<E> | CustomConditionError | PermissionError.PermissionUnavailable,
-    Exclude<R, Authorizer.Relations> | NoInfer<R2>
-  >
   (options: {
     readonly principal: unknown
     readonly resource: unknown
-    readonly related?: undefined
-  }): <R>(
-    self: Condition<R>
-  ) => Effect.Effect<
-    boolean,
-    CustomConditionError | PermissionError.PermissionUnavailable,
-    R
-  >
-  <R, E = never, R2 = never>(
-    self: Condition<R>,
-    options: {
-      readonly principal: unknown
-      readonly resource: unknown
-      readonly related: (
-        relation: Relation<any, any>,
-        subject: unknown,
-        object: unknown
-      ) => Effect.Effect<boolean, E, R2>
-    }
-  ): Effect.Effect<
-    boolean,
-    NoInfer<E> | CustomConditionError | PermissionError.PermissionUnavailable,
-    Exclude<R, Authorizer.Relations> | NoInfer<R2>
-  >
-  <R>(
-    self: Condition<R>,
-    options: {
-      readonly principal: unknown
-      readonly resource: unknown
-      readonly related?: undefined
-    }
-  ): Effect.Effect<
-    boolean,
-    CustomConditionError | PermissionError.PermissionUnavailable,
-    R
-  >
+  }): <R>(self: Condition<R>) => Effect.Effect<boolean, CustomConditionError | PermissionError.PermissionUnavailable, R>
+  <R>(self: Condition<R>, options: {
+    readonly principal: unknown
+    readonly resource: unknown
+  }): Effect.Effect<boolean, CustomConditionError | PermissionError.PermissionUnavailable, R>
 } = dual(
   2,
-  <R, E = never, R2 = never>(
-    self: Condition<R>,
-    options: {
-      readonly principal: unknown
-      readonly resource: unknown
-      readonly related?:
-        | ((relation: Relation<any, any>, subject: unknown, object: unknown) => Effect.Effect<boolean, E, R2>)
-        | undefined
-    }
-  ): Effect.Effect<
-    boolean,
-    NoInfer<E> | CustomConditionError | PermissionError.PermissionUnavailable,
-    any
-  > => Effect.map(evaluateTruth(self, options), (value) => value === true)
+  <R>(self: Condition<R>, options: {
+    readonly principal: unknown
+    readonly resource: unknown
+  }): Effect.Effect<boolean, CustomConditionError | PermissionError.PermissionUnavailable, R> =>
+    Effect.map(evaluateTruth(self, options), (value) => value === true)
 )
 
 /**
@@ -1606,83 +1467,29 @@ const outcomeToTruth = (outcome: "true" | "false" | "unknown"): Truth =>
  * @since 0.1.0
  */
 export const explain: {
-  <E = never, R2 = never>(options: {
-    readonly principal: unknown
-    readonly resource: unknown
-    readonly related: (relation: Relation<any, any>, subject: unknown, object: unknown) => Effect.Effect<boolean, E, R2>
-    readonly principalLabel?: string | undefined
-    readonly resourceLabel?: string | undefined
-  }): <R>(
-    self: Condition<R>
-  ) => Effect.Effect<
-    Explanation,
-    NoInfer<E> | CustomConditionError | PermissionError.PermissionUnavailable,
-    Exclude<R, Authorizer.Relations> | NoInfer<R2>
-  >
   (options: {
     readonly principal: unknown
     readonly resource: unknown
-    readonly related?: undefined
     readonly principalLabel?: string | undefined
     readonly resourceLabel?: string | undefined
   }): <R>(
     self: Condition<R>
-  ) => Effect.Effect<
-    Explanation,
-    CustomConditionError | PermissionError.PermissionUnavailable,
-    R
-  >
-  <R, E = never, R2 = never>(
-    self: Condition<R>,
-    options: {
-      readonly principal: unknown
-      readonly resource: unknown
-      readonly related: (
-        relation: Relation<any, any>,
-        subject: unknown,
-        object: unknown
-      ) => Effect.Effect<boolean, E, R2>
-      readonly principalLabel?: string | undefined
-      readonly resourceLabel?: string | undefined
-    }
-  ): Effect.Effect<
-    Explanation,
-    NoInfer<E> | CustomConditionError | PermissionError.PermissionUnavailable,
-    Exclude<R, Authorizer.Relations> | NoInfer<R2>
-  >
-  <R>(
-    self: Condition<R>,
-    options: {
-      readonly principal: unknown
-      readonly resource: unknown
-      readonly related?: undefined
-      readonly principalLabel?: string | undefined
-      readonly resourceLabel?: string | undefined
-    }
-  ): Effect.Effect<
-    Explanation,
-    CustomConditionError | PermissionError.PermissionUnavailable,
-    R
-  >
+  ) => Effect.Effect<Explanation, CustomConditionError | PermissionError.PermissionUnavailable, R>
+  <R>(self: Condition<R>, options: {
+    readonly principal: unknown
+    readonly resource: unknown
+    readonly principalLabel?: string | undefined
+    readonly resourceLabel?: string | undefined
+  }): Effect.Effect<Explanation, CustomConditionError | PermissionError.PermissionUnavailable, R>
 } = dual(
   2,
-  <R, E = never, R2 = never>(
-    self: Condition<R>,
-    options: {
-      readonly principal: unknown
-      readonly resource: unknown
-      readonly related?:
-        | ((relation: Relation<any, any>, subject: unknown, object: unknown) => Effect.Effect<boolean, E, R2>)
-        | undefined
-      readonly principalLabel?: string | undefined
-      readonly resourceLabel?: string | undefined
-    }
-  ): Effect.Effect<
-    Explanation,
-    NoInfer<E> | CustomConditionError | PermissionError.PermissionUnavailable,
-    any
-  > => {
-    type Failure = E | CustomConditionError | PermissionError.PermissionUnavailable
+  <R>(self: Condition<R>, options: {
+    readonly principal: unknown
+    readonly resource: unknown
+    readonly principalLabel?: string | undefined
+    readonly resourceLabel?: string | undefined
+  }): Effect.Effect<Explanation, CustomConditionError | PermissionError.PermissionUnavailable, R> => {
+    type Failure = CustomConditionError | PermissionError.PermissionUnavailable
     const ctx: FormatContext = {
       principal: options.principalLabel,
       resource: options.resourceLabel ?? "resource"
@@ -1695,8 +1502,8 @@ export const explain: {
     const both = (
       first: Operand<unknown>,
       second: Operand<unknown>,
-      f: (first: unknown, second: unknown) => Effect.Effect<Truth, Failure, R | R2>
-    ): Effect.Effect<Truth, Failure, R | R2> =>
+      f: (first: unknown, second: unknown) => Effect.Effect<Truth, Failure, R>
+    ): Effect.Effect<Truth, Failure, R> =>
       Effect.flatMap(
         resolve(first),
         (a) => isMissing(a) ? Effect.succeed(null) : Effect.flatMap(resolve(second), (b) => f(a, b))
@@ -1711,7 +1518,7 @@ export const explain: {
       expression: formatInline(condition, ctx),
       outcome: "skipped"
     })
-    const go = (condition: Condition<any>): Effect.Effect<Explanation, Failure, R | R2> => {
+    const go = (condition: Condition<any>): Effect.Effect<Explanation, Failure, R> => {
       switch (condition._tag) {
         case "Literal":
           return Effect.succeed(leaf(condition, condition.value))
@@ -1755,7 +1562,7 @@ export const explain: {
             const truths: Array<Truth> = []
             const children: Array<Explanation> = []
             const conditions = byCost(condition.conditions)
-            const loop = (index: number): Effect.Effect<Explanation, Failure, R | R2> =>
+            const loop = (index: number): Effect.Effect<Explanation, Failure, R> =>
               index === conditions.length ?
                 Effect.succeed({
                   kind: condition._tag,
@@ -1786,13 +1593,10 @@ export const explain: {
           })
         }
         case "Related": {
-          const { relation } = condition
+          const relation: Relation.Relation<R, any, any> = condition.relation
           return both(condition.subject, condition.object, (subject, object) => {
             if (isMissing(object)) return Effect.succeed(null)
-            if (options.related !== undefined) {
-              return options.related(relation, subject, object)
-            }
-            return Effect.flatMap(Relations, (store) => store.has(relation, subject, object)) as any
+            return Effect.flatMap(relation, (service) => service.has(subject, object))
           }).pipe(Effect.map((truth) => leaf(condition, truth)))
         }
         case "Custom":
@@ -2005,7 +1809,7 @@ export const simplify: {
             (subject) =>
               Effect.map(
                 substitute(condition.object),
-                (object) => make<Related>({ _tag: "Related", relation: condition.relation, subject, object })
+                (object) => make<Related<any>>({ _tag: "Related", relation: condition.relation, subject, object })
               )
           )
       }

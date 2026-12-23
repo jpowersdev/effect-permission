@@ -1,6 +1,6 @@
 import { SqliteClient } from "@effect/sql-sqlite-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Condition, Permission, Principal } from "@jpowersdev/effect-permission"
+import { Condition, Permission, Principal, Relation } from "@jpowersdev/effect-permission"
 import { PermissionSql } from "@jpowersdev/effect-permission-sql"
 import { Context, Deferred, Effect, Fiber, Layer, Schema } from "effect"
 import { Reactivity } from "effect/reactivity"
@@ -24,7 +24,7 @@ class CurrentPrincipal extends Context.Service<
   Principal.Principal<Member>
 >()("@jpowersdev/effect-permission-sql/test/PermissionSqlite.test/CurrentPrincipal") {}
 
-const UnitMembership = Condition.relation<string, string>("unit:member")
+class UnitMembership extends Relation.Service<UnitMembership, string, string>()("unit:member") {}
 
 class Policy
   extends Permission.Service<Policy>()("@jpowersdev/effect-permission-sql/test/PermissionSqlite.test/Policy", {

@@ -184,7 +184,7 @@ const collectRefs = (
   if (condition === undefined) return
   switch (condition._tag) {
     case "Related":
-      relations.push(condition.relation.name)
+      relations.push(condition.relation.identifier)
       return
     case "Custom":
       customChecks.push(condition.name)

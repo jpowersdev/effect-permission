@@ -5,7 +5,7 @@
   "type": "module",
   "license": "MIT",
   "author": "Jonathan Powers <jon@powers.dev>",
-  "description": "SQL query compiler and relation store for @jpowersdev/effect-permission",
+  "description": "SQL query compiler and relation lookups for @jpowersdev/effect-permission",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/jpowersdev/effect-permission.git",

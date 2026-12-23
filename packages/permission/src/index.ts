@@ -5,7 +5,8 @@
  * expression language rules are written in. `Permission` declares rules per
  * resource type and builds the application's typed `Policy` object.
  * `Authorizer` is the service that makes decisions, in process or through a
- * remote engine. `PermissionError` holds the errors checks fail with.
+ * remote engine. `Relation` declares facts that live elsewhere, such as
+ * memberships. `PermissionError` holds the errors checks fail with.
  * `PermissionMap` describes and formats declared rules for humans and tools.
  * `PermissionMiddleware` enforces rules at HttpApi endpoints and RPCs.
  *
@@ -56,3 +57,9 @@ export * as PermissionMiddleware from "./PermissionMiddleware.ts"
  * @since 0.1.0
  */
 export * as Principal from "./Principal.ts"
+
+/**
+ * @stability experimental
+ * @since 0.12.0
+ */
+export * as Relation from "./Relation.ts"

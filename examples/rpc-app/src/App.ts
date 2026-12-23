@@ -1,7 +1,7 @@
-import { Authorizer, PermissionMiddleware } from "@jpowersdev/effect-permission"
+import { PermissionMiddleware } from "@jpowersdev/effect-permission"
 import { Layer } from "effect"
 import { AuthorizeRpcMiddleware } from "./contracts/Middleware.ts"
-import { Policy } from "./contracts/Policy.ts"
+import { Policy, WorkspaceMembership } from "./contracts/Policy.ts"
 import { AppRpcs } from "./contracts/Rpcs.ts"
 import { ProjectsHandlersLive } from "./handlers/ProjectsHandlers.ts"
 import { ReleasesHandlersLive } from "./handlers/ReleasesHandlers.ts"
@@ -9,7 +9,7 @@ import { AuthenticatorLive, SessionRpcMiddlewareLive } from "./services/Authenti
 import { initialMemberships, WorkspaceStoreLive } from "./services/WorkspaceStore.ts"
 
 const PolicyLive = Policy.layer.pipe(
-  Layer.provide(Authorizer.layerRelationsMemory(initialMemberships))
+  Layer.provide(WorkspaceMembership.layerMemory(initialMemberships))
 )
 
 const AuthorizationLive = PermissionMiddleware.layer(AuthorizeRpcMiddleware, AppRpcs)

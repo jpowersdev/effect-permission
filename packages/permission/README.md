@@ -35,15 +35,16 @@ Each module can be imported from `@jpowersdev/effect-permission` or directly fro
 
 ## Modules at a glance
 
-| Module                                                              | Purpose                                                                                                                                                                                                                                                                   |
-| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`Principal`](#principal)                                           | The caller (authenticated user/service, guest, or system) with app-defined attributes, lazy lookups, and credential limits                                                                                                                                                |
-| [`Condition`](#condition)                                           | Inspectable expressions rules are written in (comparisons, combinators, relations, and custom effectful checks)                                                                                                                                                           |
-| [`Permission`](#permission)                                         | Resource (with optional tagged `views`), scoped, and capability rules plus the `Policy` `Context.Service` (`guard`, `require`, `authenticated`, `can`, `decide`, `explain`, `preflight`, `requirePreflight`, `allowed`, `requireAll`, `filter`, `watch`, `plan`, `limit`) |
-| [`Authorizer`](#authorizer)                                         | The decision service, relation stores, tracing spans, and test/custom engine layers                                                                                                                                                                                       |
-| [`PermissionError`](#permissionerror)                               | `Unauthenticated` (401), `PermissionDenied` (403), and `PermissionUnavailable` (503) schema errors                                                                                                                                                                        |
-| [`PermissionMap`](#printing-an-apps-permission-map-permissionsjson) | `Schema`-validated permission map introspection (`describe`, `format`) as text, Markdown, or `permissions.json`                                                                                                                                                           |
-| [`PermissionMiddleware`](#permissionmiddleware)                     | `HttpApi` and `Rpc` authorization middleware with startup coverage validation                                                                                                                                                                                             |
+| Module                                                              | Purpose                                                                                                                                                                                                                                                                                |
+| ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`Principal`](#principal)                                           | The caller (authenticated user/service, guest, or system) with app-defined attributes, lazy lookups, and credential limits                                                                                                                                                             |
+| [`Condition`](#condition)                                           | Inspectable expressions rules are written in (comparisons, combinators, relations, and custom effectful checks)                                                                                                                                                                        |
+| [`Permission`](#permission)                                         | Resource (with optional tagged `views`), scoped, and capability rules plus the `Policy` `Context.Service` (`guard`, `require`, `authenticated`, `can`, `decide`, `explain`, `preflight`, `requirePreflight`, `allowed`, `allowedOn`, `requireAll`, `filter`, `watch`, `plan`, `limit`) |
+| [`Relation`](#relations)                                            | Facts that live outside the principal and resource, such as memberships, each declared as its own service                                                                                                                                                                              |
+| [`Authorizer`](#authorizer)                                         | The decision service, tracing spans, and test/custom engine layers                                                                                                                                                                                                                     |
+| [`PermissionError`](#permissionerror)                               | `Unauthenticated` (401), `PermissionDenied` (403), and `PermissionUnavailable` (503) schema errors                                                                                                                                                                                     |
+| [`PermissionMap`](#printing-an-apps-permission-map-permissionsjson) | `Schema`-validated permission map introspection (`describe`, `format`) as text, Markdown, or `permissions.json`                                                                                                                                                                        |
+| [`PermissionMiddleware`](#permissionmiddleware)                     | `HttpApi` and `Rpc` authorization middleware with startup coverage validation                                                                                                                                                                                                          |
 
 ---
 
@@ -191,16 +192,18 @@ const canEdit = ({ principal, resource }: {
 
 ### Relations
 
-Declare named subject-to-object relationships with `Condition.relation` and check them in rules with `Condition.related`:
+Declare each subject-to-object relationship as its own service with `Relation.Service` and check it in rules with `Condition.related`:
 
 ```ts
-const WorkspaceMember = Condition.relation<string, string>("workspace:member")
+import { Relation } from "@jpowersdev/effect-permission"
+
+class WorkspaceMember extends Relation.Service<WorkspaceMember, string, string>()("workspace:member") {}
 
 // Inside a rule:
 // Condition.related(WorkspaceMember, principal.subject.id, resource.workspaceId)
 ```
 
-Relations decouple rule definitions from where membership facts live: provide facts in memory for tests or via a custom `Authorizer.Relations` store in production. Using `Condition.related` adds `Authorizer.Relations` to the condition's required services (`R`), so `Policy.layer` requires a relation store at compile time whenever any rule uses a relation.
+Rules only name the relation. Where its facts live is up to the layer you provide: see [Providing relations](#providing-relations). `Policy.layer` requires every relation its rules use, so forgetting one is a compile-time error.
 
 ### Custom effectful conditions
 
@@ -549,29 +552,23 @@ const AuditedPolicyLive = Authorizer.layer(Policy).pipe(
 
 Both wrappers delegate `check` to `explain` once when active, so relations and custom conditions are never evaluated twice.
 
-Methods that only ask a question (`can`, `filter`, `plan`, `preflight`, and `allowed`) aren't reported to `logDenials` or `tap`. See [What gets reported](https://jpowersdev.github.io/effect-permission/guides/maps-and-debugging/#what-gets-reported).
+Methods that only ask a question (`can`, `filter`, `plan`, `preflight`, `allowed`, and `allowedOn`) aren't reported to `logDenials` or `tap`. See [What gets reported](https://jpowersdev.github.io/effect-permission/guides/maps-and-debugging/#what-gets-reported).
 
-### Relation stores
+### Providing relations
 
-If your rules use `Condition.related`, provide an `Authorizer.Relations` store. Use `Authorizer.layerRelationsMemory` for tests and small apps, or provide a custom `RelationStore` layer backed by your database or cache:
+Each relation your rules use needs a layer. `layer` answers from your database or another service, and `layerMemory` answers from a fixed list for tests and small apps:
 
 ```ts
-import { Authorizer } from "@jpowersdev/effect-permission"
-import { Effect, Layer } from "effect"
+const WorkspaceMemberLive = WorkspaceMember.layer((userId, workspaceId) =>
+  WorkspacesRepo.use((workspaces) => workspaces.isMember(userId, workspaceId))
+)
 
-// In-memory store for tests
-const TestRelations = Authorizer.layerRelationsMemory([
-  WorkspaceMember.of("user_1", "ws_1")
-])
+const WorkspaceMemberTest = WorkspaceMember.layerMemory([["user_1", "ws_1"]])
 
-// Custom store backed by your own service
-const CustomRelations = Layer.succeed(Authorizer.Relations, {
-  has: (relation, subject, object) =>
-    Effect.succeed(relation.name === "workspace:member" && subject === "user_1" && object === "ws_1")
-})
+const PolicyLive = Policy.layer.pipe(Layer.provide(WorkspaceMemberLive))
 ```
 
-Rules that do not use `Condition.related` do not require `Authorizer.Relations`. When any rule does use `Condition.related`, `Authorizer.Relations` is tracked in `Policy.layer`'s service requirements (`R`) so forgetting to provide it is a compile-time error.
+The lookup gets the subject and object types the relation declares, and services it needs become requirements of the layer. A failed lookup is logged and becomes `PermissionUnavailable`, never an allow or a deny.
 
 ### Test layers and custom engines
 
@@ -603,11 +600,11 @@ const RemotePolicy = Layer.succeed(Authorizer.Authorizer, {
 
 Permission failures are `Schema.TaggedError` classes with HTTP status codes and OpenAPI identifiers:
 
-| Error                                   | Status | Fields               | Meaning                                                                            |
-| --------------------------------------- | ------ | -------------------- | ---------------------------------------------------------------------------------- |
-| `PermissionError.Unauthenticated`       | `401`  | `{ action? }`        | Caller is `Principal.guest` (or `Principal.system` in `policy.authenticated`)      |
-| `PermissionError.PermissionDenied`      | `403`  | `{ action, reason }` | Caller is signed in, denied by `"NoPermission"`, `"Forbidden"`, or `"Limit"`       |
-| `PermissionError.PermissionUnavailable` | `503`  | `{}`                 | Decision could not be made (lazy load, relation store, or custom condition failed) |
+| Error                                   | Status | Fields               | Meaning                                                                             |
+| --------------------------------------- | ------ | -------------------- | ----------------------------------------------------------------------------------- |
+| `PermissionError.Unauthenticated`       | `401`  | `{ action? }`        | Caller is `Principal.guest` (or `Principal.system` in `policy.authenticated`)       |
+| `PermissionError.PermissionDenied`      | `403`  | `{ action, reason }` | Caller is signed in, denied by `"NoPermission"`, `"Forbidden"`, or `"Limit"`        |
+| `PermissionError.PermissionUnavailable` | `503`  | `{}`                 | Decision could not be made (lazy load, relation lookup, or custom condition failed) |
 
 `PermissionMiddleware.HttpApi` and `PermissionMiddleware.Rpc` wire these error schemas onto your middleware automatically (preserving `401`, `403`, and `503` HTTP status codes). `PermissionError.PermissionError` is also exported as a single `Schema.Union` for places that take one error schema (such as individual RPC definitions).
 
@@ -812,13 +809,13 @@ const ConnectionRules = Permission.resource(
 
 Because `Condition.simplify` folds `Condition.contains([], conn.id)` to `Condition.never`, `PermissionMiddleware` rejects a viewer-only caller's `update` requests (`admin: []`) at the route boundary with `403` before the handler loads anything, while super-admins short-circuit before `rolesByConnection` is ever loaded.
 
-### 3. Large or dynamic tenant memberships (`Condition.relation`)
+### 3. Large or dynamic tenant memberships (`Relation.Service`)
 
-If a user can belong to too many tenants to load into an array on `Principal`, declare per-role relations instead and answer lookups through `Authorizer.Relations`:
+If a user can belong to too many tenants to load into an array on `Principal`, declare a relation per role instead and look them up on demand:
 
 ```ts
-const ConnectionAdmin = Condition.relation<UserId, ConnectionId>("connection:admin")
-const ConnectionViewer = Condition.relation<UserId, ConnectionId>("connection:viewer")
+class ConnectionAdmin extends Relation.Service<ConnectionAdmin, UserId, ConnectionId>()("connection:admin") {}
+class ConnectionViewer extends Relation.Service<ConnectionViewer, UserId, ConnectionId>()("connection:viewer") {}
 
 // Inside `Permission.resource`:
 // update: Condition.related(ConnectionAdmin, principal.subject.id, conn.id)

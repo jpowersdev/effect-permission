@@ -1,8 +1,8 @@
 # @jpowersdev/effect-permission-sql
 
-SQL query compiler and relation store for [`@jpowersdev/effect-permission`](https://github.com/jpowersdev/effect-permission/tree/main/packages/permission).
+SQL query compiler and relation lookups for [`@jpowersdev/effect-permission`](https://github.com/jpowersdev/effect-permission/tree/main/packages/permission).
 
-Compiles simplified `Condition` plans into parameterized `effect/sql` `Statement.Fragment` `WHERE` clauses and answers `Authorizer.Relations` lookups from SQL tables with automatic request batching.
+Compiles simplified `Condition` plans into parameterized `effect/sql` `Statement.Fragment` `WHERE` clauses and answers relation lookups from SQL tables with automatic request batching.
 
 ## Status
 

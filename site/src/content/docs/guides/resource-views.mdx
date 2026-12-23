@@ -54,7 +54,7 @@ Every view schema must expose `fields` and `make`, declare a required single-lit
 Attach `views` to an action inside `Permission.resource` or `Permission.scoped`:
 
 ```ts
-import { Condition, Permission, type Principal } from "@jpowersdev/effect-permission"
+import { Condition, Permission, type Principal, Relation } from "@jpowersdev/effect-permission"
 import { Context, Schema } from "effect"
 import { Patient, PatientBilling, PatientClinical, PatientSummary } from "./schemas.ts"
 
@@ -69,7 +69,7 @@ class StaffPrincipal extends Context.Service<
   Principal.Principal<StaffAttributes>
 >()("app/StaffPrincipal") {}
 
-const TreatingProvider = Condition.relation<string, string>("patient:treating")
+class TreatingProvider extends Relation.Service<TreatingProvider, string, string>()("patient:treating") {}
 
 const HospitalPermission = Permission.scoped(
   StaffPrincipal,
