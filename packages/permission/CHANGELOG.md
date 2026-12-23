@@ -1,5 +1,15 @@
 # @jpowersdev/effect-permission
 
+## 0.8.0
+
+### Minor Changes
+
+- [#22](https://github.com/jpowersdev/effect-permission/pull/22) [`dcfa946`](https://github.com/jpowersdev/effect-permission/commit/dcfa9461af9a460f8bdea0ae63a8e59fa2dc78ba) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Add `policy.requirePreflight`
+  
+  `policy.requirePreflight(action)` fails with `Unauthenticated` or `PermissionDenied` when the principal could never perform the action, where `policy.preflight` returns `false`. Use it with `policy.watch` to end a stream that covers many resources.
+  
+  `Permission.Shape` has a new method, so hand-written implementations of it need it too.
+
 ## 0.7.0
 
 ### Minor Changes
