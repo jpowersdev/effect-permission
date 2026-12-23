@@ -344,7 +344,7 @@ const makeDocumentService = Effect.gen(function*() {
 
   const handler = Effect.gen(function*() {
     // Resolve the signed-in principal in a handler (rejects guests & system with Unauthenticated)
-    const caller = yield* policy.authenticated("documents:read")
+    const caller = yield* policy.authenticated
 
     // 3. Boolean / decision / explanation checks (never fail on deny)
     const mayEdit = yield* policy.can("documents:edit", doc)

@@ -498,7 +498,7 @@ describe("PermissionMiddleware", () => {
     it.effect("works when Policy is supplied as a structural stub", () =>
       Effect.gen(function*() {
         const stubPolicy: Policy["Service"] = {
-          authenticated: () => Effect.fail(PermissionError.Unauthenticated.make({})),
+          authenticated: Effect.fail(PermissionError.Unauthenticated.make({})),
           can: (() => Effect.succeed(false)) as any,
           decide: ((action: string) => Effect.succeed(Authorizer.deny(action, "NoPermission"))) as any,
           explain: ((action: string) =>

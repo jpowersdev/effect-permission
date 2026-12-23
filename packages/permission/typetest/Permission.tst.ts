@@ -314,7 +314,7 @@ describe("Policy", () => {
     expect(Effect.succeed(post).pipe(Effect.flatMap(policy.require("posts:read")))).type.toBe<
       Effect.Effect<Permission.Authorized<"posts:read", Post>, PermissionError.PermissionError, CurrentPrincipal>
     >()
-    expect(policy.authenticated("posts:read")).type.toBe<
+    expect(policy.authenticated).type.toBe<
       Effect.Effect<
         Principal.Authenticated<Member, ProfileId>,
         PermissionError.Unauthenticated,

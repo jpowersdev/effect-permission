@@ -14,7 +14,7 @@ export const ReleasesHandlersLive = ReleasesRpcs.toLayer(
 
       CreateRelease: ({ projectId, version }) =>
         Effect.gen(function*() {
-          const caller = yield* policy.authenticated("releases:create")
+          const caller = yield* policy.authenticated
           const project = yield* store.getProject(projectId).pipe(Effect.flatMap(policy.require("projects:read")))
           const id = yield* store.nextReleaseId
           const draft = ReleaseRequest.make({

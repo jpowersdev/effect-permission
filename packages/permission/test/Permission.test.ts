@@ -150,25 +150,18 @@ describe("Permission", () => {
     it.effect("resolves the authenticated principal and rejects guests via authenticated", () =>
       Effect.gen(function*() {
         const policy = yield* Policy
-        const authed = yield* policy.authenticated().pipe(as(nurse))
+        const authed = yield* policy.authenticated.pipe(as(nurse))
         assert.strictEqual(authed.subject.id, "p-nurse")
 
-        const guestNoAction = yield* Effect.flip(policy.authenticated().pipe(as(Principal.guest)))
-        assert.strictEqual(guestNoAction._tag, "Unauthenticated")
-        assert.isUndefined(guestNoAction.action)
-        const encoded = yield* Schema.encodeEffect(PermissionError.Unauthenticated)(guestNoAction)
+        const guestErr = yield* Effect.flip(policy.authenticated.pipe(as(Principal.guest)))
+        assert.strictEqual(guestErr._tag, "Unauthenticated")
+        assert.isUndefined(guestErr.action)
+        const encoded = yield* Schema.encodeEffect(PermissionError.Unauthenticated)(guestErr)
         assert.deepStrictEqual(encoded, { _tag: "Unauthenticated" })
         assert.isFalse("action" in encoded)
 
-        const guestErr = yield* Effect.flip(policy.authenticated("units:read").pipe(as(Principal.guest)))
-        assert.strictEqual(guestErr._tag, "Unauthenticated")
-        assert.strictEqual(guestErr.action, "units:read")
-
-        const systemErr = yield* Effect.flip(
-          policy.authenticated("units:read").pipe(as(Principal.system("cron")))
-        )
+        const systemErr = yield* Effect.flip(policy.authenticated.pipe(as(Principal.system("cron"))))
         assert.strictEqual(systemErr._tag, "Unauthenticated")
-        assert.strictEqual(systemErr.action, "units:read")
       }).pipe(Effect.provide(TestLayer)))
 
     it.effect("supports sharing principal predicates via Principal.refs", () =>

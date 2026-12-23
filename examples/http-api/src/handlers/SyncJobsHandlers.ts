@@ -21,7 +21,7 @@ export const SyncJobsHandlersLive = HttpApiBuilder.group(
         )
         .handle("trigger", ({ payload }) =>
           Effect.gen(function*() {
-            const caller = yield* policy.authenticated("sync-jobs:trigger")
+            const caller = yield* policy.authenticated
             const connection = yield* store.getConnection(payload.connectionId)
             yield* policy.require("connections:read", connection)
             const id = yield* store.nextSyncJobId
