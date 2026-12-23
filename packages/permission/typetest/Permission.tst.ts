@@ -598,18 +598,6 @@ describe("Condition combinators", () => {
     // @ts-expect-error Property 'ProfileId' is missing
     Condition.contains(brandedRefs.principal.allowedProfiles, brandedRefs.resource.tenantId)
 
-    // Relation resolvers get the relation's types and pass their services on
-    const Membership = Condition.relation<ProfileId, TenantId>("typetest:member")
-    const RelationsLayer = Authorizer.layerRelations([
-      Membership.resolve((subject, object) => {
-        expect(subject).type.toBe<ProfileId>()
-        expect(object).type.toBe<TenantId>()
-        return Effect.flatMap(SvcA, (svc) => svc.ok)
-      }),
-      Condition.relation<string, string>("typetest:other").resolve(() => Effect.flatMap(SvcB, (svc) => svc.ok))
-    ])
-    expect(RelationsLayer).type.toBe<Layer.Layer<Authorizer.Relations, never, SvcA | SvcB>>()
-
     // Permission.scoped object rules do not leak `any` into services when mixing Ref<boolean>
     const Authored = Schema.Struct({ authorId: ProfileId })
     const PureScoped = Permission.scoped(CurrentPrincipal, Authored, ({ principal: p, resource: r }) => ({

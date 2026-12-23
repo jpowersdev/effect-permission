@@ -44,7 +44,7 @@ import type * as Types from "effect/Types"
 import type * as Authorizer from "./Authorizer.ts"
 import * as InternalRef from "./internal/ref.ts"
 import { RelationsKey } from "./internal/relations.ts"
-import * as PermissionError from "./PermissionError.ts"
+import type * as PermissionError from "./PermissionError.ts"
 import * as Principal from "./Principal.ts"
 
 const TypeId = "~@jpowersdev/effect-permission/Condition" as const
@@ -210,17 +210,6 @@ export interface Relation<in out Subject, in out Object> {
    * tests.
    */
   of(subject: Subject, object: Object): RelationTuple
-  /**
-   * Answers this relation with a lookup, for `Authorizer.layerRelations`.
-   *
-   * **Details**
-   *
-   * A failure is logged and becomes `PermissionUnavailable`, never an allow or
-   * a deny.
-   */
-  resolve<E, R>(
-    has: (subject: Subject, object: Object) => Effect.Effect<boolean, E, R>
-  ): RelationResolver<R>
 }
 
 /**
@@ -234,22 +223,6 @@ export interface RelationTuple {
   readonly relation: Relation<any, any>
   readonly subject: unknown
   readonly object: unknown
-}
-
-/**
- * How to answer lookups of one {@link Relation}, created by its `resolve`
- * method.
- *
- * @stability experimental
- * @category models
- * @since 0.11.0
- */
-export interface RelationResolver<out R = never> {
-  readonly relation: Relation<any, any>
-  readonly has: (
-    subject: unknown,
-    object: unknown
-  ) => Effect.Effect<boolean, PermissionError.PermissionUnavailable, R>
 }
 
 // `Authorizer.Relations`, looked up by key: importing the class would be a
@@ -276,19 +249,7 @@ export const relation = <Subject, Object>(name: string): Relation<Subject, Objec
   const self: Relation<Subject, Object> = {
     [RelationTypeId]: { _Subject: (_) => _, _Object: (_) => _ },
     name,
-    of: (subject, object) => ({ relation: self, subject, object }),
-    resolve: (has) => ({
-      relation: self,
-      has: (subject, object) =>
-        // Subjects and objects of this relation, as `related` only accepts those
-        has(subject as Subject, object as Object).pipe(
-          Effect.catch((error) =>
-            Effect.logWarning(`Relation "${name}" lookup failed`, error).pipe(
-              Effect.andThen(Effect.fail(PermissionError.PermissionUnavailable.make({})))
-            )
-          )
-        )
-    })
+    of: (subject, object) => ({ relation: self, subject, object })
   }
   return self
 }

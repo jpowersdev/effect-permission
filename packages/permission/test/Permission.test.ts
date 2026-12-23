@@ -7,7 +7,7 @@ import {
   PermissionMap,
   Principal
 } from "@jpowersdev/effect-permission"
-import { Context, Effect, Exit, Fiber, Layer, Logger, pipe, Queue, References, Schema, Stream } from "effect"
+import { Context, Effect, Fiber, Layer, Logger, pipe, Queue, References, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import {
   admin,
@@ -19,7 +19,6 @@ import {
   Policy,
   swap,
   Unit,
-  UnitMembership,
   units
 } from "./utils.ts"
 
@@ -323,57 +322,6 @@ describe("Permission", () => {
         assert.strictEqual(nurseUpdate, "PermissionDenied:NoPermission")
         assert.strictEqual(guestRead, "Unauthenticated")
       }).pipe(Effect.provide(TestLayer)))
-  })
-
-  describe("layerRelations", () => {
-    const readSecondUnit = Policy.use((policy) => policy.can("units:read", units[1]).pipe(as(nurse)))
-
-    it.effect("answers a relation with its resolver, using the layer's services", () =>
-      Effect.gen(function*() {
-        const Members = Context.Reference<ReadonlyArray<string>>("test/Members", { defaultValue: () => [] })
-        const relations = Authorizer.layerRelations([
-          UnitMembership.resolve((subject, unit) =>
-            Effect.map(Members, (members) => members.includes(`${subject}@${unit}`))
-          )
-        ])
-        const can = (members: ReadonlyArray<string>) =>
-          readSecondUnit.pipe(
-            Effect.provide(Policy.layer.pipe(
-              Layer.provide(relations),
-              Layer.provide(Layer.succeed(Members, members))
-            ))
-          )
-        const member = yield* can(["p-nurse@u-2"])
-        const stranger = yield* can([])
-        assert.isTrue(member)
-        assert.isFalse(stranger)
-      }))
-
-    it.effect("turns a failed lookup into PermissionUnavailable", () =>
-      Effect.gen(function*() {
-        const relations = Authorizer.layerRelations([
-          UnitMembership.resolve(() => Effect.fail("database down"))
-        ])
-        const error = yield* readSecondUnit.pipe(
-          Effect.provide(Policy.layer.pipe(Layer.provide(relations))),
-          Effect.flip
-        )
-        assert.strictEqual(error._tag, "PermissionUnavailable")
-      }))
-
-    it.effect("dies on a relation with no resolver", () =>
-      Effect.gen(function*() {
-        const exit = yield* readSecondUnit.pipe(
-          Effect.provide(Policy.layer.pipe(Layer.provide(Authorizer.layerRelations([])))),
-          Effect.exit
-        )
-        assert.isTrue(Exit.hasDies(exit))
-      }))
-
-    it("rejects two resolvers for one relation", () => {
-      const resolver = UnitMembership.resolve(() => Effect.succeed(true))
-      assert.throws(() => Authorizer.layerRelations([resolver, resolver]), /"unit:member" is resolved twice/)
-    })
   })
 
   describe("guard", () => {
