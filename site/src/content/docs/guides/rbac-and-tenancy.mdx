@@ -107,7 +107,7 @@ const WorkspaceRules = Permission.resource(
 
 ## 4. Large or dynamic tenant memberships (`Condition.relation`)
 
-If a user can belong to hundreds or thousands of tenants (too large to load into an array on `Principal`), model each role as a `Condition.relation` and answer lookups on demand through `Authorizer.Relations`:
+If a user can belong to hundreds or thousands of tenants (too large to load into an array on `Principal`), model each role as a `Condition.relation` and answer lookups on demand with `Authorizer.layerRelations`:
 
 ```ts
 const WorkspaceAdmin = Condition.relation<UserId, WorkspaceId>("workspace:admin")
@@ -132,4 +132,4 @@ const WorkspaceRules = Permission.resource(
 | Global roles | `Condition.eq(principal.attributes.role, ...)` or `Condition.contains(principal.attributes.roles, "admin")` |
 | One active tenant per request | `Permission.scoped` on a shared `{ tenantId }` schema |
 | Multiple tenants per request (small set) | `Principal.lazy` role buckets + `Condition.oneOf` |
-| Many or highly dynamic memberships | Per-role `Condition.relation` + `Authorizer.Relations` store |
+| Many or highly dynamic memberships | Per-role `Condition.relation` + `Authorizer.layerRelations` |

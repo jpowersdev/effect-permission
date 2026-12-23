@@ -198,23 +198,25 @@ const WorkspaceRules = Permission.resource(
 )
 ```
 
-Using `Condition.related` adds `Authorizer.Relations` to `Policy.layer`'s service requirements (`R`). Provide an in-memory store in tests or your own database-backed `RelationStore` in production:
+Using `Condition.related` adds `Authorizer.Relations` to `Policy.layer`'s service requirements (`R`). Use `Authorizer.layerRelationsMemory` in tests and `Authorizer.layerRelations` in production:
 
 ```ts
 import { Authorizer } from "@jpowersdev/effect-permission"
-import { Layer } from "effect"
+import { Effect, Layer } from "effect"
 
 // In-memory store for tests
 const TestRelations = Authorizer.layerRelationsMemory([
   WorkspaceMember.of("usr_1", "ws_1")
 ])
 
-// Database-backed store in production
-const LiveRelations = Layer.succeed(Authorizer.Relations, {
-  has: (relation, subject, object) =>
-    membershipRepo.exists(relation.name, String(subject), String(object))
-})
+// Answers from your own service in production
+const RelationsLive = Layer.unwrap(Effect.map(WorkspacesRepo, (workspaces) =>
+  Authorizer.layerRelations([
+    WorkspaceMember.resolve((userId, workspaceId) => workspaces.isMember(userId, workspaceId))
+  ])))
 ```
+
+Each lookup gets the subject and object types its relation declares. A failed lookup is logged and becomes `PermissionUnavailable`. Looking up a relation with no resolver is a defect, so a forgotten one doesn't look like "not a member".
 
 ## Escape hatch: effectful `custom` checks
 

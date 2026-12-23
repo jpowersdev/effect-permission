@@ -7,7 +7,7 @@ import {
   PermissionMap,
   Principal
 } from "@jpowersdev/effect-permission"
-import { Context, Effect, Fiber, Layer, Logger, pipe, Queue, References, Schema, Stream } from "effect"
+import { Context, Effect, Exit, Fiber, Layer, Logger, pipe, Queue, References, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import {
   admin,
@@ -19,6 +19,7 @@ import {
   Policy,
   swap,
   Unit,
+  UnitMembership,
   units
 } from "./utils.ts"
 
@@ -286,6 +287,22 @@ describe("Permission", () => {
         assert.deepStrictEqual(forGuest, [])
       }).pipe(Effect.provide(TestLayer)))
 
+    it.effect("lists the actions a principal may perform on one resource", () =>
+      Effect.gen(function*() {
+        const policy = yield* Policy
+        const pending = swap({ status: "pending" })
+        const accepted = swap({ status: "accepted" })
+        const recipient = yield* policy.allowedOn("swaps", pending).pipe(as(nurse))
+        const approver = yield* Effect.succeed(accepted).pipe(
+          Effect.flatMap(policy.allowedOn("swaps")),
+          as(manager)
+        )
+        const guest = yield* policy.allowedOn("swaps", pending).pipe(as(Principal.guest))
+        assert.deepStrictEqual(recipient, ["swaps:read", "swaps:accept"])
+        assert.deepStrictEqual(approver, ["swaps:read", "swaps:approve"])
+        assert.deepStrictEqual(guest, [])
+      }).pipe(Effect.provide(TestLayer)))
+
     it("exposes the declared action names as a schema, without aliases", () => {
       assert.deepStrictEqual(Policy.ActionName.literals, [
         "units:read",
@@ -306,6 +323,57 @@ describe("Permission", () => {
         assert.strictEqual(nurseUpdate, "PermissionDenied:NoPermission")
         assert.strictEqual(guestRead, "Unauthenticated")
       }).pipe(Effect.provide(TestLayer)))
+  })
+
+  describe("layerRelations", () => {
+    const readSecondUnit = Policy.use((policy) => policy.can("units:read", units[1]).pipe(as(nurse)))
+
+    it.effect("answers a relation with its resolver, using the layer's services", () =>
+      Effect.gen(function*() {
+        const Members = Context.Reference<ReadonlyArray<string>>("test/Members", { defaultValue: () => [] })
+        const relations = Authorizer.layerRelations([
+          UnitMembership.resolve((subject, unit) =>
+            Effect.map(Members, (members) => members.includes(`${subject}@${unit}`))
+          )
+        ])
+        const can = (members: ReadonlyArray<string>) =>
+          readSecondUnit.pipe(
+            Effect.provide(Policy.layer.pipe(
+              Layer.provide(relations),
+              Layer.provide(Layer.succeed(Members, members))
+            ))
+          )
+        const member = yield* can(["p-nurse@u-2"])
+        const stranger = yield* can([])
+        assert.isTrue(member)
+        assert.isFalse(stranger)
+      }))
+
+    it.effect("turns a failed lookup into PermissionUnavailable", () =>
+      Effect.gen(function*() {
+        const relations = Authorizer.layerRelations([
+          UnitMembership.resolve(() => Effect.fail("database down"))
+        ])
+        const error = yield* readSecondUnit.pipe(
+          Effect.provide(Policy.layer.pipe(Layer.provide(relations))),
+          Effect.flip
+        )
+        assert.strictEqual(error._tag, "PermissionUnavailable")
+      }))
+
+    it.effect("dies on a relation with no resolver", () =>
+      Effect.gen(function*() {
+        const exit = yield* readSecondUnit.pipe(
+          Effect.provide(Policy.layer.pipe(Layer.provide(Authorizer.layerRelations([])))),
+          Effect.exit
+        )
+        assert.isTrue(Exit.hasDies(exit))
+      }))
+
+    it("rejects two resolvers for one relation", () => {
+      const resolver = UnitMembership.resolve(() => Effect.succeed(true))
+      assert.throws(() => Authorizer.layerRelations([resolver, resolver]), /"unit:member" is resolved twice/)
+    })
   })
 
   describe("guard", () => {
@@ -846,6 +914,23 @@ describe("Permission", () => {
         /except lists "units:raed"/
       )
     })
+
+    it.effect("Permission.forbid matches except keys when the resource name contains a colon", () =>
+      Effect.gen(function*() {
+        const { attributes: caller } = Principal.refs(CurrentPrincipal)
+        class ColonPolicy extends Permission.Service<ColonPolicy>()("test/ColonPolicy", {
+          principal: CurrentPrincipal,
+          rules: [
+            Permission.resource(CurrentPrincipal, "org:units", Unit, () => ({
+              read: Condition.always,
+              update: Condition.always
+            })).pipe(Permission.forbid(caller.managesUnits, { except: ["read"] }))
+          ]
+        }) {}
+        const policy = yield* ColonPolicy.use((p) => Effect.succeed(p)).pipe(Effect.provide(ColonPolicy.layer))
+        const allowed = yield* policy.allowedOn("org:units", units[0]).pipe(as(manager))
+        assert.deepStrictEqual(allowed, ["org:units:read"])
+      }))
 
     it.effect("supports per-tenant roles across multiple tenants with lazy role buckets", () =>
       Effect.gen(function*() {

@@ -200,7 +200,7 @@ const WorkspaceMember = Condition.relation<string, string>("workspace:member")
 // Condition.related(WorkspaceMember, principal.subject.id, resource.workspaceId)
 ```
 
-Relations decouple rule definitions from where membership facts live: provide facts in memory for tests or via a custom `Authorizer.Relations` store in production. Using `Condition.related` adds `Authorizer.Relations` to the condition's required services (`R`), so `Policy.layer` requires a relation store at compile time whenever any rule uses a relation.
+Relations decouple rule definitions from where membership facts live: provide facts in memory for tests, or with `Authorizer.layerRelations` in production. Using `Condition.related` adds `Authorizer.Relations` to the condition's required services (`R`), so `Policy.layer` requires a relation store at compile time whenever any rule uses a relation.
 
 ### Custom effectful conditions
 
@@ -405,6 +405,12 @@ const getPermissions = policy.allowed.pipe(
 
 Each action passes the same check as `policy.preflight`, so a listed action may still be denied on a particular record. Keep checking each request on the server.
 
+To show which buttons work on one record, send `policy.allowedOn` along with it. It lists only the actions the caller may perform on that record:
+
+```ts
+const allowed = yield * policy.allowedOn("documents", doc) // ["documents:read", "documents:edit"]
+```
+
 ### Ending long-lived streams when access is revoked
 
 A stream checks permissions when it opens, and its principal keeps the lazy attributes it loaded, so a caller who loses access keeps receiving events. `policy.watch` repeats a check with a principal it builds again each time, and fails once the check does. Pass it to `Stream.interruptWhen` to end the stream with that error:
@@ -547,7 +553,7 @@ Methods that only ask a question (`can`, `filter`, `plan`, `preflight`, and `all
 
 ### Relation stores
 
-If your rules use `Condition.related`, provide an `Authorizer.Relations` store. Use `Authorizer.layerRelationsMemory` for tests and small apps, or provide a custom `RelationStore` layer backed by your database or cache:
+If your rules use `Condition.related`, provide an `Authorizer.Relations` store. Use `Authorizer.layerRelationsMemory` for tests and small apps, and `Authorizer.layerRelations` to answer from your database or cache:
 
 ```ts
 import { Authorizer } from "@jpowersdev/effect-permission"
@@ -558,12 +564,14 @@ const TestRelations = Authorizer.layerRelationsMemory([
   WorkspaceMember.of("user_1", "ws_1")
 ])
 
-// Custom store backed by your own service
-const CustomRelations = Layer.succeed(Authorizer.Relations, {
-  has: (relation, subject, object) =>
-    Effect.succeed(relation.name === "workspace:member" && subject === "user_1" && object === "ws_1")
-})
+// Answers from your own service in production
+const RelationsLive = Layer.unwrap(Effect.map(WorkspacesRepo, (workspaces) =>
+  Authorizer.layerRelations([
+    WorkspaceMember.resolve((userId, workspaceId) => workspaces.isMember(userId, workspaceId))
+  ])))
 ```
+
+Each lookup gets the subject and object types its relation declares. A failed lookup is logged and becomes `PermissionUnavailable`. Looking up a relation with no resolver is a defect, so a forgotten one doesn't look like "not a member".
 
 Rules that do not use `Condition.related` do not require `Authorizer.Relations`. When any rule does use `Condition.related`, `Authorizer.Relations` is tracked in `Policy.layer`'s service requirements (`R`) so forgetting to provide it is a compile-time error.
 
@@ -808,7 +816,7 @@ Because `Condition.simplify` folds `Condition.contains([], conn.id)` to `Conditi
 
 ### 3. Large or dynamic tenant memberships (`Condition.relation`)
 
-If a user can belong to too many tenants to load into an array on `Principal`, declare per-role relations instead and answer lookups through `Authorizer.Relations`:
+If a user can belong to too many tenants to load into an array on `Principal`, declare per-role relations instead and answer lookups with `Authorizer.layerRelations`:
 
 ```ts
 const ConnectionAdmin = Condition.relation<UserId, ConnectionId>("connection:admin")

@@ -376,8 +376,8 @@ export interface RelationStore {
  *
  * **Details**
  *
- * Provide one with {@link layerRelationsMemory} or your own database-backed
- * store. Rules that do not use `Condition.related` do not require this service.
+ * Provide one with {@link layerRelations}, or {@link layerRelationsMemory} in
+ * tests. Rules that do not use `Condition.related` do not require this service.
  *
  * @stability experimental
  * @category services
@@ -387,6 +387,64 @@ export class Relations extends Context.Service<Relations, RelationStore>()(
   // @effect-diagnostics-next-line deterministicKeys:off
   RelationsKey
 ) {}
+
+/**
+ * Provides a relation store that answers each relation with its own lookup,
+ * such as a database query.
+ *
+ * **Details**
+ *
+ * - Lookups receive the subject and object types the relation declares.
+ * - A failed lookup is logged and becomes `PermissionUnavailable`.
+ * - Looking up a relation that has no resolver is a defect, and so is listing
+ *   one twice.
+ *
+ * **Example** (Answering a relation from a service)
+ *
+ * ```ts
+ * import { Context, Effect, Layer } from "effect"
+ * import { Authorizer, Condition } from "@jpowersdev/effect-permission"
+ *
+ * const UnitMembership = Condition.relation<string, string>("unit:member")
+ *
+ * class UnitsRepo extends Context.Service<UnitsRepo, {
+ *   readonly isMember: (staffId: string, unitId: string) => Effect.Effect<boolean>
+ * }>()("app/UnitsRepo") {}
+ *
+ * const RelationsLive = Layer.unwrap(Effect.map(UnitsRepo, (units) =>
+ *   Authorizer.layerRelations([
+ *     UnitMembership.resolve((staffId, unitId) => units.isMember(staffId, unitId))
+ *   ])))
+ * ```
+ *
+ * @see {@link layerRelationsMemory}
+ * @stability experimental
+ * @category layers
+ * @since 0.11.0
+ */
+export const layerRelations = <const Resolvers extends ReadonlyArray<Condition.RelationResolver<any>>>(
+  resolvers: Resolvers
+): Layer.Layer<Relations, never, Effect.Services<ReturnType<Resolvers[number]["has"]>>> => {
+  type R = Effect.Services<ReturnType<Resolvers[number]["has"]>>
+  const byRelation = new Map<Condition.Relation<any, any>, Condition.RelationResolver<R>["has"]>()
+  for (const { has, relation } of resolvers) {
+    if (byRelation.has(relation)) {
+      throw new Error(`Authorizer.layerRelations: "${relation.name}" is resolved twice`)
+    }
+    byRelation.set(relation, has)
+  }
+  return Effect.context<R>().pipe(
+    Effect.map((context) => ({
+      has: (relation: Condition.Relation<any, any>, subject: unknown, object: unknown) => {
+        const has = byRelation.get(relation)
+        return has === undefined
+          ? Effect.die(new Error(`Authorizer.layerRelations: no resolver for relation "${relation.name}"`))
+          : Effect.provideContext(has(subject, object), context)
+      }
+    })),
+    Layer.effect(Relations)
+  )
+}
 
 /**
  * Provides a relation store that holds a fixed set of facts in memory, for

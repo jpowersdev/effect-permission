@@ -287,7 +287,7 @@ describe("rules", () => {
     }))
     Permission.Service<any>()("typetest/WrongPrincipal", {
       principal: CurrentPrincipal,
-      // @ts-expect-error Type 'ResourceRules<Member, string, typeof Note, "other:read", never, {}>' is not assignable to type 'RulesFor<Member, string & Brand<"ProfileId">>'
+      // @ts-expect-error Type 'ResourceRules<Member, string, typeof Note, "other:read", never, {}, "other">' is not assignable to type 'RulesFor<Member, string & Brand<"ProfileId">>'
       rules: [OtherRules]
     })
   })
@@ -352,6 +352,15 @@ describe("Policy", () => {
     expect(policy.preflight("posts:read")).type.toBe<
       Effect.Effect<boolean, PermissionError.PermissionUnavailable, CurrentPrincipal>
     >()
+    expect(policy.allowedOn("posts", post)).type.toBe<
+      Effect.Effect<
+        ReadonlyArray<Permission.ActionsOf<typeof PostRules>>,
+        PermissionError.PermissionUnavailable,
+        CurrentPrincipal
+      >
+    >()
+    // @ts-expect-error Argument of type '"ops"' is not assignable to parameter of type '"posts" | "notes"'
+    policy.allowedOn("ops", post)
     expect(policy.allowed).type.toBe<
       Effect.Effect<
         ReadonlyArray<Permission.ActionsOf<typeof PostRules | typeof NoteRules | typeof OpsRules>>,
@@ -588,6 +597,18 @@ describe("Condition combinators", () => {
     expect(Condition.contains(brandedRefs.principal.roles, "admin")).type.toBe<Condition.Condition<never>>()
     // @ts-expect-error Property 'ProfileId' is missing
     Condition.contains(brandedRefs.principal.allowedProfiles, brandedRefs.resource.tenantId)
+
+    // Relation resolvers get the relation's types and pass their services on
+    const Membership = Condition.relation<ProfileId, TenantId>("typetest:member")
+    const RelationsLayer = Authorizer.layerRelations([
+      Membership.resolve((subject, object) => {
+        expect(subject).type.toBe<ProfileId>()
+        expect(object).type.toBe<TenantId>()
+        return Effect.flatMap(SvcA, (svc) => svc.ok)
+      }),
+      Condition.relation<string, string>("typetest:other").resolve(() => Effect.flatMap(SvcB, (svc) => svc.ok))
+    ])
+    expect(RelationsLayer).type.toBe<Layer.Layer<Authorizer.Relations, never, SvcA | SvcB>>()
 
     // Permission.scoped object rules do not leak `any` into services when mixing Ref<boolean>
     const Authored = Schema.Struct({ authorId: ProfileId })
