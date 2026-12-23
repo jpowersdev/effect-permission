@@ -1,5 +1,17 @@
 # @jpowersdev/effect-permission
 
+## 0.7.0
+
+### Minor Changes
+
+- [#20](https://github.com/jpowersdev/effect-permission/pull/20) [`9a1e51c`](https://github.com/jpowersdev/effect-permission/commit/9a1e51c5b30a4e1731fd5ecf2705c65e6c584595) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Add `Condition.isTrue`, `policy.requireAll`, and `policy.watch`
+  
+  - `Condition.isTrue(flag)` counts a missing flag as false, so `forbid` can use an optional flag without denying everyone who doesn't have it.
+  - `policy.requireAll(action, items)` fails unless every item is allowed, and returns the authorized items.
+  - `policy.watch(check, { principal, interval })` repeats a check with a fresh principal and fails once access is gone. Use it with `Stream.interruptWhen` to end long-lived streams.
+  
+  `Permission.Shape` has two new methods, so hand-written implementations of it need them too.
+
 ## 0.6.0
 
 ### Minor Changes
