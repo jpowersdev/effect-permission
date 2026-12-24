@@ -511,6 +511,7 @@ describe("PermissionMiddleware", () => {
           preflight: () => Effect.succeed(false),
           allowed: Effect.succeed([]),
           allowedOn: (() => Effect.succeed([])) as any,
+          allowedOnEach: (() => Effect.succeed([])) as any,
           requirePreflight: (action) =>
             Effect.fail(PermissionError.PermissionDenied.make({ action, reason: "NoPermission" })),
           require:

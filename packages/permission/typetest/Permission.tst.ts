@@ -386,6 +386,13 @@ describe("Policy", () => {
     >()
     // @ts-expect-error Argument of type '"ops"' is not assignable to parameter of type '"posts" | "notes"'
     policy.allowedOn("ops", post)
+    expect(policy.allowedOnEach("posts", [post])).type.toBe<
+      Effect.Effect<
+        ReadonlyArray<ReadonlyArray<Permission.ActionsOf<typeof PostRules>>>,
+        PermissionError.PermissionUnavailable,
+        CurrentPrincipal
+      >
+    >()
     expect(policy.allowed).type.toBe<
       Effect.Effect<
         ReadonlyArray<Permission.ActionsOf<typeof PostRules | typeof NoteRules | typeof OpsRules>>,
