@@ -1,5 +1,18 @@
 # @jpowersdev/effect-permission
 
+## 0.13.0
+
+### Minor Changes
+
+- [#34](https://github.com/jpowersdev/effect-permission/pull/34) [`e64f8e0`](https://github.com/jpowersdev/effect-permission/commit/e64f8e0cd570a3a93b35f472fd59fa7fe16184cc) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Ask each relation once per policy call
+  
+  A policy call such as `policy.filter` or `policy.allowedOn` now looks up each subject and object at most once, even with `concurrency` above 1. Nothing is kept between calls, and a failed lookup isn't remembered.
+
+- [#32](https://github.com/jpowersdev/effect-permission/pull/32) [`f44b863`](https://github.com/jpowersdev/effect-permission/commit/f44b863183545b58ea1fe402f1ab153398d0fcb5) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Reference fields that only some members of a union have, and add `Policy.LimitName`
+  
+  - Rules on a union resource can use the fields of every member: `Condition.and(Condition.eq(openShift._tag, "Requested"), Condition.eq(openShift.requestedBy.id, principal.subject.id))`. A field some members lack is typed as possibly missing.
+  - `Policy.LimitName` is the schema for the names `Policy.limit` accepts, both actions and aliases, for decoding limits stored with an API key or token.
+
 ## 0.12.0
 
 ### Minor Changes
