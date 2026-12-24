@@ -107,6 +107,8 @@ const makeDocumentHandlers = Effect.gen(function*() {
 
 `policy.filter` drops what the caller can't access. When a request names specific records and should fail unless all of them are allowed, use `policy.requireAll("documents:edit", docs)`. An empty list passes for anyone, so check a capability or `policy.authenticated` too if that matters.
 
+This loads every document before filtering. For a table too big for that, see [Large lists and pages](/effect-permission/guides/large-lists/).
+
 ## Telling a client what to show
 
 `policy.allowed` lists every action the caller could perform, and `Policy.ActionName` is the schema for their names. Together they make an endpoint a UI can use to decide which screens and buttons to offer:

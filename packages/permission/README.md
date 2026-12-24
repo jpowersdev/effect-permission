@@ -405,6 +405,8 @@ const makeDocumentService = Effect.gen(function*() {
 })
 ```
 
+For tables too large to load in full, see [Large lists and pages](https://jpowersdev.github.io/effect-permission/guides/large-lists/).
+
 ### Telling a client what to show
 
 `policy.allowed` lists every action the caller could perform, and `Policy.ActionName` is the schema for their names. Together they make an endpoint a UI can use to decide which screens and buttons to offer:

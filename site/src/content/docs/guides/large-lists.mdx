@@ -1,0 +1,60 @@
+---
+title: "Large lists and pages"
+description: "Keep policy.filter fast on large tables, and page through results that permissions can shorten."
+sidebar:
+  order: 5
+---
+
+`policy.filter` checks rows you have already loaded. For a table too large to load, let a query do most of the work and the policy make the final decision.
+
+## Narrow with a query, then filter
+
+Load the rows the caller might be able to see, then filter them:
+
+```ts
+const listDocuments = Effect.gen(function*() {
+  const caller = yield* policy.authenticated
+  const candidates = yield* documentRepo.listByWorkspace(caller.attributes.workspaceId)
+  return yield* policy.filter("documents:read", candidates)
+})
+```
+
+The query doesn't have to match the rules exactly, but it should err on the side of loading too much:
+
+- **Too broad is safe.** `policy.filter` drops the extra rows. It only costs time.
+- **Too narrow hides rows.** The caller never sees rows the rules would allow, and nothing reports it. If admins can read every workspace, the query above is wrong for them.
+
+When you change a rule to allow more, check that the query still loads those rows.
+
+## Paging
+
+Load one page, filter it, and take the next cursor from the rows you loaded:
+
+```ts
+const pageSize = 20
+
+const listPage = Effect.fnUntraced(function*(cursor: string | undefined) {
+  const caller = yield* policy.authenticated
+  const rows = yield* documentRepo.listPage({
+    workspaceId: caller.attributes.workspaceId,
+    after: cursor,
+    limit: pageSize
+  })
+  const items = yield* policy.filter("documents:read", rows)
+  const next = rows.length === pageSize ? rows[rows.length - 1].id : undefined
+  return { items, next }
+})
+```
+
+- **Use `rows` for the cursor, not `items`.** If the filter drops a whole page, `items` is empty and has no last row to continue from.
+- **A missing `next` means the end.** A page can be short, or even empty, with more to come, so clients shouldn't stop because of a page's length.
+- **Sort by something unique.** The cursor has to point at one exact row. To sort by date, sort by date and then ID, and put both in the cursor.
+- **The cursor can reveal a hidden row.** The last row loaded may be one the filter dropped. If its ID or date is sensitive, encrypt the cursor before sending it.
+
+If pages often come back nearly empty, make the query narrower instead of loading more pages to fill the gaps. A caller who can see almost nothing would otherwise scan the whole table.
+
+## Totals and page numbers
+
+"142 results" and "page 7 of 12" depend on how many rows the caller can see, which means checking every row. Prefer "load more" or next links on large tables.
+
+A count from the query alone includes rows the caller can't see, so showing it can be wrong and can reveal that those rows exist. Use one only when the query matches the rules exactly.
