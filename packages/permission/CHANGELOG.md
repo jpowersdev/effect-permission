@@ -1,5 +1,13 @@
 # @jpowersdev/effect-permission
 
+## 0.14.0
+
+### Minor Changes
+
+- [#35](https://github.com/jpowersdev/effect-permission/pull/35) [`024f0aa`](https://github.com/jpowersdev/effect-permission/commit/024f0aa3e144ae6a2a316a24e851e7129dc8d566) Thanks [@jpowersdev](https://github.com/jpowersdev)! - Add `policy.allowedOnEach`, which is `policy.allowedOn` for a list
+  
+  `policy.allowedOnEach("documents", docs)` returns one list of allowed actions per item, in the same order. Items that need the same relation answer share one lookup, unlike calling `allowedOn` in a loop.
+
 ## 0.13.0
 
 ### Minor Changes
