@@ -1,0 +1,61 @@
+---
+title: "Large lists and pages"
+description: "Keep policy.filter fast on large tables, and page through results that permissions can shorten."
+sidebar:
+  order: 5
+---
+
+`policy.filter` checks rows you have already loaded. When a table is too large to load, use a query to narrow it down first, and let the policy make the final decision.
+
+## Narrow with a query, then filter
+
+```ts
+const listDocuments = Effect.gen(function*() {
+  const caller = yield* policy.authenticated
+  const candidates = yield* documentRepo.listByWorkspace(caller.attributes.workspaceId)
+  return yield* policy.filter("documents:read", candidates)
+})
+```
+
+The query doesn't have to match the rules exactly, but it must load every row they allow:
+
+- **Extra rows only cost time.** `policy.filter` drops the ones the caller can't read.
+- **Missing rows stay hidden, with no error.** If admins can read every workspace, the query above is wrong for them.
+
+When you change a rule to allow more, check that the query still loads those rows.
+
+## Paging
+
+If that is still too many rows, load them a page at a time. Your `documentRepo.listAfter` query returns the next `limit` rows after the ID in `after`, sorted by ID, and fewer only when there are no more. Without `after`, it starts from the beginning.
+
+```ts
+const pageSize = 20
+
+const listPage = Effect.fnUntraced(function*(cursor: string | undefined) {
+  const caller = yield* policy.authenticated
+  const rows = yield* documentRepo.listAfter({
+    workspaceId: caller.attributes.workspaceId,
+    after: cursor,
+    limit: pageSize
+  })
+  const items = yield* policy.filter("documents:read", rows)
+  const next = rows.length === pageSize ? rows[rows.length - 1].id : undefined
+  return { items, next }
+})
+```
+
+- **Work out `next` from `rows`, not `items`.** Using `items.length` ends the list early whenever a row is dropped, and an empty `items` has no last ID to continue from.
+- **Clients stop when `next` is missing.** Even an empty page can have more after it.
+- **Sort by something unique.** To sort by date, sort by date and then ID, and put both in the cursor. Otherwise rows with the same date can be skipped.
+
+If pages often come back nearly empty, narrow the query. Don't keep loading until the page is full: for a caller who can see almost nothing, that scans the whole table.
+
+### What paging reveals
+
+The cursor may be the ID of a row the caller can't see. Encrypting it hides the ID, but a short page with a `next` still shows that rows were hidden. If that matters, the query itself must leave those rows out.
+
+## Totals and page numbers
+
+"142 results" and "page 7 of 12" depend on how many rows the caller can see, which means checking every row. On large tables, use "load more" or next links instead.
+
+Don't show a count from the query unless the query matches the rules exactly. It could include rows the caller can't see.
