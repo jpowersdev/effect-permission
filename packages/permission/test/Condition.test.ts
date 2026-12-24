@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Condition, Principal, Relation } from "@jpowersdev/effect-permission"
-import { Array as Arr, Deferred, Effect, Exit, Fiber, pipe } from "effect"
+import { Array as Arr, BigDecimal, DateTime, Deferred, Duration, Effect, Exit, Fiber, pipe } from "effect"
 
 interface Caller {
   readonly id: string
@@ -127,6 +127,62 @@ describe("Condition", () => {
         assert.isFalse(missing)
         assert.isTrue(inList)
         assert.isFalse(inEmpty)
+      }))
+
+    it.effect("compares dates, durations, and decimals by value", () =>
+      Effect.gen(function*() {
+        const pairs: ReadonlyArray<readonly [name: string, smaller: () => unknown, larger: () => unknown]> = [
+          ["Date", () => new Date("2026-01-01"), () => new Date("2026-06-01")],
+          ["DateTime", () => DateTime.makeUnsafe("2026-01-01"), () => DateTime.makeUnsafe("+012026-01-01T00:00:00Z")],
+          ["Duration", () => Duration.seconds(90), () => Duration.hours(1)],
+          ["BigDecimal", () => BigDecimal.fromStringUnsafe("9"), () => BigDecimal.fromStringUnsafe("10")]
+        ]
+        for (const [name, smaller, larger] of pairs) {
+          const outcomes = yield* Effect.all(
+            {
+              eqSame: evaluate(Condition.eq(smaller(), smaller())),
+              notEqSame: evaluate(Condition.notEq(smaller(), smaller())),
+              eqOther: evaluate(Condition.eq(smaller(), larger())),
+              lt: evaluate(Condition.lt(smaller(), larger())),
+              gt: evaluate(Condition.gt(smaller(), larger())),
+              lteSame: evaluate(Condition.lte(smaller(), smaller())),
+              gteSame: evaluate(Condition.gte(smaller(), smaller())),
+              oneOf: evaluate(Condition.oneOf(smaller(), [larger(), smaller()]))
+            },
+            { concurrency: 1 }
+          )
+          assert.deepStrictEqual(outcomes, {
+            eqSame: true,
+            notEqSame: false,
+            eqOther: false,
+            lt: true,
+            gt: false,
+            lteSame: true,
+            gteSame: true,
+            oneOf: true
+          }, name)
+        }
+      }))
+
+    it.effect("counts the same instant in two time zones as equal", () =>
+      Effect.gen(function*() {
+        const utc = DateTime.makeUnsafe("2026-01-01T12:00:00Z")
+        const zoned = DateTime.makeZonedUnsafe(utc, { timeZone: "America/New_York" })
+        const same = yield* evaluate(Condition.eq<DateTime.DateTime>(utc, zoned))
+        assert.isTrue(same)
+      }))
+
+    it.effect("compares other objects by value, and leaves their order unknown", () =>
+      Effect.gen(function*() {
+        const less = Condition.lt({ code: 1 }, { code: 2 })
+        const equal = yield* evaluate(Condition.eq({ code: 1 }, { code: 1 }))
+        const different = yield* evaluate(Condition.notEq({ code: 1 }, { code: 1 }))
+        const ordered = yield* evaluate(less)
+        const notOrdered = yield* less.pipe(Condition.not, evaluate)
+        assert.isTrue(equal)
+        assert.isFalse(different)
+        assert.isFalse(ordered)
+        assert.isFalse(notOrdered)
       }))
 
     it.effect("compares a field that only one member of a union has", () =>
@@ -602,6 +658,18 @@ describe("Condition", () => {
       assert.strictEqual(
         Condition.format(duplicateCustom),
         `custom check "flag" and custom check "flag"`
+      )
+      assert.strictEqual(
+        Condition.format(Condition.gt(resource.id, DateTime.makeUnsafe("2026-01-01") as any)),
+        `resource.id is greater than "2026-01-01T00:00:00.000Z"`
+      )
+      assert.strictEqual(
+        Condition.format(Condition.lt(resource.id, Duration.minutes(90) as any)),
+        "resource.id is less than 1h 30m"
+      )
+      assert.strictEqual(
+        Condition.format(Condition.lt(resource.id, BigDecimal.fromStringUnsafe("9.50") as any)),
+        "resource.id is less than 9.5"
       )
     })
   })

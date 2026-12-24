@@ -31,8 +31,12 @@
  * @since 0.1.0
  */
 import * as Arr from "effect/Array"
+import * as BigDecimal from "effect/BigDecimal"
 import type * as Brand from "effect/Brand"
+import * as DateTime from "effect/DateTime"
+import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
+import * as Equal from "effect/Equal"
 import { dual, pipe } from "effect/Function"
 import * as Inspectable from "effect/Inspectable"
 import { type Pipeable, pipeArguments } from "effect/Pipeable"
@@ -433,6 +437,11 @@ const compare = (operator: Operator) => (left: Operand<unknown>, right: Operand<
 /**
  * Creates a condition that holds when two operands are equal.
  *
+ * **Details**
+ *
+ * Objects are compared by value, as `Equal.equals` does. `DateTime`s are equal
+ * when they are the same instant, whatever their time zones.
+ *
  * **Example** (Matching the owner)
  *
  * ```ts
@@ -469,6 +478,12 @@ export const notEq: <A, B = NoInfer<A>>(
 
 /**
  * Creates a condition that holds when the left operand is less than the right.
+ *
+ * **Details**
+ *
+ * Orders numbers, bigints, strings, `Date`, `DateTime`, `Duration`, and
+ * `BigDecimal`, as do {@link lte}, {@link gt}, and {@link gte}. Any other object
+ * has no order, so the result is unknown.
  *
  * @stability experimental
  * @category constructors
@@ -1020,7 +1035,10 @@ const formatOperand = (operand: Operand<unknown>, ctx: FormatContext): string =>
   if (typeof operand === "string") return quoteString(operand)
   if (typeof operand === "number" || typeof operand === "boolean") return String(operand)
   if (typeof operand === "bigint") return `${operand}n`
-  if (operand instanceof Date) return quoteString(operand.toISOString())
+  if (isDate(operand)) return quoteString(operand.toISOString())
+  if (DateTime.isDateTime(operand)) return operand.pipe(DateTime.formatIso, quoteString)
+  if (Duration.isDuration(operand)) return Duration.format(operand)
+  if (BigDecimal.isBigDecimal(operand)) return BigDecimal.format(operand)
   if (Arr.isArray(operand)) return `[${Arr.join(Arr.map(operand, (item) => formatOperand(item, ctx)), ", ")}]`
   if (operand instanceof Set) {
     return `[${Arr.join(Arr.map(Array.from(operand), (item) => formatOperand(item, ctx)), ", ")}]`
@@ -1204,10 +1222,37 @@ const getPath = (
 
 const isMissing = (u: unknown): u is null | undefined => u === null || u === undefined
 
+const isDate = (u: unknown): u is Date => u instanceof Date
+
+const isObject = (u: unknown): u is object => typeof u === "object" && u !== null
+
+// Negative, zero, or positive as `left` is before, equal to, or after `right`,
+// or `undefined` when neither JavaScript nor Effect orders values like these
+const orderValues = (left: unknown, right: unknown): number | undefined => {
+  if (DateTime.isDateTime(left) && DateTime.isDateTime(right)) return DateTime.Order(left, right)
+  if (Duration.isDuration(left) && Duration.isDuration(right)) return Duration.Order(left, right)
+  if (BigDecimal.isBigDecimal(left) && BigDecimal.isBigDecimal(right)) return BigDecimal.Order(left, right)
+  if (isDate(left) && isDate(right)) return left.getTime() - right.getTime()
+  return undefined
+}
+
 const compareValues = (operator: Operator, left: unknown, right: unknown): Truth => {
   if (isMissing(left) || isMissing(right)) return null
-  const l = left instanceof Date ? left.getTime() : left
-  const r = right instanceof Date ? right.getTime() : right
+  let l = left
+  let r = right
+  if (isObject(left) || isObject(right)) {
+    const order = orderValues(left, right)
+    if (order !== undefined) {
+      l = order
+      r = 0
+    } else if (operator === "eq") {
+      return Equal.equals(left, right)
+    } else if (operator === "neq") {
+      return !Equal.equals(left, right)
+    } else {
+      return null
+    }
+  }
   switch (operator) {
     case "eq":
       return l === r
