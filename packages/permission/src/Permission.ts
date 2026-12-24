@@ -104,6 +104,7 @@ import * as SchemaAST from "effect/SchemaAST"
 import type * as Types from "effect/Types"
 import * as Authorizer from "./Authorizer.ts"
 import * as Condition from "./Condition.ts"
+import * as RelationMemory from "./internal/relationMemory.ts"
 import * as PermissionError from "./PermissionError.ts"
 import * as Principal from "./Principal.ts"
 import type * as Relation from "./Relation.ts"
@@ -2685,24 +2686,29 @@ export const Service =
         )
       }
 
+      // Relation answers last for one call, so a later call sees a changed fact.
+      const allowedOnce = RelationMemory.remember(allowedOnImpl)
+      const requireOnce = RelationMemory.remember(requireImpl)
+      const planOnce = RelationMemory.remember(planDecisionImpl)
+
       const shape: Shape<I, A, Id, Rs[number]> = {
         authenticated: authenticated as any,
-        decide: makeResourceDual(decideImpl) as any,
-        explain: makeResourceDual(explainImpl) as any,
-        can: makeResourceDual(canImpl) as any,
-        preflight: preflightImpl,
+        decide: makeResourceDual(RelationMemory.remember(decideImpl)) as any,
+        explain: makeResourceDual(RelationMemory.remember(explainImpl)) as any,
+        can: makeResourceDual(RelationMemory.remember(canImpl)) as any,
+        preflight: RelationMemory.remember(preflightImpl),
         requirePreflight: (action) =>
-          planDecisionImpl(action).pipe(
+          planOnce(action).pipe(
             Effect.flatMap((decision) =>
               Authorizer.isDeny(decision) ? Effect.fail(Authorizer.toError(decision)) : Effect.void
             )
           ),
-        allowed: Effect.filter(ActionName.literals, preflightImpl, { concurrency: 1 }),
+        allowed: RelationMemory.remember(() => Effect.filter(ActionName.literals, preflightImpl, { concurrency: 1 }))(),
         allowedOn: ((name: string, ...args: Array<unknown>) =>
           args.length === 0
-            ? (resource: unknown) => allowedOnImpl(name, resource)
-            : allowedOnImpl(name, args[0])) as any,
-        require: makeResourceDual(requireImpl) as any,
+            ? (resource: unknown) => allowedOnce(name, resource)
+            : allowedOnce(name, args[0])) as any,
+        require: makeResourceDual(requireOnce) as any,
         guard: ((action: string, resource?: unknown) => <X, E, R>(effect: Effect.Effect<X, E, R>) => {
           const entry = actionsMap.get(action)
           if (entry?.views !== undefined) {
@@ -2712,16 +2718,16 @@ export const Service =
               )
             )
           }
-          return requireImpl(action, resource).pipe(Effect.andThen(effect))
+          return requireOnce(action, resource).pipe(Effect.andThen(effect))
         }) as any,
-        filter: makeListDual(filterImpl) as any,
-        requireAll: makeListDual(requireAllImpl) as any,
+        filter: makeListDual(RelationMemory.remember(filterImpl)) as any,
+        requireAll: makeListDual(RelationMemory.remember(requireAllImpl)) as any,
         watch,
-        plan: Effect.fnUntraced(function*(action: string) {
+        plan: RelationMemory.remember(Effect.fnUntraced(function*(action: string) {
           const decision = yield* planWith(action, false)
           return decision._tag === "Allow" ? decision.condition : Condition.never
-        }) as any,
-        planDecision: planDecisionImpl as any
+        })) as any,
+        planDecision: planOnce as any
       }
 
       return shape
