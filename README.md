@@ -583,6 +583,10 @@ const PolicyLive = Policy.layer.pipe(Layer.provide(WorkspaceMemberLive))
 
 The lookup gets the subject and object types the relation declares, and services it needs become requirements of the layer. A failed lookup is logged and becomes `PermissionUnavailable`, never an allow or a deny.
 
+Each policy call asks about a subject and object once, however many items or rules need the answer. Nothing is kept between calls, so the next check, including each `policy.watch` check, sees a changed fact.
+
+`policy.filter` still looks up each distinct object. When a caller has only a few memberships, load them once as a [lazy attribute](#lazy-attributes) and check it with `Condition.contains` instead.
+
 ### Test layers and custom engines
 
 ```ts

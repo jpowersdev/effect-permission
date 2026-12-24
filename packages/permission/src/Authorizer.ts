@@ -23,6 +23,7 @@ import * as LogLevel from "effect/LogLevel"
 import type * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import * as Condition from "./Condition.ts"
+import * as RelationMemory from "./internal/relationMemory.ts"
 import type * as Permission from "./Permission.ts"
 import * as PermissionError from "./PermissionError.ts"
 import type * as Principal from "./Principal.ts"
@@ -414,7 +415,12 @@ export const make = <I, A, Id extends string, U extends Permission.Any, Aliases 
   policy: Permission.Policy<I, A, Id, U, Aliases>
 ): Effect.Effect<Authorizer["Service"], never, Permission.ServicesOf<U>> =>
   Effect.gen(function*() {
-    const context = yield* Effect.context<Permission.ServicesOf<U>>()
+    // A policy built during another policy's call must not keep that call's answers
+    const context = yield* Effect.context<Permission.ServicesOf<U>>().pipe(
+      Effect.map((context) =>
+        Context.omit(RelationMemory.CurrentMemory)(context) as Context.Context<Permission.ServicesOf<U>>
+      )
+    )
 
     const runCondition = <X>(
       effect: Effect.Effect<

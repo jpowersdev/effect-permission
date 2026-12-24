@@ -41,6 +41,7 @@ import * as Schema from "effect/Schema"
 import * as Str from "effect/String"
 import type * as Types from "effect/Types"
 import * as InternalRef from "./internal/ref.ts"
+import * as RelationMemory from "./internal/relationMemory.ts"
 import type * as PermissionError from "./PermissionError.ts"
 import * as Principal from "./Principal.ts"
 import type * as Relation from "./Relation.ts"
@@ -1357,7 +1358,7 @@ export const evaluateTruth = <R>(
         const relation: Relation.Relation<R, any, any> = condition.relation
         return both(condition.subject, condition.object, (subject, object) => {
           if (isMissing(object)) return Effect.succeed(null)
-          return Effect.flatMap(relation, (service) => service.has(subject, object))
+          return Effect.flatMap(relation, (service) => RelationMemory.ask(service, subject, object))
         })
       }
       case "Custom":
@@ -1605,7 +1606,7 @@ export const explain: {
           const relation: Relation.Relation<R, any, any> = condition.relation
           return both(condition.subject, condition.object, (subject, object) => {
             if (isMissing(object)) return Effect.succeed(null)
-            return Effect.flatMap(relation, (service) => service.has(subject, object))
+            return Effect.flatMap(relation, (service) => RelationMemory.ask(service, subject, object))
           }).pipe(Effect.map((truth) => leaf(condition, truth)))
         }
         case "Custom":
