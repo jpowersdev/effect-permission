@@ -396,6 +396,9 @@ describe("Policy", () => {
     expect<typeof Policy.ActionName.Type>().type.toBe<
       Permission.ActionsOf<typeof PostRules | typeof NoteRules | typeof OpsRules>
     >()
+    expect<typeof Policy.LimitName.Type>().type.toBe<
+      Parameters<typeof Policy.limit>[1] extends Iterable<infer N> ? N : never
+    >()
     expect(policy.requirePreflight("posts:read")).type.toBe<
       Effect.Effect<void, PermissionError.PermissionError, CurrentPrincipal>
     >()
@@ -550,6 +553,31 @@ describe("Policy", () => {
     expect(fallibleAuthorizer.pipe(Policy.fromAuthorizer)).type.toBe<
       Layer.Layer<Policy, CustomEngineError, EngineConfig>
     >()
+  })
+})
+
+describe("references to unions", () => {
+  type Slot =
+    | { readonly _tag: "Open"; readonly unitId: TenantId }
+    | {
+      readonly _tag: "Taken"
+      readonly unitId: TenantId
+      readonly isLocked: boolean
+      readonly by: { readonly id: ProfileId }
+    }
+  const { principal, resource } = Condition.refs<{ readonly id: ProfileId }, Slot>()
+
+  it("exposes the fields of every member, as possibly missing when only some have them", () => {
+    expect(resource._tag).type.toBe<Condition.Ref<"Open" | "Taken">>()
+    expect(resource.unitId).type.toBe<Condition.Ref<TenantId>>()
+    expect(resource.isLocked).type.toBe<Condition.Ref<boolean | undefined>>()
+    expect(resource.by.id).type.toBe<Condition.Ref<ProfileId | undefined>>()
+    Condition.eq(resource.by.id, principal.id)
+  })
+
+  it("still rejects a field no member has, and a mismatched id", () => {
+    expect(resource).type.not.toHaveProperty("nope")
+    expect(Condition.eq).type.not.toBeCallableWith(resource.by.id, resource.unitId)
   })
 })
 

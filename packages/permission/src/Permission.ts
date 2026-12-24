@@ -2343,6 +2343,11 @@ export type ServiceClass<
      */
     readonly ActionName: Schema.Literals<ReadonlyArray<ActionsOf<U>>>
     /**
+     * Schema for the names `limit` accepts: every action and alias. Use it to
+     * decode the limits stored with an API key or token.
+     */
+    readonly LimitName: Schema.Literals<ReadonlyArray<ActionsOf<U> | Aliases>>
+    /**
      * A memoized in-process policy layer for these rules.
      */
     readonly layer: Layer.Layer<Self, never, ServicesOf<U>>
@@ -2477,6 +2482,7 @@ export const Service =
     validateAliases(actionsMap, aliases)
     validateRelations(actionsMap)
     const ActionName = Schema.Literals(Arr.fromIterable(actionsMap.keys()) as ReadonlyArray<any>)
+    const LimitName = Schema.Literals([...actionsMap.keys(), ...aliases.keys()] as ReadonlyArray<any>)
 
     const validateDecision = (
       action: string,
@@ -2750,6 +2756,7 @@ export const Service =
       Public: PublicSymbol,
       actions: actionsMap,
       ActionName,
+      LimitName,
       aliases,
       limit,
       fromAuthorizer
