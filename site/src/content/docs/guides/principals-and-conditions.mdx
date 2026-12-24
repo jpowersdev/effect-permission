@@ -85,7 +85,7 @@ const ProjectRules = Permission.resource(
 )
 ```
 
-Because `Condition.or` short-circuits, super-admins never execute the lookup. When a lazy attribute is loaded, its result is memoized per principal for the rest of the request. If the lookup fails, the check fails with `PermissionUnavailable` (503) rather than silently allowing or denying.
+Because `Condition.or` short-circuits, super-admins never execute the lookup. Put lazy attributes after the plain comparisons. Both run in the order you write them, so a lazy attribute that comes first is loaded even when a later comparison would have been enough. When a lazy attribute is loaded, its result is memoized per principal for the rest of the request. If the lookup fails, the check fails with `PermissionUnavailable` (503) rather than silently allowing or denying.
 
 ## Narrowing API keys and scoped tokens with `limit`
 

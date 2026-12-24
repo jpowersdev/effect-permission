@@ -118,7 +118,7 @@ const program = Effect.gen(function*() {
 })
 ```
 
-In a rule like `Condition.or(principal.attributes.isAdmin, Condition.contains(principal.attributes.teamIds, resource.teamId))`, admins short-circuit before `teamIds` is ever loaded. If a lazy load fails, it is logged and fails the check with `PermissionUnavailable` (503).
+In a rule like `Condition.or(principal.attributes.isAdmin, Condition.contains(principal.attributes.teamIds, resource.teamId))`, admins short-circuit before `teamIds` is ever loaded. Put lazy attributes after the plain comparisons. Both run in the order you write them, so a lazy attribute that comes first is loaded even when a later comparison would have been enough. If a lazy load fails, it is logged and fails the check with `PermissionUnavailable` (503).
 
 ### Credential limits
 
