@@ -112,6 +112,11 @@ describe("Relation", () => {
         const actions = yield* policy.allowedOn("shifts", icu1)
         assert.deepStrictEqual(actions, ["shifts:read", "shifts:claim"])
         assert.deepStrictEqual(asked, ["maya@icu"])
+
+        asked.length = 0
+        const each = yield* policy.allowedOnEach("shifts", [icu1, er, icu2])
+        assert.deepStrictEqual(each, [actions, [], actions])
+        assert.deepStrictEqual(asked, ["maya@icu", "maya@er"])
       }).pipe(maya, Effect.provide(ShiftPolicy.layer.pipe(Layer.provide(layer))))
     })
 

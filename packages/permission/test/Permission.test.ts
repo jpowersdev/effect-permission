@@ -304,6 +304,19 @@ describe("Permission", () => {
         assert.deepStrictEqual(guest, [])
       }).pipe(Effect.provide(TestLayer)))
 
+    it.effect("lists the actions a principal may perform on each item, in order", () =>
+      Effect.gen(function*() {
+        const policy = yield* Policy
+        const swaps = [swap({ status: "accepted" }), swap({ status: "pending" })]
+        const direct = yield* policy.allowedOnEach("swaps", swaps).pipe(as(nurse))
+        const piped = yield* Effect.succeed(swaps).pipe(
+          Effect.flatMap(policy.allowedOnEach("swaps", { concurrency: 2 })),
+          as(nurse)
+        )
+        assert.deepStrictEqual(direct, [["swaps:read"], ["swaps:read", "swaps:accept"]])
+        assert.deepStrictEqual(piped, direct)
+      }).pipe(Effect.provide(TestLayer)))
+
     it("exposes the declared action names as a schema, without aliases", () => {
       assert.deepStrictEqual(Policy.ActionName.literals, [
         "units:read",

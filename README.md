@@ -35,16 +35,16 @@ Each module can be imported from `@jpowersdev/effect-permission` or directly fro
 
 ## Modules at a glance
 
-| Module                                                              | Purpose                                                                                                                                                                                                                                                                                |
-| ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`Principal`](#principal)                                           | The caller (authenticated user/service, guest, or system) with app-defined attributes, lazy lookups, and credential limits                                                                                                                                                             |
-| [`Condition`](#condition)                                           | Inspectable expressions rules are written in (comparisons, combinators, relations, and custom effectful checks)                                                                                                                                                                        |
-| [`Permission`](#permission)                                         | Resource (with optional tagged `views`), scoped, and capability rules plus the `Policy` `Context.Service` (`guard`, `require`, `authenticated`, `can`, `decide`, `explain`, `preflight`, `requirePreflight`, `allowed`, `allowedOn`, `requireAll`, `filter`, `watch`, `plan`, `limit`) |
-| [`Relation`](#relations)                                            | Facts that live outside the principal and resource, such as memberships, each declared as its own service                                                                                                                                                                              |
-| [`Authorizer`](#authorizer)                                         | The decision service, tracing spans, and test/custom engine layers                                                                                                                                                                                                                     |
-| [`PermissionError`](#permissionerror)                               | `Unauthenticated` (401), `PermissionDenied` (403), and `PermissionUnavailable` (503) schema errors                                                                                                                                                                                     |
-| [`PermissionMap`](#printing-an-apps-permission-map-permissionsjson) | `Schema`-validated permission map introspection (`describe`, `format`) as text, Markdown, or `permissions.json`                                                                                                                                                                        |
-| [`PermissionMiddleware`](#permissionmiddleware)                     | `HttpApi` and `Rpc` authorization middleware with startup coverage validation                                                                                                                                                                                                          |
+| Module                                                              | Purpose                                                                                                                                                                                                                                                                                                 |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`Principal`](#principal)                                           | The caller (authenticated user/service, guest, or system) with app-defined attributes, lazy lookups, and credential limits                                                                                                                                                                              |
+| [`Condition`](#condition)                                           | Inspectable expressions rules are written in (comparisons, combinators, relations, and custom effectful checks)                                                                                                                                                                                         |
+| [`Permission`](#permission)                                         | Resource (with optional tagged `views`), scoped, and capability rules plus the `Policy` `Context.Service` (`guard`, `require`, `authenticated`, `can`, `decide`, `explain`, `preflight`, `requirePreflight`, `allowed`, `allowedOn`, `allowedOnEach`, `requireAll`, `filter`, `watch`, `plan`, `limit`) |
+| [`Relation`](#relations)                                            | Facts that live outside the principal and resource, such as memberships, each declared as its own service                                                                                                                                                                                               |
+| [`Authorizer`](#authorizer)                                         | The decision service, tracing spans, and test/custom engine layers                                                                                                                                                                                                                                      |
+| [`PermissionError`](#permissionerror)                               | `Unauthenticated` (401), `PermissionDenied` (403), and `PermissionUnavailable` (503) schema errors                                                                                                                                                                                                      |
+| [`PermissionMap`](#printing-an-apps-permission-map-permissionsjson) | `Schema`-validated permission map introspection (`describe`, `format`) as text, Markdown, or `permissions.json`                                                                                                                                                                                         |
+| [`PermissionMiddleware`](#permissionmiddleware)                     | `HttpApi` and `Rpc` authorization middleware with startup coverage validation                                                                                                                                                                                                                           |
 
 ---
 
@@ -427,6 +427,13 @@ To show which buttons work on one record, send `policy.allowedOn` along with it.
 const allowed = yield * policy.allowedOn("documents", doc) // ["documents:read", "documents:edit"]
 ```
 
+For a list, use `policy.allowedOnEach`. It returns one list of actions per item, in the same order, and looks up a relation once for all the items that need the same answer:
+
+```ts
+const allowed = yield * policy.allowedOnEach("documents", docs)
+const rows = Arr.zipWith(docs, allowed, (document, allowed) => ({ document, allowed }))
+```
+
 ### Ending long-lived streams when access is revoked
 
 A stream checks permissions when it opens, and its principal keeps the lazy attributes it loaded, so a caller who loses access keeps receiving events. `policy.watch` repeats a check with a principal it builds again each time, and fails once the check does. Pass it to `Stream.interruptWhen` to end the stream with that error:
@@ -565,7 +572,7 @@ const AuditedPolicyLive = Authorizer.layer(Policy).pipe(
 
 Both wrappers delegate `check` to `explain` once when active, so relations and custom conditions are never evaluated twice.
 
-Methods that only ask a question (`can`, `filter`, `plan`, `preflight`, `allowed`, and `allowedOn`) aren't reported to `logDenials` or `tap`. See [What gets reported](https://jpowersdev.github.io/effect-permission/guides/maps-and-debugging/#what-gets-reported).
+Methods that only ask a question (`can`, `filter`, `plan`, `preflight`, `allowed`, `allowedOn`, and `allowedOnEach`) aren't reported to `logDenials` or `tap`. See [What gets reported](https://jpowersdev.github.io/effect-permission/guides/maps-and-debugging/#what-gets-reported).
 
 ### Providing relations
 

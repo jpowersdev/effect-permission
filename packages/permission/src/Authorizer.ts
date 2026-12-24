@@ -767,7 +767,8 @@ const planExplanation = (decision: Decision): Explanation => {
  * Wraps an {@link Authorizer} layer so `check` and `plan` decisions invoke
  * `onExplanation` with a structured {@link Explanation}, without changing the
  * returned `Decision` or wire errors. Policy methods that only ask a question
- * (`can`, `filter`, `plan`, `preflight`, and `allowed`) don't invoke it.
+ * (`can`, `filter`, `plan`, `preflight`, `allowed`, `allowedOn`, and
+ * `allowedOnEach`) don't invoke it.
  *
  * **When to use**
  *
@@ -852,8 +853,8 @@ export const tap: {
  * Wraps an {@link Authorizer} layer so denied checks and plans are logged on
  * the server with their formatted {@link Explanation}, while wire errors
  * (`PermissionDenied`, `Unauthenticated`) remain unchanged. Policy methods that
- * only ask a question (`can`, `filter`, `plan`, `preflight`, and `allowed`) log
- * nothing.
+ * only ask a question (`can`, `filter`, `plan`, `preflight`, `allowed`,
+ * `allowedOn`, and `allowedOnEach`) log nothing.
  *
  * **When to use**
  *

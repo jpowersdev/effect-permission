@@ -23,6 +23,7 @@
  * - `planDecision` returns the full `Authorizer.Decision` for planning an action
  *   (`Allow` with the residual condition, or `Deny` with its reason).
  * - `allowedOn` lists the actions the principal may perform on one resource.
+ * - `allowedOnEach` is `allowedOn` for a list, with one list of actions per item.
  * - `require` fails unless allowed (`Unauthenticated` for guests,
  *   `PermissionDenied` otherwise) and brands resources as {@link Authorized}
  *   (supports data-first and data-last for resource actions). Actions that
@@ -2150,6 +2151,38 @@ export interface Shape<I, A, Id extends string, U extends Any> {
     resource: ResourceOf<RulesNamed<U, Name>, ActionsOf<RulesNamed<U, Name>>>
   ) => Effect.Effect<ReadonlyArray<ActionsOf<RulesNamed<U, Name>>>, PermissionError.PermissionUnavailable, I>
   /**
+   * Lists the actions the principal may perform on each item, as `allowedOn`
+   * would, in the order of the items. Items are checked one at a time; pass
+   * `{ concurrency }` to check them concurrently.
+   *
+   * **When to use**
+   *
+   * Use when a page lists several resources. Items that need the same relation
+   * answer share one lookup, unlike calling `allowedOn` in a loop.
+   */
+  allowedOnEach<Name extends ResourceNamesOf<U>>(
+    name: Name,
+    items: Iterable<ResourceOf<RulesNamed<U, Name>, ActionsOf<RulesNamed<U, Name>>>>,
+    options?: { readonly concurrency?: Types.Concurrency | undefined }
+  ): Effect.Effect<
+    ReadonlyArray<ReadonlyArray<ActionsOf<RulesNamed<U, Name>>>>,
+    PermissionError.PermissionUnavailable,
+    I
+  >
+  /**
+   * Data-last form of `allowedOnEach`, for piping after loading a list.
+   */
+  allowedOnEach<Name extends ResourceNamesOf<U>>(
+    name: Name,
+    options?: { readonly concurrency?: Types.Concurrency | undefined }
+  ): (
+    items: Iterable<ResourceOf<RulesNamed<U, Name>, ActionsOf<RulesNamed<U, Name>>>>
+  ) => Effect.Effect<
+    ReadonlyArray<ReadonlyArray<ActionsOf<RulesNamed<U, Name>>>>,
+    PermissionError.PermissionUnavailable,
+    I
+  >
+  /**
    * Fails unless the principal may perform a capability action:
    * `Unauthenticated` for guests, `PermissionDenied` otherwise.
    */
@@ -2662,6 +2695,9 @@ export const Service =
       const requireAllImpl = (action: string, items: Iterable<unknown>, options?: ListOptions) =>
         Effect.forEach(items, (item) => requireImpl(action, item), { concurrency: options?.concurrency ?? 1 })
 
+      const allowedOnEachImpl = (name: string, items: Iterable<unknown>, options?: ListOptions) =>
+        Effect.forEach(items, (item) => allowedOnImpl(name, item), { concurrency: options?.concurrency ?? 1 })
+
       // Accepts `(action, items, options?)` and `(action, options?) => (items)`
       const makeListDual =
         <R>(fn: (action: string, items: Iterable<unknown>, options?: ListOptions) => R) =>
@@ -2708,6 +2744,7 @@ export const Service =
           args.length === 0
             ? (resource: unknown) => allowedOnce(name, resource)
             : allowedOnce(name, args[0])) as any,
+        allowedOnEach: makeListDual(RelationMemory.remember(allowedOnEachImpl)) as any,
         require: makeResourceDual(requireOnce) as any,
         guard: ((action: string, resource?: unknown) => <X, E, R>(effect: Effect.Effect<X, E, R>) => {
           const entry = actionsMap.get(action)
