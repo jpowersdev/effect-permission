@@ -1,5 +1,11 @@
 # @jpowersdev/effect-permission
 
+## 0.16.0
+
+### Minor Changes
+
+- [#41](https://github.com/jpowersdev/effect-permission/pull/41) [`e859e20`](https://github.com/jpowersdev/effect-permission/commit/e859e20b1a36758ed7fffd730f9fe9417f5977b4) Thanks [@jpowersdev](https://github.com/jpowersdev)! - `PermissionMiddleware.layer` accepts `allowUnannotated`, which lets endpoints and RPCs without a `Policy.Required` annotation through instead of failing at startup, so an existing app can add permissions a few endpoints at a time.
+
 ## 0.15.0
 
 ### Minor Changes
