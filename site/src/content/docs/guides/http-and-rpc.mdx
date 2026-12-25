@@ -228,6 +228,16 @@ const rpcProblems = PermissionMiddleware.validate(AuthorizeRpcMiddleware, [Docum
 expect(rpcProblems).toEqual([])
 ```
 
+## Adding it to an existing app
+
+By default, every endpoint needs an annotation before the app will start. To annotate an existing app a few endpoints at a time, turn that off:
+
+```ts
+const AuthorizeLive = PermissionMiddleware.layer(AuthorizeMiddleware, Api, { allowUnannotated: true })
+```
+
+Endpoints without an annotation then go straight to their handler, so keep their old checks until you annotate them. A new endpoint that someone forgets to annotate gets through too, so remove the option when you're done. Until then, `PermissionMiddleware.validate` lists the endpoints that are left.
+
 ## Error mapping
 
 | Error | HTTP status | Fields | Cause |

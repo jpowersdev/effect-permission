@@ -757,6 +757,16 @@ const rpcProblems = PermissionMiddleware.validate(AuthorizeRpcMiddleware, [Docum
 > [!TIP]
 > On `effect` `4.1.2`, an RPC whose handler calls `policy.require` or `policy.guard` must also include `PermissionError.PermissionError` in its `error` schema. From `effect` `4.1.3` onward, handlers may fail with their middleware's errors automatically ([Effect-TS/effect#10418](https://github.com/Effect-TS/effect/pull/10418)).
 
+### Adding it to an existing app
+
+By default, every endpoint needs an annotation before the app will start. To annotate an existing app a few endpoints at a time, turn that off:
+
+```ts
+const AuthorizeLive = PermissionMiddleware.layer(AuthorizeMiddleware, Api, { allowUnannotated: true })
+```
+
+Endpoints without an annotation then go straight to their handler, so keep their old checks until you annotate them. A new endpoint that someone forgets to annotate gets through too, so remove the option when you're done. Until then, `PermissionMiddleware.validate` lists the endpoints that are left.
+
 ---
 
 ## RBAC and tenant-scoped RBAC

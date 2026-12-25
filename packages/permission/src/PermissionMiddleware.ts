@@ -279,9 +279,11 @@ const problemsOf = <P, I>(
   middleware: Context.Key<any, any>,
   label: string,
   required: Required,
-  guarded: boolean
+  guarded: boolean,
+  allowUnannotated: boolean
 ): ReadonlyArray<string> => {
   if (required === undefined) {
+    if (allowUnannotated) return []
     return [`${label} has no required action; annotate it with an action or Policy.Public`]
   }
   if (required === policy.Public) return []
@@ -297,6 +299,7 @@ const enforce = <P, I, X, E, R>(
   policy: Permission.Shape<I, any, any, any>,
   label: string,
   required: Required,
+  allowUnannotated: boolean,
   effect: Effect.Effect<X, E, R>
 ): Effect.Effect<
   X,
@@ -306,6 +309,7 @@ const enforce = <P, I, X, E, R>(
   Effect.gen(function*() {
     if (required === policyDef.Public) return yield* effect
     if (required === undefined) {
+      if (allowUnannotated) return yield* effect
       return yield* PermissionError.PermissionDenied.make({ action: label, reason: "NoPermission" })
     }
     const decision = yield* policy.planDecision(required)
@@ -346,7 +350,8 @@ const toRequiredValue = <P, I>(
 
 const validateHttpApiImpl = (
   middleware: HttpApiService<any>,
-  apis: ReadonlyArray<HttpApiMod.HttpApi<any, any>>
+  apis: ReadonlyArray<HttpApiMod.HttpApi<any, any>>,
+  allowUnannotated: boolean
 ): ReadonlyArray<string> => {
   if (apis.length === 0) {
     return ["expected at least one HttpApi to validate"]
@@ -371,7 +376,8 @@ const validateHttpApiImpl = (
             middleware,
             label,
             required,
-            guards.has(middleware as unknown as HttpApiMiddleware.AnyService)
+            guards.has(middleware as unknown as HttpApiMiddleware.AnyService),
+            allowUnannotated
           )
         )
       }
@@ -382,7 +388,8 @@ const validateHttpApiImpl = (
 
 const validateRpcImpl = (
   middleware: RpcService<any>,
-  groups: ReadonlyArray<RpcGroup.RpcGroup<any>>
+  groups: ReadonlyArray<RpcGroup.RpcGroup<any>>,
+  allowUnannotated: boolean
 ): ReadonlyArray<string> => {
   if (groups.length === 0) {
     return ["expected at least one RpcGroup to validate"]
@@ -397,7 +404,8 @@ const validateRpcImpl = (
           middleware,
           rpc._tag,
           Context.getOrUndefined(rpc.annotations, policy.Required) as Required,
-          rpc.middlewares.has(middleware as unknown as RpcMiddleware.AnyServiceWithProps)
+          rpc.middlewares.has(middleware as unknown as RpcMiddleware.AnyServiceWithProps),
+          allowUnannotated
         ))
   )
 }
@@ -501,10 +509,10 @@ export const validate: {
   ): ReadonlyArray<string>
 } = (middleware: unknown, target: any): ReadonlyArray<string> => {
   if (isHttpApiService(middleware)) {
-    return validateHttpApiImpl(middleware, ensureHttpApis("validate", target))
+    return validateHttpApiImpl(middleware, ensureHttpApis("validate", target), false)
   }
   if (isRpcService(middleware)) {
-    return validateRpcImpl(middleware, ensureRpcGroups("validate", target))
+    return validateRpcImpl(middleware, ensureRpcGroups("validate", target), false)
   }
   throw new Error(
     "PermissionMiddleware.validate: expected a middleware class created by PermissionMiddleware.HttpApi or PermissionMiddleware.Rpc"
@@ -575,19 +583,21 @@ export const describe: {
 
 const layerHttpApiImpl = <Self, I, P>(
   middleware: HttpApiService<Self, I, P>,
-  apis: ReadonlyArray<HttpApiMod.HttpApi<any, any>>
+  apis: ReadonlyArray<HttpApiMod.HttpApi<any, any>>,
+  allowUnannotated: boolean
 ): Layer.Layer<Self, never, P> => {
   const policyDef = middleware.policy
   return makeLayer(
     middleware,
     policyDef,
-    () => validateHttpApiImpl(middleware, apis),
+    () => validateHttpApiImpl(middleware, apis, allowUnannotated),
     (policy): HttpApiMiddleware.HttpApiMiddleware<never, any, I> => (httpEffect, { endpoint, group }) =>
       enforce(
         policyDef,
         policy,
         `${group.identifier}.${endpoint.identifier}`,
         requiredForHttp(policyDef, endpoint.annotations, group.annotations),
+        allowUnannotated,
         httpEffect
       )
   )
@@ -595,19 +605,21 @@ const layerHttpApiImpl = <Self, I, P>(
 
 const layerRpcImpl = <Self, I, P>(
   middleware: RpcService<Self, I, P>,
-  groups: ReadonlyArray<RpcGroup.RpcGroup<any>>
+  groups: ReadonlyArray<RpcGroup.RpcGroup<any>>,
+  allowUnannotated: boolean
 ): Layer.Layer<Self, never, P> => {
   const policyDef = middleware.policy
   return makeLayer(
     middleware,
     policyDef,
-    () => validateRpcImpl(middleware, groups),
+    () => validateRpcImpl(middleware, groups, allowUnannotated),
     (policy): RpcMiddleware.RpcMiddleware<never, PermissionError.PermissionError, I> => (effect, { rpc }) =>
       enforce(
         policyDef,
         policy,
         rpc._tag,
         Context.getOrUndefined(rpc.annotations, policyDef.Required) as Required,
+        allowUnannotated,
         effect
       )
   )
@@ -627,6 +639,10 @@ const layerRpcImpl = <Self, I, P>(
  * Building the layer runs {@link validate} against `api` or `group` and dies
  * with a message listing every configuration problem found.
  *
+ * With `allowUnannotated`, boundaries without an annotation go straight to
+ * their handler instead, so an existing app can add permissions a few
+ * endpoints at a time. {@link validate} still lists them.
+ *
  * @see {@link HttpApi}
  * @see {@link Rpc}
  * @see {@link validate}
@@ -643,7 +659,8 @@ export const layer: {
     Groups extends HttpApiGroup.Constraint
   >(
     middleware: HttpApiService<Self, I, P>,
-    api: HttpApiMod.HttpApi<ApiId, Groups> | ReadonlyArray<HttpApiMod.HttpApi<any, any>>
+    api: HttpApiMod.HttpApi<ApiId, Groups> | ReadonlyArray<HttpApiMod.HttpApi<any, any>>,
+    options?: { readonly allowUnannotated?: boolean | undefined }
   ): Layer.Layer<Self, never, P>
   <
     Self,
@@ -652,14 +669,23 @@ export const layer: {
     Rpcs extends RpcMod.Any
   >(
     middleware: RpcService<Self, I, P>,
-    group: RpcGroup.RpcGroup<Rpcs> | ReadonlyArray<RpcGroup.RpcGroup<any>>
+    group: RpcGroup.RpcGroup<Rpcs> | ReadonlyArray<RpcGroup.RpcGroup<any>>,
+    options?: { readonly allowUnannotated?: boolean | undefined }
   ): Layer.Layer<Self, never, P>
-} = (middleware: unknown, target: any): any => {
+} = (middleware: unknown, target: any, options?: { readonly allowUnannotated?: boolean | undefined }): any => {
   if (isHttpApiService(middleware)) {
-    return layerHttpApiImpl(middleware as HttpApiService<never, never, never>, ensureHttpApis("layer", target))
+    return layerHttpApiImpl(
+      middleware as HttpApiService<never, never, never>,
+      ensureHttpApis("layer", target),
+      options?.allowUnannotated === true
+    )
   }
   if (isRpcService(middleware)) {
-    return layerRpcImpl(middleware as RpcService<never, never, never>, ensureRpcGroups("layer", target))
+    return layerRpcImpl(
+      middleware as RpcService<never, never, never>,
+      ensureRpcGroups("layer", target),
+      options?.allowUnannotated === true
+    )
   }
   throw new Error(
     "PermissionMiddleware.layer: expected a middleware class created by PermissionMiddleware.HttpApi or PermissionMiddleware.Rpc"
