@@ -231,6 +231,45 @@ Each policy call asks about a subject and object once, however many items or rul
 
 The name (`"workspace:member"`) identifies the relation, so give each one its own. `Permission.Service` throws when its rules use two relations with the same name.
 
+### Looking up many objects at once
+
+Checking 200 workspaces makes 200 lookups. To make one instead, answer the relation with an Effect `RequestResolver`, here using a `memberOf` query that returns which of the given workspaces the user belongs to:
+
+```ts
+import { Effect, Exit, Layer, Request, RequestResolver } from "effect"
+
+class IsMember extends Request.Class<{ userId: string; workspaceId: string }, boolean, DatabaseError> {}
+
+const WorkspaceMemberLive = Layer.unwrap(Effect.gen(function*() {
+  const workspaces = yield* WorkspacesRepo
+  const resolver = RequestResolver.makeGrouped<IsMember, string>({
+    key: ({ request }) => request.userId,
+    resolver: Effect.fnUntraced(function*(entries, userId) {
+      const ids = entries.map(({ request }) => request.workspaceId)
+      const memberOf = yield* workspaces.memberOf(userId, ids) // ReadonlySet<string>
+      for (const entry of entries) {
+        entry.completeUnsafe(Exit.succeed(memberOf.has(entry.request.workspaceId)))
+      }
+    })
+  })
+  return WorkspaceMember.layer((userId, workspaceId) =>
+    Effect.request(new IsMember({ userId, workspaceId }), resolver)
+  )
+}))
+```
+
+Then pass `concurrency` when you check the list:
+
+```ts
+const visible = yield* policy.filter("workspaces:read", workspaces, { concurrency: "unbounded" })
+```
+
+- **You need both.** Items are checked one at a time by default, so without `concurrency` the resolver still makes 200 lookups.
+- **A number limits the batch size.** With `{ concurrency: 50 }`, the 200 workspaces take four queries of 50.
+- **Group by user.** Requests from different callers can arrive together, and `key` gives each user their own query.
+
+`policy.requireAll` and `policy.allowedOnEach` take the same option.
+
 ## Escape hatch: effectful `custom` checks
 
 When a rule must call an external service (like a feature flag or quota service), use the contextually typed `custom` helper passed into `Permission.resource`, `Permission.scoped`, and `Permission.capabilities`:

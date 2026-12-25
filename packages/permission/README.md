@@ -596,6 +596,8 @@ Each policy call asks about a subject and object once, however many items or rul
 
 `policy.filter` still looks up each distinct object. When a caller has only a few memberships, load them once as a [lazy attribute](#lazy-attributes) and check it with `Condition.contains` instead.
 
+To look up many objects with one query, see [Looking up many objects at once](https://jpowersdev.github.io/effect-permission/guides/principals-and-conditions/#looking-up-many-objects-at-once).
+
 ### Test layers and custom engines
 
 ```ts
