@@ -759,18 +759,13 @@ const rpcProblems = PermissionMiddleware.validate(AuthorizeRpcMiddleware, [Docum
 
 ### Adding it to an existing app
 
-An existing app can annotate its endpoints a few at a time. List the ones that have no annotation yet in `unannotated`, as `"group.endpoint"`, or by tag for RPCs:
+By default, every endpoint needs an annotation before the app will start. To annotate an existing app a few endpoints at a time, turn that off:
 
 ```ts
-const unannotated = ["Documents.remove", "Ops.diagnostics"] as const
-
-const AuthorizeLive = PermissionMiddleware.layer(AuthorizeMiddleware, Api, { unannotated })
-const problems = PermissionMiddleware.validate(AuthorizeMiddleware, Api, { unannotated })
+const AuthorizeLive = PermissionMiddleware.layer(AuthorizeMiddleware, Api, { allowUnannotated: true })
 ```
 
-The middleware checks nothing on a listed endpoint, so keep its old check until you annotate it. An unannotated endpoint that isn't listed still stops startup, and so does an entry whose endpoint is now annotated or gone. Nothing stops someone adding a new endpoint and listing it in the same change, so watch for additions to the list in code review.
-
-If your clients handle a different error for denied requests, teach them the [permission errors](#permissionerror) before you annotate the first endpoint. The middleware answers before your handler runs, so a denied request gets those instead.
+Endpoints without an annotation then go straight to their handler, so keep their old checks until you annotate them. A new endpoint that someone forgets to annotate gets through too, so remove the option when you're done. Until then, `PermissionMiddleware.validate` lists the endpoints that are left.
 
 ---
 

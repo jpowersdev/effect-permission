@@ -57,7 +57,6 @@ import * as Arr from "effect/Array"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as HttpApiMod from "effect/http-api/HttpApi"
-import type * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint"
 import type * as HttpApiGroup from "effect/http-api/HttpApiGroup"
 import * as HttpApiMiddleware from "effect/http-api/HttpApiMiddleware"
 import * as Layer from "effect/Layer"
@@ -111,44 +110,6 @@ export interface HttpApiService<Self, I = any, P = any> extends Context.Key<Self
 export interface RpcService<Self, I = any, P = any> extends Context.Key<Self, any> {
   readonly [RpcTypeId]: typeof RpcTypeId
   readonly policy: MiddlewarePolicy<P, I>
-}
-
-/**
- * The names of the endpoints of one or more `HttpApi`s, as
- * `"group.endpoint"`.
- *
- * @stability experimental
- * @category utility types
- * @since 0.16.0
- */
-export type EndpointName<Api> = Api extends ReadonlyArray<infer Item> ? EndpointName<Item>
-  : Api extends HttpApiMod.HttpApi<infer _Id, infer Groups>
-    ? Groups extends HttpApiGroup.HttpApiGroup<infer Group, infer Endpoints, infer _TopLevel>
-      ? `${Group}.${HttpApiEndpoint.Identifier<Endpoints>}`
-    : never
-  : never
-
-/**
- * The names of the RPCs of one or more `RpcGroup`s.
- *
- * @stability experimental
- * @category utility types
- * @since 0.16.0
- */
-export type RpcName<Group> = Group extends ReadonlyArray<infer Item> ? RpcName<Item>
-  : Group extends RpcGroup.RpcGroup<infer Rpcs> ? RpcMod.Tag<Rpcs>
-  : never
-
-/**
- * The endpoints or RPCs that {@link layer} and {@link validate} accept without
- * a `Policy.Required` annotation.
- *
- * @stability experimental
- * @category models
- * @since 0.16.0
- */
-export interface CoverageOptions<out Name extends string> {
-  readonly unannotated?: ReadonlyArray<Name> | undefined
 }
 
 const isHttpApiService = (u: unknown): u is HttpApiService<any> =>
@@ -319,10 +280,10 @@ const problemsOf = <P, I>(
   label: string,
   required: Required,
   guarded: boolean,
-  unannotated: ReadonlyArray<string>
+  allowUnannotated: boolean
 ): ReadonlyArray<string> => {
   if (required === undefined) {
-    if (Arr.contains(unannotated, label)) return []
+    if (allowUnannotated) return []
     return [`${label} has no required action; annotate it with an action or Policy.Public`]
   }
   if (required === policy.Public) return []
@@ -332,31 +293,13 @@ const problemsOf = <P, I>(
   return problems
 }
 
-// An entry must name exactly one endpoint or RPC that still has no annotation,
-// so the list can't hide a new one or outlive the one it was written for
-const unannotatedProblems = <P, I>(
-  policy: MiddlewarePolicy<P, I>,
-  boundaries: ReadonlyArray<readonly [label: string, required: Required]>,
-  unannotated: ReadonlyArray<string>
-): ReadonlyArray<string> =>
-  Arr.flatMap(Arr.dedupe(unannotated), (name) => {
-    const entry = `${name} is listed in \`unannotated\``
-    const matches = Arr.filter(boundaries, ([label]) => label === name)
-    if (matches.length === 0) return [`${entry} but doesn't exist; remove it from the list`]
-    if (matches.length > 1) return [`${entry} but names ${matches.length} endpoints; annotate them instead`]
-    const required = matches[0][1]
-    if (required === undefined) return []
-    const annotation = required === policy.Public ? "Policy.Public" : `"${required}"`
-    return [`${entry} but is annotated with ${annotation}; remove it from the list`]
-  })
-
 // Both middleware make the same decision; only where the annotation lives differs
 const enforce = <P, I, X, E, R>(
   policyDef: MiddlewarePolicy<P, I>,
   policy: Permission.Shape<I, any, any, any>,
   label: string,
   required: Required,
-  unannotated: ReadonlyArray<string> | undefined,
+  allowUnannotated: boolean,
   effect: Effect.Effect<X, E, R>
 ): Effect.Effect<
   X,
@@ -366,7 +309,7 @@ const enforce = <P, I, X, E, R>(
   Effect.gen(function*() {
     if (required === policyDef.Public) return yield* effect
     if (required === undefined) {
-      if (unannotated?.includes(label) === true) return yield* effect
+      if (allowUnannotated) return yield* effect
       return yield* PermissionError.PermissionDenied.make({ action: label, reason: "NoPermission" })
     }
     const decision = yield* policy.planDecision(required)
@@ -408,21 +351,19 @@ const toRequiredValue = <P, I>(
 const validateHttpApiImpl = (
   middleware: HttpApiService<any>,
   apis: ReadonlyArray<HttpApiMod.HttpApi<any, any>>,
-  unannotated: ReadonlyArray<string> = []
+  allowUnannotated: boolean
 ): ReadonlyArray<string> => {
   if (apis.length === 0) {
     return ["expected at least one HttpApi to validate"]
   }
   const policy = middleware.policy
   const problems: Array<string> = []
-  const boundaries: Array<readonly [label: string, required: Required]> = []
   for (const current of apis) {
     HttpApiMod.reflect(current, {
       onGroup() {},
       onEndpoint({ endpoint, group, mergedAnnotations, middleware: guards }) {
         const label = `${group.identifier}.${endpoint.identifier}`
         const required = requiredForHttp(policy, endpoint.annotations, group.annotations)
-        boundaries.push([label, required])
         if (required === undefined && Context.getOrUndefined(mergedAnnotations, policy.Required) !== undefined) {
           problems.push(
             `${label} is annotated on the HttpApi, which middleware never sees; annotate the group or endpoint`
@@ -436,43 +377,37 @@ const validateHttpApiImpl = (
             label,
             required,
             guards.has(middleware as unknown as HttpApiMiddleware.AnyService),
-            unannotated
+            allowUnannotated
           )
         )
       }
     })
   }
-  return [...problems, ...unannotatedProblems(policy, boundaries, unannotated)]
+  return problems
 }
 
 const validateRpcImpl = (
   middleware: RpcService<any>,
   groups: ReadonlyArray<RpcGroup.RpcGroup<any>>,
-  unannotated: ReadonlyArray<string> = []
+  allowUnannotated: boolean
 ): ReadonlyArray<string> => {
   if (groups.length === 0) {
     return ["expected at least one RpcGroup to validate"]
   }
   const policy = middleware.policy
-  const problems: Array<string> = []
-  const boundaries: Array<readonly [label: string, required: Required]> = []
-  for (const current of groups) {
-    for (const rpc of current.requests.values() as Iterable<RpcMod.AnyWithProps>) {
-      const required = Context.getOrUndefined(rpc.annotations, policy.Required) as Required
-      boundaries.push([rpc._tag, required])
-      problems.push(
-        ...problemsOf(
+  return Arr.flatMap(
+    groups,
+    (current) =>
+      Arr.flatMap(Array.from(current.requests.values() as Iterable<RpcMod.AnyWithProps>), (rpc) =>
+        problemsOf(
           policy,
           middleware,
           rpc._tag,
-          required,
+          Context.getOrUndefined(rpc.annotations, policy.Required) as Required,
           rpc.middlewares.has(middleware as unknown as RpcMiddleware.AnyServiceWithProps),
-          unannotated
-        )
-      )
-    }
-  }
-  return [...problems, ...unannotatedProblems(policy, boundaries, unannotated)]
+          allowUnannotated
+        ))
+  )
 }
 
 const describeHttpApiImpl = (
@@ -543,11 +478,6 @@ const describeRpcImpl = (
  * action but are not guarded by `middleware`, and those that require an unknown
  * action.
  *
- * **Details**
- *
- * Endpoints listed in `unannotated` may have no annotation. An entry is itself
- * a problem once its endpoint is annotated or no longer exists.
- *
  * **Gotchas**
  *
  * Annotations on the whole `HttpApi` never reach middleware, so they are
@@ -563,27 +493,26 @@ export const validate: {
   <
     Self,
     I,
-    const Api extends HttpApiMod.Constraint | ReadonlyArray<HttpApiMod.Constraint>
+    ApiId extends string,
+    Groups extends HttpApiGroup.Constraint
   >(
     middleware: HttpApiService<Self, I>,
-    api: Api,
-    options?: CoverageOptions<NoInfer<EndpointName<Api>>>
+    api: HttpApiMod.HttpApi<ApiId, Groups> | ReadonlyArray<HttpApiMod.HttpApi<any, any>>
   ): ReadonlyArray<string>
   <
     Self,
     I,
-    const Group extends RpcGroup.RpcGroup<any> | ReadonlyArray<RpcGroup.RpcGroup<any>>
+    Rpcs extends RpcMod.Any
   >(
     middleware: RpcService<Self, I>,
-    group: Group,
-    options?: CoverageOptions<NoInfer<RpcName<Group>>>
+    group: RpcGroup.RpcGroup<Rpcs> | ReadonlyArray<RpcGroup.RpcGroup<any>>
   ): ReadonlyArray<string>
-} = (middleware: unknown, target: any, options?: CoverageOptions<string>): ReadonlyArray<string> => {
+} = (middleware: unknown, target: any): ReadonlyArray<string> => {
   if (isHttpApiService(middleware)) {
-    return validateHttpApiImpl(middleware, ensureHttpApis("validate", target), options?.unannotated)
+    return validateHttpApiImpl(middleware, ensureHttpApis("validate", target), false)
   }
   if (isRpcService(middleware)) {
-    return validateRpcImpl(middleware, ensureRpcGroups("validate", target), options?.unannotated)
+    return validateRpcImpl(middleware, ensureRpcGroups("validate", target), false)
   }
   throw new Error(
     "PermissionMiddleware.validate: expected a middleware class created by PermissionMiddleware.HttpApi or PermissionMiddleware.Rpc"
@@ -655,20 +584,20 @@ export const describe: {
 const layerHttpApiImpl = <Self, I, P>(
   middleware: HttpApiService<Self, I, P>,
   apis: ReadonlyArray<HttpApiMod.HttpApi<any, any>>,
-  unannotated: ReadonlyArray<string> | undefined
+  allowUnannotated: boolean
 ): Layer.Layer<Self, never, P> => {
   const policyDef = middleware.policy
   return makeLayer(
     middleware,
     policyDef,
-    () => validateHttpApiImpl(middleware, apis, unannotated),
+    () => validateHttpApiImpl(middleware, apis, allowUnannotated),
     (policy): HttpApiMiddleware.HttpApiMiddleware<never, any, I> => (httpEffect, { endpoint, group }) =>
       enforce(
         policyDef,
         policy,
         `${group.identifier}.${endpoint.identifier}`,
         requiredForHttp(policyDef, endpoint.annotations, group.annotations),
-        unannotated,
+        allowUnannotated,
         httpEffect
       )
   )
@@ -677,20 +606,20 @@ const layerHttpApiImpl = <Self, I, P>(
 const layerRpcImpl = <Self, I, P>(
   middleware: RpcService<Self, I, P>,
   groups: ReadonlyArray<RpcGroup.RpcGroup<any>>,
-  unannotated: ReadonlyArray<string> | undefined
+  allowUnannotated: boolean
 ): Layer.Layer<Self, never, P> => {
   const policyDef = middleware.policy
   return makeLayer(
     middleware,
     policyDef,
-    () => validateRpcImpl(middleware, groups, unannotated),
+    () => validateRpcImpl(middleware, groups, allowUnannotated),
     (policy): RpcMiddleware.RpcMiddleware<never, PermissionError.PermissionError, I> => (effect, { rpc }) =>
       enforce(
         policyDef,
         policy,
         rpc._tag,
         Context.getOrUndefined(rpc.annotations, policyDef.Required) as Required,
-        unannotated,
+        allowUnannotated,
         effect
       )
   )
@@ -710,13 +639,9 @@ const layerRpcImpl = <Self, I, P>(
  * Building the layer runs {@link validate} against `api` or `group` and dies
  * with a message listing every configuration problem found.
  *
- * `unannotated` names the endpoints or RPCs that may have no annotation yet,
- * for adding permissions to an existing app a few endpoints at a time.
- *
- * **Gotchas**
- *
- * The middleware checks nothing on an endpoint listed in `unannotated`, so the
- * app must already protect it some other way.
+ * With `allowUnannotated`, boundaries without an annotation go straight to
+ * their handler instead, so an existing app can add permissions a few
+ * endpoints at a time. {@link validate} still lists them.
  *
  * @see {@link HttpApi}
  * @see {@link Rpc}
@@ -730,35 +655,36 @@ export const layer: {
     Self,
     I,
     P,
-    const Api extends HttpApiMod.Constraint | ReadonlyArray<HttpApiMod.Constraint>
+    ApiId extends string,
+    Groups extends HttpApiGroup.Constraint
   >(
     middleware: HttpApiService<Self, I, P>,
-    api: Api,
-    options?: CoverageOptions<NoInfer<EndpointName<Api>>>
+    api: HttpApiMod.HttpApi<ApiId, Groups> | ReadonlyArray<HttpApiMod.HttpApi<any, any>>,
+    options?: { readonly allowUnannotated?: boolean | undefined }
   ): Layer.Layer<Self, never, P>
   <
     Self,
     I,
     P,
-    const Group extends RpcGroup.RpcGroup<any> | ReadonlyArray<RpcGroup.RpcGroup<any>>
+    Rpcs extends RpcMod.Any
   >(
     middleware: RpcService<Self, I, P>,
-    group: Group,
-    options?: CoverageOptions<NoInfer<RpcName<Group>>>
+    group: RpcGroup.RpcGroup<Rpcs> | ReadonlyArray<RpcGroup.RpcGroup<any>>,
+    options?: { readonly allowUnannotated?: boolean | undefined }
   ): Layer.Layer<Self, never, P>
-} = (middleware: unknown, target: any, options?: CoverageOptions<string>): any => {
+} = (middleware: unknown, target: any, options?: { readonly allowUnannotated?: boolean | undefined }): any => {
   if (isHttpApiService(middleware)) {
     return layerHttpApiImpl(
       middleware as HttpApiService<never, never, never>,
       ensureHttpApis("layer", target),
-      options?.unannotated
+      options?.allowUnannotated === true
     )
   }
   if (isRpcService(middleware)) {
     return layerRpcImpl(
       middleware as RpcService<never, never, never>,
       ensureRpcGroups("layer", target),
-      options?.unannotated
+      options?.allowUnannotated === true
     )
   }
   throw new Error(

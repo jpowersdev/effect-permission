@@ -1114,22 +1114,4 @@ describe("ergonomics and surface contracts", () => {
     // @ts-expect-error No overload matches this call
     PermissionMiddleware.describe(RpcAuthorize, Api)
   })
-
-  it("PermissionMiddleware unannotated accepts only names that exist", () => {
-    class Authorize extends PermissionMiddleware.HttpApi<Authorize>()("app/Authorize", Policy) {}
-    class RpcAuthorize extends PermissionMiddleware.Rpc<RpcAuthorize>()("app/RpcAuthorize", Policy) {}
-    const Posts = HttpApi.make("posts").add(HttpApiGroup.make("posts").add(HttpApiEndpoint.get("list", "/posts")))
-    const Users = HttpApi.make("users").add(HttpApiGroup.make("users").add(HttpApiEndpoint.get("get", "/users")))
-    const Group = RpcGroup.make(Rpc.make("ListPosts"))
-
-    expect<PermissionMiddleware.EndpointName<readonly [typeof Posts, typeof Users]>>().type.toBe<
-      "posts.list" | "users.get"
-    >()
-    expect<PermissionMiddleware.RpcName<typeof Group>>().type.toBe<"ListPosts">()
-    PermissionMiddleware.layer(Authorize, [Posts, Users], { unannotated: ["posts.list", "users.get"] })
-    // @ts-expect-error No overload matches this call
-    PermissionMiddleware.layer(Authorize, Posts, { unannotated: ["posts.lst"] })
-    // @ts-expect-error No overload matches this call
-    PermissionMiddleware.validate(RpcAuthorize, Group, { unannotated: ["ListPost"] })
-  })
 })
