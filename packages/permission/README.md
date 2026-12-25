@@ -759,34 +759,7 @@ const rpcProblems = PermissionMiddleware.validate(AuthorizeRpcMiddleware, [Docum
 
 ### Adding it to an existing app
 
-Two options let an app that already has endpoints, clients, and its own checks move over a few endpoints at a time.
-
-**Keep your own errors.** Clients may already handle errors your API declares. Give the middleware those schemas with `error`, and convert to them with `mapError`, which also receives the principal:
-
-```ts
-class AuthorizeMiddleware extends PermissionMiddleware.HttpApi<AuthorizeMiddleware>()(
-  "app/AuthorizeMiddleware",
-  Policy,
-  { error: [SignInRequired, NotAllowed, ServiceUnavailable] }
-) {}
-
-const AuthorizeLive = PermissionMiddleware.layer(AuthorizeMiddleware, Api, {
-  mapError: (error, principal) => {
-    switch (error._tag) {
-      case "Unauthenticated":
-        return SignInRequired.make({})
-      case "PermissionDenied":
-        return NotAllowed.make({ userId: Principal.isAuthenticated(principal) ? principal.subject.id : null })
-      case "PermissionUnavailable":
-        return ServiceUnavailable.make({})
-    }
-  }
-})
-```
-
-`mapError` only receives the middleware's errors. Convert errors from `policy.require` in the handler that calls it. `PermissionMiddleware.Rpc` takes one schema, so pass `error: Schema.Union([...])`.
-
-**List what hasn't moved yet.** Name the endpoints that have no annotation in `unannotated`, as `"group.endpoint"`, or by tag for RPCs:
+An existing app can annotate its endpoints a few at a time. List the ones that have no annotation yet in `unannotated`, as `"group.endpoint"`, or by tag for RPCs:
 
 ```ts
 const unannotated = ["Documents.remove", "Ops.diagnostics"] as const
@@ -796,6 +769,8 @@ const problems = PermissionMiddleware.validate(AuthorizeMiddleware, Api, { unann
 ```
 
 The middleware checks nothing on a listed endpoint, so keep its old check until you annotate it. An unannotated endpoint that isn't listed still stops startup, and so does an entry whose endpoint is now annotated or gone. Nothing stops someone adding a new endpoint and listing it in the same change, so watch for additions to the list in code review.
+
+If your clients handle a different error for denied requests, teach them the [permission errors](#permissionerror) before you annotate the first endpoint. The middleware answers before your handler runs, so a denied request gets those instead.
 
 ---
 

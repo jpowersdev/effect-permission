@@ -65,8 +65,6 @@ import * as Predicate from "effect/Predicate"
 import type * as RpcMod from "effect/rpc/Rpc"
 import type * as RpcGroup from "effect/rpc/RpcGroup"
 import * as RpcMiddleware from "effect/rpc/RpcMiddleware"
-import type * as Schema from "effect/Schema"
-import type { unhandled } from "effect/Types"
 import * as Authorizer from "./Authorizer.ts"
 import * as Permission from "./Permission.ts"
 import * as PermissionError from "./PermissionError.ts"
@@ -75,20 +73,16 @@ import * as PermissionMap from "./PermissionMap.ts"
 const HttpApiTypeId = "~@jpowersdev/effect-permission/PermissionMiddleware/HttpApi" as const
 const RpcTypeId = "~@jpowersdev/effect-permission/PermissionMiddleware/Rpc" as const
 
-const HttpApiErrors: readonly [
-  typeof PermissionError.Unauthenticated,
-  typeof PermissionError.PermissionDenied,
-  typeof PermissionError.PermissionUnavailable
-] = [
+const HttpApiErrors = [
   PermissionError.Unauthenticated,
   PermissionError.PermissionDenied,
   PermissionError.PermissionUnavailable
-]
+] as const
 
 type Required = string | Permission.Public | undefined
 
-interface MiddlewarePolicy<P = any, I = any, Pr = any> extends Context.Key<P, Permission.Shape<I, any, any, any>> {
-  readonly principal: Context.Key<I, Pr>
+interface MiddlewarePolicy<P = any, I = any> extends Context.Key<P, Permission.Shape<I, any, any, any>> {
+  readonly principal: Context.Key<I, any>
   readonly Required: Context.Reference<any>
   readonly Public: Permission.Public
   readonly actions: ReadonlyMap<string, Permission.Action>
@@ -102,9 +96,9 @@ interface MiddlewarePolicy<P = any, I = any, Pr = any> extends Context.Key<P, Pe
  * @category models
  * @since 0.4.0
  */
-export interface HttpApiService<Self, I = any, P = any, Pr = any> extends Context.Key<Self, any> {
+export interface HttpApiService<Self, I = any, P = any> extends Context.Key<Self, any> {
   readonly [HttpApiTypeId]: typeof HttpApiTypeId
-  readonly policy: MiddlewarePolicy<P, I, Pr>
+  readonly policy: MiddlewarePolicy<P, I>
 }
 
 /**
@@ -114,9 +108,9 @@ export interface HttpApiService<Self, I = any, P = any, Pr = any> extends Contex
  * @category models
  * @since 0.4.0
  */
-export interface RpcService<Self, I = any, P = any, Pr = any> extends Context.Key<Self, any> {
+export interface RpcService<Self, I = any, P = any> extends Context.Key<Self, any> {
   readonly [RpcTypeId]: typeof RpcTypeId
-  readonly policy: MiddlewarePolicy<P, I, Pr>
+  readonly policy: MiddlewarePolicy<P, I>
 }
 
 /**
@@ -155,24 +149,6 @@ export type RpcName<Group> = Group extends ReadonlyArray<infer Item> ? RpcName<I
  */
 export interface CoverageOptions<out Name extends string> {
   readonly unannotated?: ReadonlyArray<Name> | undefined
-}
-
-type MapError<Pr, E> = (error: PermissionError.PermissionError, principal: Pr) => E
-
-/**
- * The options of {@link layer}. `mapError` is required when the middleware's
- * errors don't include every `PermissionError`.
- *
- * @stability experimental
- * @category models
- * @since 0.16.0
- */
-export type LayerOptions<Pr, E, Name extends string> = [PermissionError.PermissionError] extends [E]
-  ? readonly [options?: CoverageOptions<Name> & { readonly mapError?: MapError<Pr, E> | undefined }]
-  : readonly [options: CoverageOptions<Name> & { readonly mapError: MapError<Pr, E> }]
-
-interface AnyLayerOptions extends CoverageOptions<string> {
-  readonly mapError?: MapError<any, unhandled> | undefined
 }
 
 const isHttpApiService = (u: unknown): u is HttpApiService<any> =>
@@ -228,9 +204,6 @@ const ensureRpcGroups = (
  * permission error schemas with their HTTP status codes (`401`, `403`, `503`).
  * Pass the subclass to {@link layer}, {@link validate}, or {@link describe}.
  *
- * To respond with your own errors, declare their schemas with `error` and
- * convert to them with the `mapError` option of {@link layer}.
- *
  * @see {@link Rpc}
  * @see {@link layer}
  * @stability experimental
@@ -246,12 +219,10 @@ export const HttpApi =
     A,
     PId extends string,
     U extends Permission.Any,
-    Aliases extends string,
-    const Error extends Schema.Top | Arr.NonEmptyReadonlyArray<Schema.Top> = typeof HttpApiErrors
+    Aliases extends string
   >(
     id: Id,
-    policy: Context.Key<P, Permission.Shape<I, A, PId, U>> & Permission.Policy<I, A, PId, U, Aliases>,
-    options?: { readonly error?: Error | undefined }
+    policy: Context.Key<P, Permission.Shape<I, A, PId, U>> & Permission.Policy<I, A, PId, U, Aliases>
   ):
     & HttpApiMiddleware.ServiceClass<
       Self,
@@ -259,7 +230,11 @@ export const HttpApi =
       {
         requires: I
         provides: never
-        error: Error
+        error: readonly [
+          typeof PermissionError.Unauthenticated,
+          typeof PermissionError.PermissionDenied,
+          typeof PermissionError.PermissionUnavailable
+        ]
         clientError: never
         requiredForClient: false
         security: never
@@ -275,7 +250,7 @@ export const HttpApi =
       {
         requires: I
       }
-    >()(id, { error: (options?.error ?? HttpApiErrors) as Error })
+    >()(id, { error: HttpApiErrors })
     return Object.assign(Base, {
       [HttpApiTypeId]: HttpApiTypeId,
       policy
@@ -290,9 +265,6 @@ export const HttpApi =
  * The generated middleware requires `policy.principal` and declares
  * `PermissionError.PermissionError` as its error schema. Pass the subclass to
  * {@link layer}, {@link validate}, or {@link describe}.
- *
- * To respond with your own errors, declare their schema with `error` and
- * convert to them with the `mapError` option of {@link layer}.
  *
  * @see {@link HttpApi}
  * @see {@link layer}
@@ -309,18 +281,16 @@ export const Rpc =
     A,
     PId extends string,
     U extends Permission.Any,
-    Aliases extends string,
-    Error extends Schema.Top = typeof PermissionError.PermissionError
+    Aliases extends string
   >(
     id: Id,
-    policy: Context.Key<P, Permission.Shape<I, A, PId, U>> & Permission.Policy<I, A, PId, U, Aliases>,
-    options?: { readonly error?: Error | undefined }
+    policy: Context.Key<P, Permission.Shape<I, A, PId, U>> & Permission.Policy<I, A, PId, U, Aliases>
   ):
     & RpcMiddleware.ServiceClass<
       Self,
       Id,
       never,
-      Error,
+      typeof PermissionError.PermissionError,
       never,
       I,
       false
@@ -335,9 +305,7 @@ export const Rpc =
       {
         requires: I
       }
-    >()(id, {
-      error: (options?.error ?? PermissionError.PermissionError) as Error
-    })
+    >()(id, { error: PermissionError.PermissionError })
     return Object.assign(Base, {
       [RpcTypeId]: RpcTypeId,
       policy
@@ -388,30 +356,25 @@ const enforce = <P, I, X, E, R>(
   policy: Permission.Shape<I, any, any, any>,
   label: string,
   required: Required,
-  options: AnyLayerOptions | undefined,
+  unannotated: ReadonlyArray<string> | undefined,
   effect: Effect.Effect<X, E, R>
-): Effect.Effect<X, E | PermissionError.PermissionError | unhandled, R | I> => {
-  if (required === policyDef.Public) return effect
-  if (required === undefined && options?.unannotated?.includes(label) === true) return effect
-  const check = Effect.gen(function*() {
+): Effect.Effect<
+  X,
+  E | PermissionError.Unauthenticated | PermissionError.PermissionDenied | PermissionError.PermissionUnavailable,
+  R | I
+> =>
+  Effect.gen(function*() {
+    if (required === policyDef.Public) return yield* effect
     if (required === undefined) {
+      if (unannotated?.includes(label) === true) return yield* effect
       return yield* PermissionError.PermissionDenied.make({ action: label, reason: "NoPermission" })
     }
     const decision = yield* policy.planDecision(required)
     if (decision._tag === "Deny") {
       return yield* Authorizer.toError(decision)
     }
+    return yield* effect
   })
-  const mapError = options?.mapError
-  const fail = (
-    error: PermissionError.PermissionError
-  ): Effect.Effect<never, PermissionError.PermissionError | unhandled, I> =>
-    mapError === undefined
-      ? Effect.fail(error)
-      : Effect.flatMap(policyDef.principal, (principal) => Effect.fail(mapError(error, principal)))
-  // Only the check's own failures are mapped, never the handler's
-  return check.pipe(Effect.catch(fail), Effect.andThen(effect))
-}
 
 const makeLayer = <Self, P, I>(
   middleware: Context.Key<Self, any>,
@@ -692,20 +655,20 @@ export const describe: {
 const layerHttpApiImpl = <Self, I, P>(
   middleware: HttpApiService<Self, I, P>,
   apis: ReadonlyArray<HttpApiMod.HttpApi<any, any>>,
-  options: AnyLayerOptions | undefined
+  unannotated: ReadonlyArray<string> | undefined
 ): Layer.Layer<Self, never, P> => {
   const policyDef = middleware.policy
   return makeLayer(
     middleware,
     policyDef,
-    () => validateHttpApiImpl(middleware, apis, options?.unannotated),
+    () => validateHttpApiImpl(middleware, apis, unannotated),
     (policy): HttpApiMiddleware.HttpApiMiddleware<never, any, I> => (httpEffect, { endpoint, group }) =>
       enforce(
         policyDef,
         policy,
         `${group.identifier}.${endpoint.identifier}`,
         requiredForHttp(policyDef, endpoint.annotations, group.annotations),
-        options,
+        unannotated,
         httpEffect
       )
   )
@@ -714,20 +677,20 @@ const layerHttpApiImpl = <Self, I, P>(
 const layerRpcImpl = <Self, I, P>(
   middleware: RpcService<Self, I, P>,
   groups: ReadonlyArray<RpcGroup.RpcGroup<any>>,
-  options: AnyLayerOptions | undefined
+  unannotated: ReadonlyArray<string> | undefined
 ): Layer.Layer<Self, never, P> => {
   const policyDef = middleware.policy
   return makeLayer(
     middleware,
     policyDef,
-    () => validateRpcImpl(middleware, groups, options?.unannotated),
+    () => validateRpcImpl(middleware, groups, unannotated),
     (policy): RpcMiddleware.RpcMiddleware<never, PermissionError.PermissionError, I> => (effect, { rpc }) =>
       enforce(
         policyDef,
         policy,
         rpc._tag,
         Context.getOrUndefined(rpc.annotations, policyDef.Required) as Required,
-        options,
+        unannotated,
         effect
       )
   )
@@ -747,17 +710,13 @@ const layerRpcImpl = <Self, I, P>(
  * Building the layer runs {@link validate} against `api` or `group` and dies
  * with a message listing every configuration problem found.
  *
- * - `unannotated` names the endpoints or RPCs that may have no annotation yet,
- *   for adding permissions to an existing app a few endpoints at a time.
- * - `mapError` converts a permission error to one of the errors the middleware
- *   declares.
+ * `unannotated` names the endpoints or RPCs that may have no annotation yet,
+ * for adding permissions to an existing app a few endpoints at a time.
  *
  * **Gotchas**
  *
- * - The middleware checks nothing on an endpoint listed in `unannotated`, so
- *   the app must already protect it some other way.
- * - `mapError` receives only the middleware's own errors. A handler that calls
- *   `policy.require` converts its errors itself.
+ * The middleware checks nothing on an endpoint listed in `unannotated`, so the
+ * app must already protect it some other way.
  *
  * @see {@link HttpApi}
  * @see {@link Rpc}
@@ -771,30 +730,36 @@ export const layer: {
     Self,
     I,
     P,
-    Pr,
     const Api extends HttpApiMod.Constraint | ReadonlyArray<HttpApiMod.Constraint>
   >(
-    middleware: HttpApiService<Self, I, P, Pr>,
+    middleware: HttpApiService<Self, I, P>,
     api: Api,
-    ...options: LayerOptions<Pr, HttpApiMiddleware.Error<Self>, NoInfer<EndpointName<Api>>>
+    options?: CoverageOptions<NoInfer<EndpointName<Api>>>
   ): Layer.Layer<Self, never, P>
   <
     Self,
     I,
     P,
-    Pr,
     const Group extends RpcGroup.RpcGroup<any> | ReadonlyArray<RpcGroup.RpcGroup<any>>
   >(
-    middleware: RpcService<Self, I, P, Pr>,
+    middleware: RpcService<Self, I, P>,
     group: Group,
-    ...options: LayerOptions<Pr, RpcMiddleware.Error<Self>, NoInfer<RpcName<Group>>>
+    options?: CoverageOptions<NoInfer<RpcName<Group>>>
   ): Layer.Layer<Self, never, P>
-} = (middleware: unknown, target: any, options?: AnyLayerOptions): any => {
+} = (middleware: unknown, target: any, options?: CoverageOptions<string>): any => {
   if (isHttpApiService(middleware)) {
-    return layerHttpApiImpl(middleware as HttpApiService<never, never, never>, ensureHttpApis("layer", target), options)
+    return layerHttpApiImpl(
+      middleware as HttpApiService<never, never, never>,
+      ensureHttpApis("layer", target),
+      options?.unannotated
+    )
   }
   if (isRpcService(middleware)) {
-    return layerRpcImpl(middleware as RpcService<never, never, never>, ensureRpcGroups("layer", target), options)
+    return layerRpcImpl(
+      middleware as RpcService<never, never, never>,
+      ensureRpcGroups("layer", target),
+      options?.unannotated
+    )
   }
   throw new Error(
     "PermissionMiddleware.layer: expected a middleware class created by PermissionMiddleware.HttpApi or PermissionMiddleware.Rpc"
