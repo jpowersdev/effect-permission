@@ -1114,4 +1114,50 @@ describe("ergonomics and surface contracts", () => {
     // @ts-expect-error No overload matches this call
     PermissionMiddleware.describe(RpcAuthorize, Api)
   })
+
+  it("PermissionMiddleware custom errors need a matching mapError", () => {
+    class NotAllowed extends Schema.TaggedError<NotAllowed, { readonly brand: unique symbol }>()("NotAllowed", {}) {}
+    class CustomAuthorize extends PermissionMiddleware.HttpApi<CustomAuthorize>()("app/CustomAuthorize", Policy, {
+      error: [NotAllowed]
+    }) {}
+    class CustomRpcAuthorize extends PermissionMiddleware.Rpc<CustomRpcAuthorize>()("app/CustomRpcAuthorize", Policy, {
+      error: NotAllowed
+    }) {}
+    expect<HttpApiMiddleware.Error<CustomAuthorize>>().type.toBe<NotAllowed>()
+    expect<RpcMiddleware.Error<CustomRpcAuthorize>>().type.toBe<NotAllowed>()
+
+    const Api = HttpApi.make("api").add(HttpApiGroup.make("posts").add(HttpApiEndpoint.get("list", "/posts")))
+    const Group = RpcGroup.make(Rpc.make("ListPosts"))
+
+    expect(PermissionMiddleware.layer).type.not.toBeCallableWith(CustomAuthorize, Api)
+    expect(PermissionMiddleware.layer).type.not.toBeCallableWith(CustomRpcAuthorize, Group)
+    expect(PermissionMiddleware.layer).type.not.toBeCallableWith(CustomAuthorize, Api, { mapError: () => "other" })
+    expect(
+      PermissionMiddleware.layer(CustomAuthorize, Api, {
+        mapError: (error, principal) => {
+          expect(error).type.toBe<PermissionError.PermissionError>()
+          expect(principal).type.toBe<Context.Service.Shape<typeof CurrentPrincipal>>()
+          return NotAllowed.make({})
+        }
+      })
+    ).type.toBe<Layer.Layer<CustomAuthorize, never, Policy>>()
+  })
+
+  it("PermissionMiddleware unannotated accepts only names that exist", () => {
+    class Authorize extends PermissionMiddleware.HttpApi<Authorize>()("app/Authorize", Policy) {}
+    class RpcAuthorize extends PermissionMiddleware.Rpc<RpcAuthorize>()("app/RpcAuthorize", Policy) {}
+    const Posts = HttpApi.make("posts").add(HttpApiGroup.make("posts").add(HttpApiEndpoint.get("list", "/posts")))
+    const Users = HttpApi.make("users").add(HttpApiGroup.make("users").add(HttpApiEndpoint.get("get", "/users")))
+    const Group = RpcGroup.make(Rpc.make("ListPosts"))
+
+    expect<PermissionMiddleware.EndpointName<readonly [typeof Posts, typeof Users]>>().type.toBe<
+      "posts.list" | "users.get"
+    >()
+    expect<PermissionMiddleware.RpcName<typeof Group>>().type.toBe<"ListPosts">()
+    PermissionMiddleware.layer(Authorize, [Posts, Users], { unannotated: ["posts.list", "users.get"] })
+    // @ts-expect-error No overload matches this call
+    PermissionMiddleware.layer(Authorize, Posts, { unannotated: ["posts.lst"] })
+    // @ts-expect-error No overload matches this call
+    PermissionMiddleware.validate(RpcAuthorize, Group, { unannotated: ["ListPost"] })
+  })
 })

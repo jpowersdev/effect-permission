@@ -348,6 +348,204 @@ describe("PermissionMiddleware", () => {
       }))
   })
 
+  describe("custom errors", () => {
+    class SignInRequired extends Schema.TaggedError<SignInRequired, { readonly brand: unique symbol }>()(
+      "SignInRequired",
+      {},
+      { httpApiStatus: 401 }
+    ) {}
+    class NotAllowed extends Schema.TaggedError<NotAllowed, { readonly brand: unique symbol }>()(
+      "NotAllowed",
+      { userId: Schema.String },
+      { httpApiStatus: 403 }
+    ) {}
+    class Unavailable extends Schema.TaggedError<Unavailable, { readonly brand: unique symbol }>()(
+      "Unavailable",
+      {},
+      { httpApiStatus: 503 }
+    ) {}
+
+    const mapError = (error: PermissionError.PermissionError, principal: Principal.Principal<Member>) => {
+      switch (error._tag) {
+        case "Unauthenticated":
+          return SignInRequired.make({})
+        case "PermissionDenied":
+          return NotAllowed.make({ userId: Principal.isAuthenticated(principal) ? principal.subject.id : "" })
+        case "PermissionUnavailable":
+          return Unavailable.make({})
+      }
+    }
+
+    class CustomAuthorize extends PermissionMiddleware.HttpApi<CustomAuthorize>()("test/CustomAuthorize", Policy, {
+      error: [SignInRequired, NotAllowed, Unavailable]
+    }) {}
+    const CustomApi = HttpApi.make("custom").add(
+      HttpApiGroup.make("units").add(
+        HttpApiEndpoint.get("update", "/update", { success: Schema.String })
+          .annotate(Policy.Required, "units:update"),
+        HttpApiEndpoint.get("read", "/read", { success: Schema.String, error: PermissionError.PermissionDenied })
+          .annotate(Policy.Required, "units:read")
+      ).middleware(CustomAuthorize).middleware(Authentication)
+    )
+    const client = (principal: Principal.Principal<Member>, policy = PolicyLayer) =>
+      HttpApiTest.groups(CustomApi, ["units"]).pipe(
+        Effect.provide([
+          HttpApiBuilder.group(CustomApi, "units", (handlers) =>
+            handlers
+              .handle("update", () => Effect.succeed("updated"))
+              .handle(
+                "read",
+                () => Effect.fail(PermissionError.PermissionDenied.make({ action: "handler", reason: "Forbidden" }))
+              )).pipe(
+              Layer.provideMerge(PermissionMiddleware.layer(CustomAuthorize, CustomApi, { mapError })),
+              Layer.provide(policy)
+            ),
+          TestServices
+        ]),
+        Effect.provideService(
+          Authentication,
+          (httpEffect) => Effect.provideService(httpEffect, CurrentPrincipal, principal)
+        )
+      )
+
+    it.effect("answers HttpApi denials with the app's own errors", () =>
+      Effect.gen(function*() {
+        const guest = yield* client(Principal.guest)
+        assert.strictEqual((yield* Effect.flip(guest.units.update()))._tag, "SignInRequired")
+
+        const denied = yield* client(nurse).pipe(Effect.flatMap((client) => Effect.flip(client.units.update())))
+        assert.deepStrictEqual(denied, NotAllowed.make({ userId: nurse.subject.id }))
+      }))
+
+    it.effect("maps a check that couldn't be made", () =>
+      Effect.gen(function*() {
+        const broken = Layer.succeed(Authorizer.Authorizer, {
+          check: () => Effect.fail(PermissionError.PermissionUnavailable.make({})),
+          plan: () => Effect.fail(PermissionError.PermissionUnavailable.make({}))
+        }).pipe(Policy.fromAuthorizer)
+        const { units } = yield* client(manager, broken)
+        assert.strictEqual((yield* Effect.flip(units.update()))._tag, "Unavailable")
+      }))
+
+    it.effect("leaves a handler's own permission error alone", () =>
+      Effect.gen(function*() {
+        const { units } = yield* client(manager)
+        const error = yield* Effect.flip(units.read())
+        assert.deepStrictEqual(error, PermissionError.PermissionDenied.make({ action: "handler", reason: "Forbidden" }))
+      }))
+
+    it.effect("answers RPC denials with the app's own errors", () =>
+      Effect.gen(function*() {
+        class CustomRpcAuthorize
+          extends PermissionMiddleware.Rpc<CustomRpcAuthorize>()("test/CustomRpcAuthorize", Policy, {
+            error: Schema.Union([SignInRequired, NotAllowed, Unavailable])
+          })
+        {}
+        const Rpcs = RpcGroup.make(
+          Rpc.make("UpdateUnit", { success: Schema.String }).annotate(Policy.Required, "units:update")
+        ).middleware(CustomRpcAuthorize).middleware(RpcAuthentication)
+        const error = yield* RpcTest.makeClient(Rpcs).pipe(
+          Effect.flatMap((client) => Effect.flip(client.UpdateUnit())),
+          Effect.provide([
+            Rpcs.toLayer({ UpdateUnit: () => Effect.succeed("updated") }),
+            PermissionMiddleware.layer(CustomRpcAuthorize, Rpcs, { mapError }).pipe(Layer.provide(PolicyLayer))
+          ]),
+          Effect.provideService(
+            RpcAuthentication,
+            (effect) => Effect.provideService(effect, CurrentPrincipal, nurse)
+          )
+        )
+        assert.deepStrictEqual(error, NotAllowed.make({ userId: nurse.subject.id }))
+      }))
+  })
+
+  describe("unannotated endpoints", () => {
+    const PartlyMoved = HttpApi.make("partly").add(
+      HttpApiGroup.make("units").add(
+        HttpApiEndpoint.get("update", "/update", { success: Schema.String }).annotate(Policy.Required, "units:update"),
+        HttpApiEndpoint.get("old", "/old", { success: Schema.String })
+      ).middleware(Authorize).middleware(Authentication)
+    )
+
+    it.effect("lets a listed endpoint through and still checks the others", () =>
+      Effect.gen(function*() {
+        const { units } = yield* HttpApiTest.groups(PartlyMoved, ["units"]).pipe(
+          Effect.provide([
+            HttpApiBuilder.group(PartlyMoved, "units", (handlers) =>
+              handlers
+                .handle("update", () => Effect.succeed("updated"))
+                .handle("old", () => Effect.succeed("old"))).pipe(
+                Layer.provideMerge(PermissionMiddleware.layer(Authorize, PartlyMoved, { unannotated: ["units.old"] })),
+                Layer.provide(PolicyLayer)
+              ),
+            TestServices
+          ]),
+          Effect.provideService(
+            Authentication,
+            (httpEffect) => Effect.provideService(httpEffect, CurrentPrincipal, nurse)
+          )
+        )
+        const old = yield* units.old()
+        assert.strictEqual(old, "old")
+        const error = yield* Effect.flip(units.update())
+        assert.strictEqual(error._tag, "PermissionDenied")
+      }))
+
+    it("reports endpoints missing from the list and entries it no longer needs", () => {
+      assert.deepStrictEqual(PermissionMiddleware.validate(Authorize, PartlyMoved, { unannotated: ["units.old"] }), [])
+      assert.deepStrictEqual(PermissionMiddleware.validate(Authorize, PartlyMoved), [
+        "units.old has no required action; annotate it with an action or Policy.Public"
+      ])
+      assert.deepStrictEqual(
+        PermissionMiddleware.validate(Authorize, PartlyMoved, {
+          unannotated: ["units.old", "units.update", "units.gone" as "units.old"]
+        }),
+        [
+          "units.update is listed in `unannotated` but is annotated with \"units:update\"; remove it from the list",
+          "units.gone is listed in `unannotated` but doesn't exist; remove it from the list"
+        ]
+      )
+      assert.deepStrictEqual(PermissionMiddleware.validate(Authorize, Api, { unannotated: ["units.health"] }), [
+        "units.health is listed in `unannotated` but is annotated with Policy.Public; remove it from the list"
+      ])
+    })
+
+    it("rejects a name shared by endpoints of two APIs", () => {
+      assert.deepStrictEqual(
+        PermissionMiddleware.validate(Authorize, [PartlyMoved, PartlyMoved], { unannotated: ["units.old"] }),
+        ["units.old is listed in `unannotated` but names 2 endpoints; annotate them instead"]
+      )
+    })
+
+    it.effect("covers RPCs the same way", () =>
+      Effect.gen(function*() {
+        const Rpcs = RpcGroup.make(
+          Rpc.make("UpdateUnit", { success: Schema.String }).annotate(Policy.Required, "units:update"),
+          Rpc.make("Old", { success: Schema.String })
+        ).middleware(RpcAuthorize).middleware(RpcAuthentication)
+        assert.deepStrictEqual(
+          PermissionMiddleware.validate(RpcAuthorize, Rpcs, { unannotated: ["Old", "UpdateUnit"] }),
+          [
+            "UpdateUnit is listed in `unannotated` but is annotated with \"units:update\"; remove it from the list"
+          ]
+        )
+        const client = yield* RpcTest.makeClient(Rpcs).pipe(
+          Effect.provide([
+            Rpcs.toLayer({ UpdateUnit: () => Effect.succeed("updated"), Old: () => Effect.succeed("old") }),
+            PermissionMiddleware.layer(RpcAuthorize, Rpcs, { unannotated: ["Old"] }).pipe(Layer.provide(PolicyLayer))
+          ]),
+          Effect.provideService(
+            RpcAuthentication,
+            (effect) => Effect.provideService(effect, CurrentPrincipal, nurse)
+          )
+        )
+        const old = yield* client.Old()
+        assert.strictEqual(old, "old")
+        const error = yield* Effect.flip(client.UpdateUnit())
+        assert.strictEqual(error._tag, "PermissionDenied")
+      }))
+  })
+
   describe("inspection", () => {
     it("describes HttpApi endpoints and formats them alongside actions and aliases", () => {
       const map = PermissionMiddleware.describe(Authorize, Api)
